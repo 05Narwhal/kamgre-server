@@ -18,7 +18,7 @@ from . import jobs
 from .store import Store, in_service
 
 logger = logging.getLogger(__name__)
-FRESH = 120  # s a live list is served
+FRESH = jobs.LIVE_EVERY * jobs.GENTLE_FACTOR + 30  # s a live list is served (one read late at the gentle rate)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -41,7 +41,7 @@ class Handler(BaseHTTPRequestHandler):
         now = self.server.clock()
         if url.path == '/active_trains':
             saved = store.load('active_trains')
-            fresh = FRESH if in_service(now) else jobs.NIGHT_LIVE_EVERY + FRESH  # polled every 2 min at night
+            fresh = FRESH if in_service(now) else jobs.NIGHT_LIVE_EVERY + FRESH  # polled every NIGHT_LIVE_EVERY s at night
             if not saved or now - float(saved.get('at') or 0) > fresh:
                 return self._send(503, {'error': 'stale', 'age': None if not saved else round(now - float(saved.get('at') or 0))})
             return self._send(200, saved['data'])

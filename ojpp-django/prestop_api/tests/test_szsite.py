@@ -14,7 +14,7 @@ import requests
 from django.test import SimpleTestCase, override_settings
 
 from prestop_api import sz, sz_list, tracks
-from prestop_api.szsite import health, jobs, parse
+from prestop_api.szsite import health, jobs, parse, serve
 from prestop_api.szsite.client import AJAX, Backoff, Client, SiteError, clearance_from
 from prestop_api.szsite.serve import Server
 from prestop_api.szsite.store import Store
@@ -351,6 +351,35 @@ class ClientTests(SimpleTestCase):
         c.get('/c')
         self.assertEqual([round(s, 2) for s in slept], [1.0, 0.75])
 
+    def test_the_days_budget_caps_requests_and_solves_and_survives_a_restart(self):
+        day = ['2026-12-05']
+        state = tempfile.mkdtemp()
+        c = Client('', state, http=Http(lambda *a: Resp(200, 'ok')), sleep=lambda s: None, day=lambda: day[0])
+        with mock.patch('prestop_api.szsite.client.DAILY_REQUESTS', 3):
+            for _ in range(3):
+                c.get('/a')
+            self.assertTrue(c.spent())
+            again = Client('', state, http=Http(lambda *a: Resp(200, 'ok')), day=lambda: day[0])
+            self.assertTrue(again.spent())  # kept across a restart
+            day[0] = '2026-12-06'
+            self.assertFalse(again.spent())  # a new local day starts over
+        solves = Client('http://solver', tempfile.mkdtemp(), http=Http(lambda *a: CHALLENGE), sleep=lambda s: None, day=lambda: day[0])
+        solves.budget = {'day': day[0], 'requests': 0, 'solves': 60}
+        with self.assertRaises(SiteError) as e:
+            solves.get('/a')
+        self.assertIn('solves are spent', str(e.exception))
+        self.assertFalse([x for x in solves.http.calls if 'solver' in x[1]])  # no browser was started
+
+    def test_a_block_carries_the_sites_retry_after(self):
+        c = Client('', tempfile.mkdtemp(), http=Http(lambda *a: Resp(429, '', {'Retry-After': '7200'})), sleep=lambda s: None)
+        with self.assertRaises(SiteError) as e:
+            c.get('/a')
+        self.assertEqual((e.exception.kind, e.exception.retry_after), ('blocked', 7200))
+        c = Client('', tempfile.mkdtemp(), http=Http(lambda *a: Resp(429, '', {'Retry-After': 'Wed, 21 Oct 2026 07:28:00 GMT'})), sleep=lambda s: None)
+        with self.assertRaises(SiteError) as e:
+            c.get('/a')
+        self.assertEqual(e.exception.retry_after, 0)
+
     def test_seed_takes_a_browser_export(self):
         c = client(lambda *a: Resp(200, 'ok'), solver='')
         c.seed({'cookies': [{'name': 'cf_clearance', 'value': 'z', 'domain': 'x'}], 'userAgent': 'Edge/1'})
@@ -414,8 +443,8 @@ class JobTests(SimpleTestCase):
         loop.tasks = [t for t in loop.tasks if t.name == 'live']
         self.assertEqual(loop.step(), 'live')
         self.assertEqual(self.store.status()['active_trains']['count'], 63)
-        self.assertIsNone(loop.step())  # not due for 30 s
-        now[0] += 30
+        self.assertIsNone(loop.step())  # not due for LIVE_EVERY s
+        now[0] += jobs.LIVE_EVERY
         self.assertEqual(loop.step(), 'live')
         self.assertEqual(self.store.status()['active_trains']['error'], 'down')
         now[0] += 59
@@ -451,24 +480,24 @@ class JobTests(SimpleTestCase):
         for run in runs.values():
             run.side_effect = SiteError('blocked', 'HTTP 403')
         tried = []
-        for hold in jobs.HOLDS:
+        for hold in jobs.HOLDS[:4]:
             tried.append(loop.step())
             now[0] += hold + 1
         self.assertEqual(tried, ['live', 'status', 'boards', 'sets'])
 
-    def test_a_block_holds_longer_each_time_up_to_six_hours_with_one_probe_per_hold(self):
+    def test_a_block_holds_longer_each_time_up_to_a_day_with_one_probe_per_hold(self):
         loop, runs, now = self.paced_loop()
         for run in runs.values():
             run.side_effect = SiteError('blocked', 'HTTP 403')
         held = []
-        for _ in range(6):
+        for _ in range(7):
             self.assertIsNotNone(loop.step())
             held.append(max(t.backoff.until for t in loop.tasks) - now[0])
             now[0] += held[-1] - 1
             self.assertIsNone(loop.step())  # one second short of the hold: nothing runs
             now[0] += 1
-        self.assertEqual(held, [3600, 7200, 14400, 21600, 21600, 21600])
-        self.assertEqual(sum(r.call_count for r in runs.values()), 6)
+        self.assertEqual(held, [3600, 10800, 21600, 43200, 86400, 86400, 86400])
+        self.assertEqual(sum(r.call_count for r in runs.values()), 7)
 
     def test_after_a_good_probe_the_tasks_come_back_one_by_one_the_boards_last(self):
         loop, runs, now = self.paced_loop()
@@ -496,7 +525,7 @@ class JobTests(SimpleTestCase):
         self.assertEqual([loop.step(), loop.step()], ['live', None])  # live is next to come back, and is refused again
         self.assertEqual(loop.blocks, 2)
         self.assertEqual(loop.open, set())
-        self.assertAlmostEqual(max(t.backoff.until for t in loop.tasks) - now[0], 7200)
+        self.assertAlmostEqual(max(t.backoff.until for t in loop.tasks) - now[0], jobs.HOLDS[1])
 
     def test_the_block_is_not_over_until_the_boards_have_had_a_whole_gap_without_a_refusal(self):
         # 4 Dec: the boards were refused first while other pages passed; ending the block when the boards are admitted
@@ -517,7 +546,70 @@ class JobTests(SimpleTestCase):
             if loop.blocks == 2:
                 break
         self.assertEqual(loop.blocks, 2)
-        self.assertAlmostEqual(max(t.backoff.until for t in loop.tasks) - now[0], 7200)
+        self.assertAlmostEqual(max(t.backoff.until for t in loop.tasks) - now[0], jobs.HOLDS[1])
+
+    def test_a_start_is_a_comeback_one_task_first(self):
+        # A push or the memory guard restarts the reader: it must not open at full rate.
+        loop, runs, now = self.paced_loop()
+        self.assertEqual(loop.open, set())
+        self.assertEqual([loop.step(), loop.step()], ['live', None])  # one probe; the next task waits RETURN_GAP
+        now[0] += jobs.RETURN_GAP
+        self.assertEqual(loop.step(), 'status')
+        self.assertEqual(loop.blocks, 0)
+
+    def test_a_block_and_its_hold_survive_a_restart(self):
+        loop, runs, now = self.paced_loop()
+        for run in runs.values():
+            run.side_effect = SiteError('blocked', 'HTTP 403')
+        loop.step()
+        now[0] += 3601
+        loop.step()  # second refusal: held HOLDS[1]
+        later = [1000.0 + 600]  # a restart 10 min on (a new monotonic clock, the same wall)
+        again = jobs.Loop(mock.Mock(), self.store, self.ids(), clock=lambda: later[0], wall=lambda: T0 + 600)
+        self.assertEqual(again.blocks, 2)
+        self.assertAlmostEqual(max(t.backoff.until for t in again.tasks) - later[0], jobs.HOLDS[1] - 600)
+        for t in again.tasks:
+            t.when, t.run = None, mock.Mock(side_effect=SiteError('blocked', 'HTTP 403'))
+        self.assertIsNone(again.step())
+        later[0] += jobs.HOLDS[1]
+        again.step()
+        self.assertEqual(again.blocks, 3)  # the next refusal holds longer, not one hour again
+        self.assertAlmostEqual(max(t.backoff.until for t in again.tasks) - later[0], jobs.HOLDS[2])
+
+    def test_after_a_block_ends_every_task_runs_at_half_rate_for_a_day(self):
+        loop, runs, now = self.paced_loop()
+        runs['live'].side_effect = SiteError('blocked', 'HTTP 403')
+        loop.step()
+        now[0] += 3601
+        runs['live'].side_effect = None
+        while loop.open is not None:
+            now[0] += 60
+            loop.step()
+        live = next(t for t in loop.tasks if t.name == 'live')
+        while loop.step() != 'live':
+            now[0] += 1
+        self.assertEqual(live.next_at - now[0], jobs.LIVE_EVERY * jobs.GENTLE_FACTOR)
+        status = next(t for t in loop.tasks if t.name == 'status')
+        while loop.step() != 'status':
+            now[0] += 1
+        self.assertEqual(status.next_at - now[0], jobs.STATUS_EVERY)  # the notices stay under the API's hour
+        now[0] += jobs.GENTLE + 1
+        while loop.step() != 'live':
+            now[0] += 1
+        self.assertEqual(live.next_at - now[0], jobs.LIVE_EVERY)
+
+    def test_a_long_retry_after_holds_longer_than_the_ladder(self):
+        loop, runs, now = self.paced_loop()
+        runs['live'].side_effect = SiteError('blocked', 'HTTP 429', retry_after=5 * 3600)
+        loop.step()
+        self.assertAlmostEqual(max(t.backoff.until for t in loop.tasks) - now[0], 5 * 3600)
+
+    def test_the_loop_rests_when_the_days_budget_is_spent(self):
+        loop, runs, now = self.paced_loop()
+        loop.client.spent.return_value = True
+        self.assertIsNone(loop.step())
+        loop.client.spent.return_value = False
+        self.assertEqual(loop.step(), 'live')
 
     def test_a_failed_once_run_is_recorded_under_its_jobs(self):
         # /status and /health read the job names (active_trains, notices, ...), as the loop records them, not the task names.
@@ -531,24 +623,21 @@ class JobTests(SimpleTestCase):
         self.assertEqual({j: every[j]['error'] for j in every},
                          {'active_trains': 'challenge', 'notices': 'down', 'works': 'down', 'delays': 'down', 'board-42300': 'down'})
 
-    def test_live_runs_slower_at_night_and_boards_only_while_trains_run(self):
-        # A few trains run between 00:30 and 04:30 (LPV 2691, RG 605, LPV 2200 at 03:40 on 7 Nov).
+    def test_live_runs_slower_at_night_and_the_boards_rest(self):
+        # A few trains run between 00:30 and 04:30 (LPV 2691, RG 605, LPV 2200 at 03:40 on 7 Nov): live still reads them.
         fake = mock.Mock()
         fake.ajax.return_value = json.dumps(trains())
         now = [1000.0]
         loop = jobs.Loop(fake, self.store, self.ids(), clock=lambda: now[0], wall=lambda: T0 + 8 * 3600)
         boards = next(t for t in loop.tasks if t.name == 'boards')
         loop.tasks = [t for t in loop.tasks if t.name == 'live']
-        self.assertFalse(boards.due(now[0], T0 + 8 * 3600))  # no live list yet
         self.assertEqual(loop.step(), 'live')
-        self.assertTrue(boards.due(now[0], T0 + 8 * 3600))  # the list has trains
+        self.assertFalse(boards.due(now[0] + 10_000, T0 + 8 * 3600))  # not at night, even with trains running
+        self.assertTrue(boards.due(now[0] + 10_000, T0))  # in service hours
         now[0] += jobs.LIVE_EVERY
         self.assertIsNone(loop.step())
         now[0] += jobs.NIGHT_LIVE_EVERY - jobs.LIVE_EVERY
         self.assertEqual(loop.step(), 'live')
-        self.store.keep('active_trains', [], now=T0 + 8 * 3600)  # no train runs: no board is read
-        self.assertFalse(boards.due(now[0] + 10_000, T0 + 8 * 3600))
-        self.assertTrue(boards.due(now[0] + 10_000, T0))  # in service hours always
 
     def test_train_sets_search_every_pair_then_keep_todays_list(self):
         fake = mock.Mock()
@@ -573,7 +662,7 @@ class JobTests(SimpleTestCase):
         self.assertFalse(sets.wanted(self.store, nxt(0)))
         self.assertTrue(sets.wanted(self.store, nxt(1)))
 
-    def test_the_live_lists_train_ends_are_learned_and_searched_at_night(self):
+    def test_the_live_lists_train_ends_are_learned_and_searched_once_a_week(self):
         rows = [{'St_vlaka': '2652', 'Postaja_SZ_OD': '42300', 'Postaja_SZ_DO': '42356', 'Rang': 'LP', 'Koordinate': ''},
                 {'St_vlaka': '27521', 'Postaja_SZ_OD': '44200', 'Postaja_SZ_DO': '44352', 'Rang': 'BUS', 'Koordinate': ''},
                 {'St_vlaka': '1246', 'Postaja_SZ_OD': '78400', 'Postaja_SZ_DO': '42300', 'Rang': 'EC', 'Koordinate': ''},
@@ -590,7 +679,8 @@ class JobTests(SimpleTestCase):
         fake = mock.Mock()
         fake.get.return_value = '<div>Vlak: EC 1246</div>'
         sets = jobs.TrainSets()
-        sets.plan(self.store)
+        self.assertEqual(sets.plan(self.store, full=False), jobs.SET_PAIRS)  # other nights: the main lines only
+        sets.plan(self.store, full=True)  # SETS_FULL_WEEKDAY: the learned branch pairs too
         sets.day, sets.next = jobs.today().date(), len(pairs) - 1
         summary = sets(fake, self.store)
         self.assertEqual(fake.get.call_args[0][1]['exit-station'], '42356')
@@ -631,13 +721,13 @@ class ServeTests(SimpleTestCase):
         self.store.keep('active_trains', trains(), now=T0)
         status, kind, body = self.get('/active_trains')
         self.assertEqual((status, kind, len(body)), (200, 'application/json', 63))
-        self.clock[0] = T0 + 120
+        self.clock[0] = T0 + serve.FRESH
         self.assertEqual(self.get('/active_trains')[0], 200)
-        self.clock[0] = T0 + 121
+        self.clock[0] = T0 + serve.FRESH + 1
         self.assertEqual(self.get('/active_trains')[0], 503)
         night = T0 + 8 * 3600
         self.store.keep('active_trains', trains(), now=night)
-        self.clock[0] = night + jobs.NIGHT_LIVE_EVERY + 120  # read every 2 min at night
+        self.clock[0] = night + jobs.NIGHT_LIVE_EVERY + serve.FRESH  # read every NIGHT_LIVE_EVERY s at night
         self.assertEqual(self.get('/active_trains')[0], 200)
         self.clock[0] += 1
         self.assertEqual(self.get('/active_trains')[0], 503)

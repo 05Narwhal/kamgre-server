@@ -809,7 +809,7 @@ notice_urls = Mirrors('PRESTOP_SZ_NOTICES_URL')
 _points_of: dict = {'raw': None, 'value': None}
 
 
-READER_FRESH = 3600  # s: our reader saves SŽ's list every 15 minutes; an older list no longer leads
+READER_FRESH = 3600  # s: our reader saves SŽ's list every 30 minutes; an older list no longer leads
 
 
 def reader_leads(now: Optional[float] = None) -> bool:

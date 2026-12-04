@@ -46,10 +46,10 @@ SERVICES = ['prestop-web', 'prestop-collector', 'prestop-push', 'prestop-ingest'
 TIMERS = ['prestop-egress', 'prestop-watchdog', 'prestop-szpdf', 'prestop-nightly', 'prestop-backup']
 # Our SŽ website reader (README: SŽ reader), only while PRESTOP_SZSITE=on. Job intervals as in prestop_api/szsite/jobs.py.
 SZSITE_UNITS = ['prestop-szsite', 'prestop-szsite-solver', 'prestop-szsite-warp']
-SZSITE_JOBS = [('active_trains', 'live trains', 30), ('notices', 'notices', 900), ('works', 'works', 900), ('delays', 'delays', 900),
+SZSITE_JOBS = [('active_trains', 'live trains', 90), ('notices', 'notices', 1800), ('works', 'works', 1800), ('delays', 'delays', 1800),
                ('train_sets', 'train sets', 14 * 3600)]
-SZSITE_BOARD_EVERY = 300
-SZSITE_NIGHT_LIVE_EVERY = 120  # szsite/jobs.py NIGHT_LIVE_EVERY: the live list at night (00:30-04:30)
+SZSITE_BOARD_EVERY = 6000  # 10 boards, one every 10 min: each every 100 min
+SZSITE_NIGHT_LIVE_EVERY = 600  # szsite/jobs.py NIGHT_LIVE_EVERY: the live list at night (00:30-04:30)
 WARP_TRACE = 'https://www.cloudflare.com/cdn-cgi/trace'
 WARP_EVERY = 60        # s between checks of the WARP exit (one small request through the proxy)
 TABS = [('overview', 'Overview'), ('system', 'System'), ('services', 'Services'), ('traffic', 'Traffic'),
@@ -995,7 +995,7 @@ def szsite_jobs(z, now=None):
         rows.append((label, st, (j or {}).get('count'), (j or {}).get('at'), (j or {}).get('error')))
     boards = {k: v for k, v in jobs.items() if k.startswith('board-') and isinstance(v, dict)}
     if boards:
-        # At night the boards are read only while trains run, so a good old board is not stale then.
+        # The boards rest at night, so a good old board is not stale then.
         states = ['live' if night and v.get('ok') else state(v, SZSITE_BOARD_EVERY) for v in boards.values()]
         fresh = sum(s == 'live' for s in states)
         errors = sorted({v.get('error') for v in boards.values() if not v.get('ok') and v.get('error')})

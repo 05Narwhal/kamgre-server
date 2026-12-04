@@ -1,23 +1,27 @@
 """What the reader fetches and when (spec N-B5; the polling plan is in docs/research/2026-11-05-sz-website-reader.md).
 
-- `live`: aktivni_vlaki every 30 s in service hours (04:30-00:30), every 2 min at night (a few trains run then too):
+Paced gently since SŽ's Cloudflare refused the reader from 2 Dec 2026 (it had read ~5,500 pages a day); now ~1,000:
+- `live`: aktivni_vlaki every 90 s in service hours (04:30-00:30), every 10 min at night (a few trains run then too):
   every running train and SŽ bus with its delay.
-- `status`: page 438 every 15 min: notices (-> sz_list.save), works, highlighted delays.
-- `boards`: the BOARDS busiest stations' departure boards, one station per request, spread over 5 minutes: tracks.
-  At night one every 3 min, and only while the last live list had trains.
-- `sets`: the planned train set of every train (the timetable finder, one search per pair a minute apart: SET_PAIRS
-  plus the ends of every train the live list showed in the last PAIRS_KEEP days, `set_pairs`, which reaches the branch
-  lines), once a service day from 01:00, or at once when no list is stored: `train_sets` {'date', 'trains'} for
-  szsite/sets.py (zamudil.si fills only the trains and features these searches do not give).
+- `status`: page 438 every 30 min: notices (-> sz_list.save), works, highlighted delays.
+- `boards`: the BOARDS busiest stations' departure boards, one station every 10 min in turn (each every 100 min): tracks.
+  Not at night; the usual-tracks file carries the tracks between reads.
+- `sets`: the planned train set of every train (the timetable finder, one search per pair three minutes apart:
+  SET_PAIRS every night, plus once a week (SETS_FULL_WEEKDAY) the ends of every train the live list showed in the last
+  PAIRS_KEEP days, `set_pairs`, which reaches the branch lines), once a service day from 01:00, or at once when no list
+  is stored: `train_sets` {'date', 'trains'} for szsite/sets.py (the learned usual sets fill the rest).
 - One job at a time, each task with its own Backoff; a challenge or an IP block holds every task back (the site is
   refusing us, not one page). A failed task goes to the back of the queue, so the one retry after a hold is another
   task's turn: no job's state stays as an old failure while one refused job takes every try.
-- An IP block paces itself (Loop): one probe per hold (the hold grows 1 h, 2 h, 4 h, 6 h with each refusal in a row),
-  and after a good probe the other tasks come back one by one, RETURN_GAP s apart, the boards last; a refusal on the
-  way back starts the holds again, longer.
+- An IP block paces itself (Loop): one probe per hold (the hold grows 1 h, 3 h, 6 h, 12 h, 24 h with each refusal in a
+  row, longer when the site sends Retry-After), and after a good probe the other tasks come back one by one, RETURN_GAP s
+  apart, the boards last; a refusal on the way back starts the holds again, longer. For GENTLE s after a block ends
+  every task but `status` runs at half its rate (the API lets the notices and works lead only while under an hour old).
+- A start is a comeback too: one task first, the others RETURN_GAP s apart, so a restart (a push, the memory guard)
+  never opens at full rate. The hold, the block count and the gentle time are kept in `loop.json` across restarts.
+- The client's daily budget (DAILY_REQUESTS, DAILY_SOLVES) caps the day whatever the intervals say: once spent,
+  nothing is read until the next local day.
 
-The board's station is told to the API as its IJPP stop ids: the board names it ("Ljubljana"), `StationIds` finds the
-railway stops of the feed with the same name (sz.station_key), once, from one OTP stops query kept for six hours.
 """
 import json
 import logging
@@ -31,24 +35,27 @@ from django.conf import settings
 
 from .. import mapping, sz, sz_list
 from . import parse
-from .client import SOLVE_PAGE, Backoff, Client, SiteError
+from .client import SOLVE_PAGE, Backoff, Client, SiteError, atomic_write
 from .store import Store, in_service
 
 logger = logging.getLogger(__name__)
 LOCAL = ZoneInfo('Europe/Ljubljana')
 BOARDS = {'42300': 'Ljubljana', '43400': 'Maribor', '43100': 'Celje', '42200': 'Zidani Most', '43300': 'Pragersko',
           '42307': 'Kranj', '42400': 'Jesenice', '42600': 'Novo mesto', '44352': 'Koper', '44009': 'Postojna'}
-LIVE_EVERY, STATUS_EVERY, BOARD_EVERY = 30, 900, 30  # s; 10 boards every 30 s = each every 5 min
-NIGHT_LIVE_EVERY, NIGHT_BOARD_EVERY = 120, 180  # s outside service hours
+LIVE_EVERY, STATUS_EVERY, BOARD_EVERY = 90, 1800, 600  # s; 10 boards one every 10 min = each every 100 min
+NIGHT_LIVE_EVERY, NIGHT_BOARD_EVERY = 600, None  # s outside service hours (None: the boards rest)
 # Timetable-finder searches for the train sets: both ways along each main line between BOARDS stations (a search
 # lists the trains of every connection, through trains and changes alike). Branch lines come from `set_pairs`.
 SET_PAIRS = [(a, b) for x, y in (('42300', '43400'), ('42300', '42400'), ('42300', '44352'), ('42300', '42600'),
                                  ('42300', '42001'))
              for a, b in ((x, y), (y, x))]
 PAIRS_KEEP = 14  # days a train's ends seen in the live list stay searched (weekend-only trains come back within this)
-SETS_EVERY, SETS_FROM = 60, 1  # s between searches; local hour the night's run starts
-HOLDS = (3600, 2 * 3600, 4 * 3600, 6 * 3600)  # s an IP block holds every task: longer with each refusal in a row
-RETURN_GAP = 900  # s between one task coming back after a block and the next
+SETS_EVERY, SETS_FROM = 180, 1  # s between searches; local hour the night's run starts
+SETS_FULL_WEEKDAY = 0  # Monday: the learned branch-line pairs are searched too; other nights only SET_PAIRS
+HOLDS = (3600, 3 * 3600, 6 * 3600, 12 * 3600, 24 * 3600)  # s an IP block holds every task: longer with each refusal
+RETURN_GAP = 900  # s between one task coming back after a block (or a start) and the next
+GENTLE, GENTLE_FACTOR = 24 * 3600, 2  # s after a block ends during which every interval is doubled
+STATE = 'loop.json'  # the block state kept across restarts, beside the job files
 STATIONS_TTL = 6 * 3600
 STATIONS_RETRY = 300
 RAIL_STOPS_Q = '{ stops { gtfsId name lat lon routes { gtfsId mode agency { gtfsId } } } }'
@@ -198,9 +205,12 @@ class TrainSets:
         self.pairs = pairs or SET_PAIRS
         self.day, self.next, self.found = None, 0, {}
 
-    def plan(self, store: Store) -> list[tuple[str, str]]:
-        """The pairs of the run that starts now (fixed ones in tests, else set_pairs)."""
-        self.pairs = self.fixed or set_pairs(store)
+    def plan(self, store: Store, full: Optional[bool] = None) -> list[tuple[str, str]]:
+        """The pairs of the run that starts now: fixed ones in tests; else set_pairs on SETS_FULL_WEEKDAY (or `full`),
+        SET_PAIRS alone on the other nights."""
+        if full is None:
+            full = today().weekday() == SETS_FULL_WEEKDAY
+        self.pairs = self.fixed or (set_pairs(store) if full else list(SET_PAIRS))
         return self.pairs
 
     def wanted(self, store: Store, wall: float) -> bool:
@@ -271,12 +281,44 @@ class Loop:
         self.sets = TrainSets()
         self.tasks = [Task('live', LIVE_EVERY, fetch_live, JOBS['live'], night=NIGHT_LIVE_EVERY),
                       Task('status', STATUS_EVERY, fetch_status, JOBS['status'], night=STATUS_EVERY),
-                      Task('boards', BOARD_EVERY, self.boards, (), night=NIGHT_BOARD_EVERY, when=self._boards_wanted),
+                      Task('boards', BOARD_EVERY, self.boards, (), night=NIGHT_BOARD_EVERY),
                       Task('sets', SETS_EVERY, self.sets, JOBS['sets'], night=SETS_EVERY, when=lambda wall: self.sets.wanted(self.store, wall))]
         self.comeback = ['live', 'status', 'sets', 'boards']  # the order tasks return in after a block (the most requests last)
         self.blocks = 0  # IP blocks in a row since the last full return
-        self.open: Optional[set] = None  # None: no block; else the tasks allowed to run (empty until a probe succeeds)
+        # None: no block; else the tasks allowed to run (empty until a probe succeeds). A start is a comeback too.
+        self.open: Optional[set] = set()
         self.admit_at = 0.0
+        self.gentle_until = 0.0  # clock time until which every interval is GENTLE_FACTOR times longer
+        self._restore()
+
+    # ------------------------------------------------------------ state kept across restarts (wall times on disk)
+
+    def _state_path(self):
+        return self.store.dir / STATE
+
+    def _restore(self) -> None:
+        try:
+            saved = json.loads(self._state_path().read_text(encoding='utf-8'))
+            blocks, hold, gentle = int(saved.get('blocks') or 0), float(saved.get('holdUntil') or 0), float(saved.get('gentleUntil') or 0)
+        except (OSError, ValueError, TypeError, AttributeError):
+            return
+        now, wall = self.clock(), self.wall()
+        self.blocks = blocks
+        if hold > wall:
+            for t in self.tasks:
+                t.backoff.until = now + hold - wall
+        if gentle > wall:
+            self.gentle_until = now + gentle - wall
+
+    def _save(self) -> None:
+        now, wall = self.clock(), self.wall()
+        hold = max((t.backoff.until for t in self.tasks), default=0.0) if self.blocks and self.open is not None else 0.0
+        state = {'blocks': self.blocks, 'holdUntil': wall + hold - now if hold > now else 0,
+                 'gentleUntil': wall + self.gentle_until - now if self.gentle_until > now else 0}
+        try:
+            atomic_write(self._state_path(), json.dumps(state))
+        except OSError as e:
+            logger.warning('SŽ site: block state not saved: %r', e)
 
     def _admit(self, now: float) -> None:
         """After a block, one more task per RETURN_GAP; when every task is back and one has run well, the block is over."""
@@ -287,13 +329,12 @@ class Loop:
             self.open.add(waiting[0])
             self.admit_at = now + RETURN_GAP
 
-    def _boards_wanted(self, wall: float) -> bool:
-        """Boards in service hours; at night only while the last live list had trains."""
-        return in_service(wall) or bool((self.store.load('active_trains') or {}).get('count'))
-
     def step(self) -> Optional[str]:
-        """Run the one task that is due first, if any; its name, or None."""
+        """Run the one task that is due first, if any; its name, or None. Nothing runs once the day's budget is spent."""
         now = self.clock()
+        spent = getattr(self.client, 'spent', None)
+        if callable(spent) and spent() is True:
+            return None
         self._admit(now)
         due = [t for t in self.tasks if (self.open is None or not self.open or t.name in self.open) and t.due(now, self.wall())]
         if not due:
@@ -308,10 +349,11 @@ class Loop:
                 self.store.fail(job, e.kind)
             if e.kind == 'blocked':  # the site refuses us: every task waits, then one probe, then the return one by one
                 self.blocks += 1
-                delay = HOLDS[min(self.blocks - 1, len(HOLDS) - 1)]
+                delay = max(HOLDS[min(self.blocks - 1, len(HOLDS) - 1)], getattr(e, 'retry_after', 0) or 0)
                 self.open = set()
                 for t in self.tasks:
                     t.backoff.until = self.clock() + delay
+                self._save()
             else:
                 held = [task] if e.kind != 'challenge' else self.tasks  # a challenge is the site's, not one page's
                 delay = max(t.backoff.failed(e.kind, self.clock()) for t in held)
@@ -324,14 +366,19 @@ class Loop:
             task.backoff.failed('layout', self.clock())
         else:
             task.backoff.ok()
-            task.next_at = started + task.interval(self.wall())
+            gentle = GENTLE_FACTOR if self.clock() < self.gentle_until and task.name != 'status' else 1
+            task.next_at = started + task.interval(self.wall()) * gentle
             if self.open is not None:
                 if not self.open:  # the probe was let in: its task is back, the others follow one by one
                     self.open.add(task.name)
                     self.admit_at = self.clock() + RETURN_GAP
                 elif all(name in self.open for name in self.comeback) and self.clock() >= self.admit_at:
-                    # everyone is back, and the last one (the boards) has had a whole RETURN_GAP without a refusal
+                    # everyone is back, and the last one (the boards) has had a whole RETURN_GAP without a refusal;
+                    # after a real block (not a start) the next GENTLE s run at half rate
+                    if self.blocks:
+                        self.gentle_until = self.clock() + GENTLE
                     self.open, self.blocks = None, 0
+                    self._save()
             logger.debug('SŽ site %s: %s in %.1f s', task.name, summary, self.clock() - started)
         return task.name
 
@@ -355,7 +402,7 @@ def run_once(name: str, client: Client, store: Store, ids: Optional[StationIds] 
             summary = fetch_status(client, store)
         elif name == 'sets':
             sets = TrainSets()
-            for _ in sets.plan(store):
+            for _ in sets.plan(store, full=True):
                 summary = sets(client, store)
         else:
             summary = Boards(ids)(client, store, code=code)

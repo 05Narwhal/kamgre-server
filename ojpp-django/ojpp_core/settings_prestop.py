@@ -139,7 +139,7 @@ PRESTOP_SZSITE_PROXY = '' if 'test' in sys.argv[1:2] else env('PRESTOP_SZSITE_PR
 # The reader's /status (szsite/health.py: /health sz:site-*); empty = the reader is not listed. The server sets it with PRESTOP_SZSITE=on.
 PRESTOP_SZSITE_STATUS_URL = '' if 'test' in sys.argv[1:2] else env('PRESTOP_SZSITE_STATUS_URL', default='')
 # SŽ's list (above) ahead of zamudil.si's notices while it is fresh (closures.read_notices): on with the reader, where
-# it saves the list every 15 minutes (`PRESTOP_SZSITE_NOTICES=off` puts zamudil.si first again).
+# it saves the list every 30 minutes (`PRESTOP_SZSITE_NOTICES=off` puts zamudil.si first again).
 PRESTOP_SZSITE_NOTICES = False if 'test' in sys.argv[1:2] else env('PRESTOP_SZSITE_NOTICES', default='off') == 'on'
 # SŽ's works (the reader's PRESTOP_SZSITE_DIR/works.json) ahead of zamudil.si's maintenance while fresh (szsite/works.py).
 PRESTOP_SZSITE_WORKS = False if 'test' in sys.argv[1:2] else env('PRESTOP_SZSITE_WORKS', default='off') == 'on'

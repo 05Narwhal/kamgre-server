@@ -24,7 +24,7 @@ from .client import BASE, SOLVE_PAGE
 from .parse import DAYS
 
 logger = logging.getLogger(__name__)
-FRESH = 3600  # s: the reader saves the works every 15 minutes; an older copy no longer leads
+FRESH = 3600  # s: the reader saves the works every 30 minutes; an older copy no longer leads
 KIND = 'dela na progi'
 # SŽ files some notices under "Dela na progi" that are not works: "DODATNO: Avtobusni prevoz …", "OBVESTILO: Vlak vozi
 # samo do/s …", "OPOZORILO: Nakladanje vozil …". A title with its own capital label is a work only with this one.

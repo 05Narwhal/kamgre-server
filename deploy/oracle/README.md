@@ -213,18 +213,25 @@ Our own reader of SŽ's passenger site (potniski.sz.si): live trains and delays,
 platforms of the busiest stations (`prestop_api/szsite/`, research in `docs/research/2026-11-05-sz-website-reader.md`). It is
 **off** until you turn it on; with it off the API reads derp-si's scraper and zamudil.si as before. With it on it is the first
 source and those stay behind it as fallbacks (each URL list in `prestop_production.py`; the reader answers 503 when its copy is
-stale, so the next source is used). Its notices list (saved every 15 minutes) leads zamudil.si's notices while it is
+stale, so the next source is used). Its notices list (saved every 30 minutes) leads zamudil.si's notices while it is
 under an hour old, taking zamudil's train numbers along for the same timetable; `PRESTOP_SZSITE_NOTICES=off` puts zamudil.si
 first again. Its works ("Dela na progi", drawn along the track between the stations SŽ names) lead zamudil.si's maintenance
-the same way; `PRESTOP_SZSITE_WORKS=off` puts zamudil.si first again. Its planned train sets (8 timetable-finder searches
-along the main lines from 01:00, one a minute) lead zamudil.si's classes for today; trains it does not reach (branch lines)
-keep zamudil's, and with no list of today zamudil's alone count; `PRESTOP_SZSITE_CLASSES=off` puts zamudil.si first again.
-At night (00:30–04:30) live trains are read every 2 minutes and the boards only while trains run.
+the same way; `PRESTOP_SZSITE_WORKS=off` puts zamudil.si first again. Its planned train sets (10 timetable-finder searches
+along the main lines from 01:00, one every 3 minutes; on Mondays the branch lines too) lead zamudil.si's classes for today;
+trains it does not reach keep zamudil's or their learned usual type; `PRESTOP_SZSITE_CLASSES=off` puts zamudil.si first again.
 
-**When SŽ refuses.** A 403 with no check to pass (Cloudflare's block page, 1020/1015, 429) holds every job for an hour; then
-one job gets one try, each in its turn (a refusal doubles the next hold: 1, 2, 4, then 6 hours at most). After a good try
-the other jobs come back one by one, 15 minutes apart, the station boards last; a refusal on the way back starts the
-holds again, longer. We do not work around a block. The fallbacks carry the data (delays: the combined
+**Pace (gentle since SŽ refused the reader on 2 Dec 2026, when it read ~5,500 pages a day; now ~1,000).** Live trains
+every 90 s (every 10 min at night, 00:30–04:30), the notices page every 30 min, one station board every 10 min (each of
+the 10 every 100 min, none at night; the usual-tracks file fills the rest). A daily budget caps it whatever the intervals
+say: 1,500 requests and 60 solver visits a day (`budget.json`), then nothing until the next day. Every start (a push, a
+reboot, the memory guard) is a slow one: one job first, the others 15 minutes apart.
+
+**When SŽ refuses.** A 403 with no check to pass (Cloudflare's block page, 1020/1015, 429) holds every job for an hour, or
+as long as SŽ's Retry-After says; then one job gets one try, each in its turn (each refusal in a row holds longer: 1, 3, 6,
+12, then 24 hours). After a good try the other jobs come back one by one, 15 minutes apart, the station boards last; a
+refusal on the way back starts the holds again, longer. For 24 hours after a block ends every job but the notices page runs at half its rate.
+The hold, the count of refusals and the half-rate time are kept in `loop.json`, so a restart does not start over at an
+hour or at full rate. We do not work around a block. The fallbacks carry the data (delays: the combined
 GTFS-RT trip updates; notices: SŽ's news feed; works, train sets: zamudil.si, the sets only while it lists any for today;
 tracks: each train's usual track), and `server:top` shows such
 a row as a warning, "on fallback: …"; it is red only when the fallback is down too. Seen from 2 Dec 2026 on the VM through
@@ -232,7 +239,7 @@ WARP. `/health`'s `since` for a failing `sz:site-*` entry is its last good read.
 
 **Cost: $0.** Nothing is created in Oracle Cloud: Docker (Ubuntu's `docker.io`), a FlareSolverr container and our reader run on
 the existing A1 VM, bound to `127.0.0.1` only. Downloads from SŽ (≈ 0.6–2.2 GB/day) are inbound and free; outbound is only the
-requests themselves, ≈ 5,000 a day × ~1 KB ≈ **5 MB/day**, well inside the 8,000 GB egress guard (which stays as it is).
+requests themselves, ≈ 1,000 a day (1,500 at most) × ~1 KB ≈ **1–2 MB/day**, well inside the 8,000 GB egress guard (which stays as it is).
 
 **Memory.** FlareSolverr is capped at 1.5 GB, the optional WARP proxy at 256 MB, the reader at 300 MB. `prestop-szsite-guard`
 (every minute) pauses the reader and the solver when the VM's available memory falls under **2 GB** and resumes them above 3 GB.

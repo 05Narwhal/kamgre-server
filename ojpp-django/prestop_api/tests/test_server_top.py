@@ -188,7 +188,7 @@ class SzsiteTests(SimpleTestCase):
     def test_a_challenge_a_stale_board_a_dead_solver_and_warp_off_are_alerts(self):
         z = self.reader(warp={'ip': '46.122.96.203', 'colo': 'VIE', 'warp': 'off'})
         z['jobs']['active_trains'].update(ok=False, error='challenge')
-        z['jobs']['board-43400']['at'] = self.NOW - 3600
+        z['jobs']['board-43400']['at'] = self.NOW - 4 * 3600  # each board is read every 100 min
         z['units']['prestop-szsite-solver']['state'] = 'failed'
         said = {t for _, _, t in top.szsite_alerts(z, self.NOW)}
         self.assertEqual(said, {'SŽ reader: szsite-solver is failed', 'SŽ reader live trains: challenge', 'SŽ reader boards: stale',
