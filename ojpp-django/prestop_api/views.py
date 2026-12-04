@@ -23,7 +23,7 @@ from django.views.decorators.http import require_GET, require_POST
 
 from . import journeys as planner
 from .citytt import watch
-from . import citynet, citytt, city_feeds, coverage, geometry, gps_habit, mapping, maplinks, operator_notices, platforms, sources, stopservice, supplement, sz_list, trips, variants, warm
+from . import citynet, citytt, city_feeds, coverage, geometry, gps_habit, mapping, maplinks, operator_notices, platforms, sources, stopservice, supplement, sz_list, trips, turnaround, variants, warm
 from . import operators as companies
 from .upstream import Cached, UpstreamError, otp
 
@@ -478,6 +478,9 @@ def vehicles(request):
     mode, run_by = request.GET.get('mode'), operator_filter(request.GET.get('operatorId'))
     items = [v for v in sources.vehicles.get().value if inside(v, box) and (not mode or v['mode'] == mode)
              and run_by(v['operatorId']) and (not route or v['routeId'] == route)]
+    if route and request.GET.get('turnaround') == '1':
+        # L4: vehicles on another line's trip that go on as a trip of this line, after the line's own (opt-in: the shared answer stays as it was)
+        items += turnaround.vehicles_into(route)
     return envelope(items, snapshot_status(sources.positions, 60), used=['gtfs-rt:vehicles', 'gtfs-rt:trip-updates', 'sz:live', 'sz:delays'])
 
 
