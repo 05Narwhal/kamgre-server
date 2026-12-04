@@ -1034,7 +1034,7 @@ def logs():
 FULL_DAY, FEED_SECONDS, GATE_DAYS, BUDGET = 82080, 3600, 7, 4320
 # SŽ trains (prestop_statistics/train_stays.py): a day counts when the collector ran FULL_DAY and SŽ reported COVERED of
 # the timetable's trains (TrainCoverDay, written by the nightly run after 04:30 for the day before).
-TRAINS_FEED, TRAINS_COVERED = 'SŽ trains', 0.95
+TRAINS_FEED, TRAINS_COVERED = 'SŽ trains', 0.92
 
 
 def train_feed(today, tc, levels, ok_today):
