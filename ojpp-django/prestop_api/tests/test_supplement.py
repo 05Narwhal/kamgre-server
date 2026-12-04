@@ -146,9 +146,40 @@ class LocalFeedTests(SimpleTestCase):
 
     def test_the_folders_are_feeds_when_turned_on(self):
         with self.settings(PRESTOP_LOCAL_GTFS=True, PRESTOP_KRANJ_GTFS_URL=''):
-            self.assertEqual(set(supplement.feeds()), {'Brezice', 'CELEBUS', 'Jesenice', 'LPP', 'MARPROM', 'MOKoper', 'MOKrsko', 'Piran', 'Postojna', 'Ptuj', 'Sevnica'})
+            self.assertEqual(set(supplement.feeds()), {'ArrivaKoperTrst', 'Brezice', 'CELEBUS', 'Jesenice', 'LPP', 'MARPROM', 'MOKoper', 'MOKrsko', 'Piran', 'Postojna', 'Ptuj', 'Sevnica'})
         with self.settings(PRESTOP_LOCAL_GTFS=False, PRESTOP_KRANJ_GTFS_URL=''):
             self.assertEqual(supplement.feeds(), {})
+
+
+class KoperTriesteBusTests(SimpleTestCase):
+    """Arriva's Koper - Trst bus (data/gtfs/ArrivaKoperTrst, F3): a hand-kept feed that ends abroad."""
+
+    def setUp(self):
+        self.feed = supplement.parse('ArrivaKoperTrst', supplement._local_zip(str(supplement.LOCAL_GTFS / 'ArrivaKoperTrst')))
+        self.runs = lambda trip, day: supplement.runs(self.feed, self.feed['trips'][f'ArrivaKoperTrst:{trip}']['serviceId'], day)  # noqa: E731
+
+    def test_days_follow_arrivas_codes_and_no_trip_runs_on_an_italian_holiday(self):
+        self.assertTrue(self.runs('A22-out-0555', date(2026, 12, 7)))    # A22D*B6, a Monday
+        self.assertFalse(self.runs('A22-out-0555', date(2026, 12, 12)))  # ... but not on Saturday
+        self.assertTrue(self.runs('A22-out-0600', date(2026, 12, 12)))   # A22SO6, Saturday only
+        self.assertTrue(self.runs('A22-out-1400', date(2026, 12, 12)))   # A22DB: working days, Saturday included
+        self.assertFalse(self.runs('A22-out-0600', date(2026, 12, 13)))  # no Sunday service
+        for holiday in (date(2026, 12, 8), date(2026, 12, 25), date(2026, 12, 26), date(2027, 3, 29)):  # Immacolata, Christmas, Santo Stefano (a Saturday), Easter Monday
+            self.assertFalse(any(self.runs(t.split(':', 1)[1], holiday) for t in self.feed['trips']), holiday)
+
+    def test_on_the_way_back_riders_only_get_off_and_only_in_slovenia(self):
+        back = self.feed['trips']['ArrivaKoperTrst:A22-in-0645']['stops']
+        self.assertEqual([s['pickup'] for s in back], [False] + [True] * (len(back) - 1))  # boarding only in Trieste
+        out = self.feed['trips']['ArrivaKoperTrst:A22-out-0555']['stops']
+        self.assertFalse(any(s['pickup'] or s['dropoff'] for s in out))
+        self.assertNotEqual(back[1]['stopId'], 'ArrivaKoperTrst:osmw36418409')  # Rabuiese MP is not on the way back
+
+    def test_the_stops_in_italy_are_reached_by_a_service_that_calls_in_slovenia(self):
+        from prestop_api import abroad
+        stops = [{'gtfsId': sid, 'name': s['name']} for sid, s in self.feed['stops'].items()]
+        with mock.patch.object(supplement, '_feeds', return_value={'ArrivaKoperTrst': self.feed}):
+            reached = abroad.reached(stops, supplement.patterns())
+        self.assertEqual(set(reached), {'ArrivaKoperTrst:osm36146012', 'ArrivaKoperTrst:osmw36418409'})
 
 
 FILLS = {

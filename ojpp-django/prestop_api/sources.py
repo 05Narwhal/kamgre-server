@@ -72,6 +72,7 @@ def _load_stops():
     except UpstreamError as e:
         logger.warning('Stops abroad left out, no patterns: %r', e)
         beyond = {}
+    beyond = {**beyond, **abroad.reached(extra, supplement.patterns())}  # a hand-kept feed's own runs (Koper - Trst)
     # Hand-placed poles and those placed on their lines' road (stopplace.py) stay put and place their merged marker.
     fixed = frozenset(overrides['stops']) | stopfix.placed_ids(raw, overrides, snaps)
     raw = [s for s in stopfix.correct(raw, overrides, snaps)

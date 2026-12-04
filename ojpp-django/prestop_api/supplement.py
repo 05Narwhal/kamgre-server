@@ -413,6 +413,13 @@ def running_stops(days: Iterable[date]) -> set[str]:
     return out
 
 
+def patterns() -> list[dict]:
+    """Each distinct run of the loaded feeds as a pattern ({'routeId', 'stops'}), as abroad.reached reads OTP's: a hand-kept
+    feed that crosses the border (the Koper - Trst bus) reaches its stops abroad like any service that calls in Slovenia."""
+    seen = {(t['routeId'], tuple(s['stopId'] for s in t['stops'])) for feed in _feeds().values() for t in feed['trips'].values()}
+    return [{'routeId': route, 'stops': list(ids)} for route, ids in sorted(seen)]
+
+
 def sequences() -> list[list[str]]:
     """Each distinct run of stops the trips serve, in order (stop directions, stopgroups.directions)."""
     return [list(run) for feed in whole(_feeds()).values() for run in {tuple(s['stopId'] for s in t['stops']) for t in feed['trips'].values()}]

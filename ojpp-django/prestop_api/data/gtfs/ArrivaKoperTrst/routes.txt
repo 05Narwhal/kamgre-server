@@ -1,0 +1,2 @@
+route_id,agency_id,route_short_name,route_long_name,route_type
+A22,arriva,A22,Koper – Trst / Trieste,3

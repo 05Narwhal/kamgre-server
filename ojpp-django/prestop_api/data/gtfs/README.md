@@ -102,3 +102,30 @@ A correction of OTP's LPP feed (`replaces.txt`: the BRT route, mode `replace`), 
 - `end` is 24 Dec 2026, where the feed's BRT calendar ends: /health says stale from 10 Dec. Check LPP's page then and
   move `start`/`end` in `CITIES`. A new validity date, a Sunday run or a vanished file fails the build.
 - Should OTP's feed gain Saturday runs, ours still stand in for them (no run twice): remove the folder and the city then.
+
+## ArrivaKoperTrst (the Koper - Trst / Trieste bus, KG2 F3)
+
+Kept by hand, written once by a throw-away script from the table below. Julian's yes for this source: 2026-12-04.
+
+- Source: Arriva, "International transfers",
+  <https://arriva.si/en/passenger-transport/international-transfers/> (read 2026-12-04, "Timetable is valid from 19. 5. 2025 on";
+  the page prints no end). 12 trips Koper - Trieste and 12 back, one run time per stop. Neither the national feed nor OTP
+  has this line (checked on the gateway: no pattern with Trieste, none of the lines through Škofije goes there).
+- Days, from the page's codes: `A22D*B6` = Monday to Friday (working days in the region of Friuli Venezia Giulia, except
+  Saturdays), `A22SO6` = Saturday, `A22DB` = working days. We read that as Monday to Saturday (the 14:00 out is the only
+  such trip): Saturday then has five runs out and five back, each back run leaving Trieste after a run out has arrived
+  (06:39 - 06:45, 08:09 - 09:00, 11:09 - 13:00, 14:39 - 15:30, 18:09 - 18:30); without it there would be four out and five back. That reading is ours, not the page's.
+  No Sunday. **No run on an Italian public holiday and Easter Monday** (Julian): 8, 25 and 26 Dec 2026, 1 and 6 Jan,
+  29 Mar (Easter Monday), 25 Apr, 1 May and 2 Jun 2027 are in `calendar_dates.txt`. The page gives no end, so the calendar
+  ends 2027-06-30: check the page again then (and when Arriva posts a news item about the line).
+- Back (Trieste - Koper) riders may only get off, and only in Slovenia (the page's own note): every stop after Trieste
+  has `pickup_type=1`. Rabuiese MP is not on the way back.
+- Stops: the Slovenian ones are IJPP's poles, each direction on its own side, so they are one marker with the national
+  feed's stop (Koper `1121103`, Bertoki ZAD `1123279`/`1123278`, Ankaran K `1123098`/`1123099`, Škofije
+  `1129974`/`1129973`). The three by the border and Trieste have no IJPP stop and come from OpenStreetMap: Autostazione
+  di Trieste = node 36146012 (`osm36146012`, the bus station), Škofije MP = node 10773302246 (the crossing), Škofije meja
+  = way 36418545 and Rabuiese MP = way 36418409 (approximate: the table gives three stops a minute apart there, OSM no
+  separate points). The two in Italy carry "(I)": the app takes them for stops abroad, statistics skip them.
+- No shapes: the roads are routed between the stops (`roads.py`).
+- Planner: the gateway does not know Trieste, so a journey to or from it goes to Koper through the usual town-station
+  search (`city_journeys.hub_search`) and the bus is added there.
