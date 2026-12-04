@@ -3,6 +3,7 @@
 Only when PRESTOP_SZSITE_STATUS_URL is set (the server sets it with PRESTOP_SZSITE=on): with the reader off nothing is
 listed. A reader that does not answer makes every entry unavailable; a job past twice its interval is stale. Outside
 service hours (00:30-04:30) the live list is read every NIGHT_LIVE_EVERY s, so it is stale only past twice that.
+`updatedAt` and `since` are the last good read, not the last failed try: outage minutes count from there.
 Train sets (`sz:site-classes`) are read once a service day from 01:00: stale 28 h after the last good list (a missed night
 shows by the next morning). Its entry also carries `classes`: which source leads today's planned classes and how many
 trains each gives (zamudil.class_sources), so server:top can show when zamudil.si took over.
@@ -58,7 +59,8 @@ def entries(status: Optional[dict], now: float) -> list[dict]:
             state = 'stale'
         else:
             state = 'live' if now - at <= 2 * every + 120 else 'stale'
-        stamp = _iso(at) if at else None
+        good = float((job.get('at') if job.get('ok') else job.get('good')) or 0) if job else 0
+        stamp = _iso(good) if good else None
         out.append({'id': id_, 'name': name, 'status': state, 'updatedAt': stamp, 'capabilities': capabilities, 'since': stamp})
     return out
 

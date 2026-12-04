@@ -1,6 +1,7 @@
 """The last good copy of each job's data, on disk, and what /status says about each job.
 
-`<dir>/<job>.json` holds {'at', 'count', 'data'}; `<dir>/status.json` holds {job: {'at', 'ok', 'error', 'count'}}.
+`<dir>/<job>.json` holds {'at', 'count', 'data'}; `<dir>/status.json` holds {job: {'at', 'ok', 'error', 'count'}}, and
+for a failed job `good`, when its kept copy was read (`at` is then the failed try).
 A fetch that parsed but looks wrong never replaces a good copy: an empty list, or one under half the size of a
 list that had 10 or more items, is refused and reported as `layout` (the site changed, or answered with a stub).
 Only the live trains may be empty, and only at night: 04:30 to 00:30 local is service time.
@@ -65,7 +66,7 @@ class Store:
             collapsed = False  # the last trains are in, the list thins out and empties at night
         if collapsed:
             logger.warning('SŽ site %s: %d items where there were %d, keeping the last copy', job, count, before)
-            self.status(job, False, 'layout', before, now)
+            self.status(job, False, 'layout', before, now, last.get('at'))
             return False, 'layout'
         with self._lock:
             atomic_write(self._path(job), json.dumps({'at': now, 'count': count, 'data': data}, ensure_ascii=False))
@@ -75,11 +76,12 @@ class Store:
     def fail(self, job: str, kind: str, now: Optional[float] = None) -> None:
         """Note a failed fetch of `job`; its last good copy stays."""
         last = self.load(job)
-        self.status(job, False, kind, int(last.get('count') or 0) if last else 0, now)
+        self.status(job, False, kind, int(last.get('count') or 0) if last else 0, now, last.get('at') if last else None)
 
     def status(self, job: Optional[str] = None, ok: bool = True, error: Optional[str] = None, count: int = 0,
-               now: Optional[float] = None) -> dict:
-        """Record one job's state (when `job` is given) and return every job's: {job: {'at', 'ok', 'error', 'count'}}."""
+               now: Optional[float] = None, good: Optional[float] = None) -> dict:
+        """Record one job's state (when `job` is given) and return every job's: {job: {'at', 'ok', 'error', 'count'}},
+        with `good` where one was given."""
         with self._lock:
             path = self.dir / 'status.json'
             try:
@@ -88,6 +90,7 @@ class Store:
             except (OSError, ValueError):
                 every = {}
             if job:
-                every[job] = {'at': time.time() if now is None else now, 'ok': ok, 'error': error, 'count': count}
+                every[job] = {'at': time.time() if now is None else now, 'ok': ok, 'error': error, 'count': count,
+                              **({'good': good} if good else {})}
                 atomic_write(path, json.dumps(every, ensure_ascii=False))
             return every

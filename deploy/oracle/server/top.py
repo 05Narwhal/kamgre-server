@@ -940,7 +940,8 @@ def szsite():
     port = re.match(r'\d+', env.get('PRESTOP_SZSITE_PORT', '')) or None
     proxy = env.get('PRESTOP_SZSITE_PROXY', '')
     out = {'on': True, 'warp_on': env.get('PRESTOP_SZSITE_WARP') == 'on', 'proxy': proxy,
-           'paused': os.path.exists('/run/prestop-szsite-paused'), 'jobs': {}, 'in_service': True}
+           'paused': os.path.exists('/run/prestop-szsite-paused'), 'jobs': {}, 'in_service': True,
+           'usual_tracks': os.path.exists(STATE_DIR + '/sz_tracks.json')}
     info = systemctl_show([u + '.service' for u in SZSITE_UNITS], 'Id,ActiveState,ActiveEnterTimestamp')
     out['units'] = {u: {'state': info.get(u + '.service', {}).get('ActiveState') or 'unknown',
                         'since': ts_of(info.get(u + '.service', {}).get('ActiveEnterTimestamp'))} for u in SZSITE_UNITS}
@@ -1291,8 +1292,29 @@ def start_pollers():
 # ---------------------------------------------------------------- what needs a look
 
 
-def szsite_alerts(z, now=None):
-    """The SŽ reader's alerts (Data tab): a unit down, no /status, a job failing, paused, or WARP not hiding the VM's IP."""
+# What carries an SŽ row's data while it is down (data-source policy): the /health source that has to be live.
+SZ_FALLBACKS = {key: (source, label) for keys, source, label in (
+    (('sz:live', 'sz:delays', 'sz:site-live', 'live trains', 'delays'), 'gtfs-rt:trip-updates', 'GTFS-RT delays'),
+    (('sz:site-notices', 'notices'), 'sz:zamudil-notices', 'zamudil.si'),
+    (('sz:site-works', 'works'), 'sz:zamudil-works', 'zamudil.si'),
+    (('sz:site-classes', 'train sets'), 'sz:zamudil-classes', 'zamudil.si'),
+) for key in keys}
+
+
+def sz_fallback(key, h, z=None):
+    """What carries the data of an SŽ source or reader job while it is down; None when nothing does."""
+    if key == 'boards':  # tracks: each train's usual one, built on the server from earlier days (tracks.py)
+        return 'usual tracks' if (z or {}).get('usual_tracks') else None
+    source, label = SZ_FALLBACKS.get(key, (None, None))
+    live = any(x.get('id') == source and x.get('status') == 'live' for x in (h or {}).get('sources') or [])
+    if source == 'gtfs-rt:trip-updates':  # every operator's: buses keep it live, so ijpp-rt's SŽ reports must answer too
+        live = live and (((h or {}).get('sz') or {}).get('rt') or {}).get('status') == 'live'
+    return label if live else None
+
+
+def szsite_alerts(z, now=None, h=None):
+    """The SŽ reader's alerts (Data tab): a unit down, no /status, a job failing, paused, or WARP not hiding the VM's IP.
+    A job whose data a fallback carries (/health `h`) is a warning."""
     if not z or not z.get('on'):
         return []
     out = []
@@ -1305,7 +1327,9 @@ def szsite_alerts(z, now=None):
         out.append(('bad', 'data', f'SŽ reader not answering: {z["status_error"]}'))
     for label, st, _, _, err in szsite_jobs(z, now):
         if st in ('error', 'stale') and not z.get('status_error'):
-            out.append(('bad' if err in ('challenge', 'blocked') else 'warn', 'data', f'SŽ reader {label}: {err or st}'))
+            carried = sz_fallback(label, h, z)
+            level = 'bad' if err in ('challenge', 'blocked') and not carried else 'warn'
+            out.append((level, 'data', f'SŽ reader {label}: {err or st}' + (f' · on fallback: {carried}' if carried else '')))
     w = z.get('warp')
     if z['warp_on'] and (not w or w.get('error') or w.get('warp') not in ('on', 'plus')):
         out.append(('bad', 'data', f'WARP not hiding the VM: {(w or {}).get("error") or "warp=" + str((w or {}).get("warp"))}'))
@@ -1340,7 +1364,9 @@ def alerts():
         if c.get('status') and c['status'] != 'live':
             out.append((status_style(c['status']), 'data', f'delay collector {c["status"]}'))
         for o in h.get('outages') or []:
-            out.append(('bad', 'data', f'SŽ {o.get("id")} {o.get("status")} for {o.get("minutes")} min'))
+            carried = sz_fallback(o.get('id'), h)
+            out.append(('warn' if carried else 'bad', 'data', f'SŽ {o.get("id")} {o.get("status")} for {o.get("minutes")} min'
+                        + (f' · on fallback: {carried}' if carried else '')))
         cov = h.get('coverage')
         if cov and cov.get('unexplained'):
             out.append(('warn', 'data', f'{cov["unexplained"]} buses left out unexplained (yarn coverage)'))
@@ -1385,7 +1411,7 @@ def alerts():
             out.append(('warn', 'services', 'no database backup found'))
         elif time.time() - b[-1][2] > 30 * 3600:
             out.append(('warn', 'services', f'last backup {ago(b[-1][2])}'))
-    out += szsite_alerts(val('szsite'))
+    out += szsite_alerts(val('szsite'), h=h)
     if lg:
         n = sum(1 for x in lg if x['p'] <= 3 and x['t'] > time.time() - 3600)
         if n:
@@ -1762,7 +1788,10 @@ def tab_data(w):
         if classes:
             body.append(sz_classes_line(classes))
         for o in h.get('outages') or []:
-            body.append(kv('Outage', ('● ', 'bad'), (f'{o.get("id")} {o.get("status")} for {o.get("minutes")} min', 'bad'),
+            carried = sz_fallback(o.get('id'), h)
+            level = 'warn' if carried else 'bad'
+            body.append(kv('Outage', ('● ', level), (f'{o.get("id")} {o.get("status")} for {o.get("minutes")} min', level),
+                           (f'  on fallback: {carried}' if carried else '', 'text'),
                            (f'  last answer {clock(parse_iso(o["since"]), "%d %b %H:%M")}' if o.get('since') else '  no answer since start', 'dim')))
         return panel('API health', body, cw)
 

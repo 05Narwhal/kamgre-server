@@ -221,6 +221,12 @@ along the main lines from 01:00, one a minute) lead zamudil.si's classes for tod
 keep zamudil's, and with no list of today zamudil's alone count; `PRESTOP_SZSITE_CLASSES=off` puts zamudil.si first again.
 At night (00:30–04:30) live trains are read every 2 minutes and the boards only while trains run.
 
+**When SŽ refuses.** A 403 with no check to pass (Cloudflare's block page, 1020/1015, 429) holds every job for an hour; then
+one job gets one try, each in its turn. We do not work around a block. The fallbacks carry the data (delays: the combined
+GTFS-RT trip updates; notices, works, train sets: zamudil.si; tracks: each train's usual track), and `server:top` shows such
+a row as a warning, "on fallback: …"; it is red only when the fallback is down too. Seen from 2 Dec 2026 on the VM through
+WARP. `/health`'s `since` for a failing `sz:site-*` entry is its last good read.
+
 **Cost: $0.** Nothing is created in Oracle Cloud: Docker (Ubuntu's `docker.io`), a FlareSolverr container and our reader run on
 the existing A1 VM, bound to `127.0.0.1` only. Downloads from SŽ (≈ 0.6–2.2 GB/day) are inbound and free; outbound is only the
 requests themselves, ≈ 5,000 a day × ~1 KB ≈ **5 MB/day**, well inside the 8,000 GB egress guard (which stays as it is).

@@ -178,15 +178,16 @@ class HealthTests(SimpleTestCase):
     def test_counts_by_reason_and_what_is_unexplained(self):
         map_rows = [row('shown')] * 3 + [row('stale'), row('no trip id, no run fits'), row('failed contract')]
         boards = [row('shown'), row('shown as copy'), row('shown as its replacement bus'), row(coverage.GONE),
-                  row('trip not in OTP (upstream)'), row('not returned by OTP for the board')]
+                  row('never seen running'), row('trip not in OTP (upstream)'), row('not returned by OTP for the board')]
         block = coverage.health_block(map_rows, boards, [row('listed twice')], stops=7, minutes=60, now=NOW)
         self.assertEqual(block['map'], {'inFeed': 6, 'drawn': 3, 'unexplained': 1,
                                         'dropped': {'stale': 1, 'no trip id, no run fits': 1, 'failed contract': 1}})
-        self.assertEqual(block['boards'], {'stops': 7, 'minutes': 60, 'checked': 6, 'shown': 3, 'twice': 1, 'unexplained': 2,
-                                           'notShown': {coverage.GONE: 1, 'trip not in OTP (upstream)': 1, 'not returned by OTP for the board': 1}})
+        self.assertEqual(block['boards'], {'stops': 7, 'minutes': 60, 'checked': 7, 'shown': 3, 'twice': 1, 'unexplained': 2,
+                                           'notShown': {coverage.GONE: 1, 'never seen running': 1, 'trip not in OTP (upstream)': 1,
+                                                        'not returned by OTP for the board': 1}})
         self.assertEqual((block['unexplained'], block['sampledAt']), (3, mapping.iso(NOW)))
         self.assertNotIn('IJPP:', json.dumps(block))
-        self.assertEqual(coverage.health_line(block), 'map 3/6 drawn · boards 3/6 shown at 7 stops, 60 min · 3 unexplained')
+        self.assertEqual(coverage.health_line(block), 'map 3/6 drawn · boards 3/7 shown at 7 stops, 60 min · 3 unexplained')
 
     def test_a_check_left_out_has_no_counts(self):
         block = coverage.health_block([row('shown')], None, None, stops=0, minutes=60, now=NOW)

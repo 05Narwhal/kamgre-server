@@ -10,7 +10,8 @@
   lines), once a service day from 01:00, or at once when no list is stored: `train_sets` {'date', 'trains'} for
   szsite/sets.py (zamudil.si fills only the trains and features these searches do not give).
 - One job at a time, each task with its own Backoff; a challenge or an IP block holds every task back (the site is
-  refusing us, not one page).
+  refusing us, not one page). A failed task goes to the back of the queue, so the one retry after a hold is another
+  task's turn: no job's state stays as an old failure while one refused job takes every try.
 
 The board's station is told to the API as its IJPP stop ids: the board names it ("Ljubljana"), `StationIds` finds the
 railway stops of the feed with the same name (sz.station_key), once, from one OTP stops query kept for six hours.
@@ -283,6 +284,7 @@ class Loop:
         try:
             summary = task.run(self.client, self.store)
         except SiteError as e:
+            task.next_at = started  # behind every task that has waited longer
             for job in task.jobs or (self.boards.job,):
                 self.store.fail(job, e.kind)
             held = [task] if e.kind not in ('challenge', 'blocked') else self.tasks  # the site refuses us, not one page
@@ -290,6 +292,7 @@ class Loop:
             logger.warning('SŽ site %s: %s; waiting %d s', task.name, e, delay)
         except Exception as e:  # noqa: BLE001 - a bug in one job must not stop the others
             logger.exception('SŽ site %s failed: %r', task.name, e)
+            task.next_at = started
             for job in task.jobs or (self.boards.job,):
                 self.store.fail(job, 'layout')
             task.backoff.failed('layout', self.clock())

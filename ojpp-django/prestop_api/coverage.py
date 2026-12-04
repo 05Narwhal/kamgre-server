@@ -24,11 +24,12 @@ SHOWN = ('shown', 'shown as copy')
 REPLACED = ('shown as its replacement bus', 'replaced by a bus on the board', 'run by a replacement timetable')
 GONE = 'left before its board was read'
 # Left out rightly: nothing to draw, a copy or a bus standing between runs (D4), outside the service area; a run OTP
-# lacks there (upstream, D3), or a board of the other kind for that call. /health counts any other reason as unexplained.
+# lacks there (upstream, D3), a listed bus that almost never runs (gps_habit, B1), or a board of the other kind for that
+# call. /health counts any other reason as unexplained.
 EXPLAINED = (GONE, 'gone before the board starts', 'no trip id', 'no trip id, a drawn vehicle', 'no trip id, no run fits',
              'no trip id, two on one run', 'no position', 'stale', 'same vehicle twice', 'abroad', 'outside the map area',
              'trip not in OTP (upstream)', 'trip not running that day in OTP (upstream)', 'OTP has the trip, not at this stop',
-             'starts here', 'ends here', 'no setting down', 'no picking up')
+             'never seen running', 'starts here', 'ends here', 'no setting down', 'no picking up')
 SAMPLE_STOPS = 'Kranj AP,Radovljica,Trzin Ind. cona,Polhov Gradec'  # where buses were reported missing (spec D2)
 SAMPLE_EVERY = 15 * 60  # s between the collector's samples (warm: ~40 s, ~14 s CPU, most of it the boards' replacement-bus plan)
 FIRST_SAMPLE = 120      # s after the collector starts: the API warms up first

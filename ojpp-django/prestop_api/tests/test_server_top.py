@@ -197,6 +197,21 @@ class SzsiteTests(SimpleTestCase):
         self.assertIn('challenge', drawn)
         self.assertIn('1/2', drawn)
 
+    def test_a_blocked_job_is_a_warning_while_its_fallback_is_live(self):
+        z = self.reader(usual_tracks=True)
+        z['jobs']['active_trains'].update(ok=False, error='blocked')
+        z['jobs']['train_sets'].update(ok=False, error='blocked')
+        z['jobs']['board-43400'].update(ok=False, error='blocked')
+        h = {'sources': [{'id': 'gtfs-rt:trip-updates', 'status': 'live'}, {'id': 'sz:zamudil-classes', 'status': 'stale'}],
+             'sz': {'rt': {'status': 'live'}}}
+        self.assertEqual({(level, t) for level, _, t in top.szsite_alerts(z, self.NOW, h)},
+                         {('warn', 'SŽ reader live trains: blocked · on fallback: GTFS-RT delays'),
+                          ('bad', 'SŽ reader train sets: blocked'),  # its fallback is down too
+                          ('warn', 'SŽ reader boards: blocked · on fallback: usual tracks')})
+        self.assertEqual(top.sz_fallback('sz:live', h), 'GTFS-RT delays')
+        self.assertIsNone(top.sz_fallback('sz:news', h))
+        self.assertIsNone(top.sz_fallback('sz:live', {**h, 'sz': {'rt': {'status': 'unavailable'}}}))  # buses alone
+
     def test_live_trains_at_night_are_read_every_two_minutes(self):
         z = self.reader(in_service=False)
         z['jobs']['active_trains']['at'] = self.NOW - 300

@@ -178,14 +178,17 @@ class Client:
         finally:
             self._last = self._clock()
         status = resp.status_code
-        if status == 429 or (status == 403 and re.search(r'Error 10(20|15)', body)):
-            raise SiteError('blocked', f'HTTP {status}')
+        rule = re.search(r'Error 10(?:20|15)', body) if status == 403 else None
+        if status == 429 or rule:
+            raise SiteError('blocked', f'HTTP {status}' + (f', Cloudflare {rule[0].lower()}' if rule else ''))
         if status in (403, 503) and (resp.headers.get('cf-mitigated') == 'challenge' or 'Just a moment' in body):
             raise SiteError('challenge', f'HTTP {status}')
         if status >= 500:
             raise SiteError('down', f'HTTP {status}')
+        if status == 403:  # refused without a check to pass: the journal says whether it was Cloudflare's block page
+            raise SiteError('blocked', 'HTTP 403' + (', Cloudflare block page' if 'you have been blocked' in body else ''))
         if status != 200:
-            raise SiteError('blocked' if status == 403 else 'layout', f'HTTP {status}')
+            raise SiteError('layout', f'HTTP {status}')
         return body
 
     # ------------------------------------------------------------ solver
@@ -220,6 +223,7 @@ class Client:
         except (requests.RequestException, ValueError) as e:
             raise SiteError('challenge', f'solver unreachable ({e.__class__.__name__})') from e
         if not isinstance(data, dict) or data.get('status') != 'ok':
-            say = data.get('message') if isinstance(data, dict) else data
-            raise SiteError('challenge', f'solver: {str(say)[:120]}')
+            say = str(data.get('message') if isinstance(data, dict) else data)
+            # "Cloudflare has blocked this request": no check was offered, so wait like any other block.
+            raise SiteError('blocked' if 'has blocked' in say else 'challenge', f'solver: {say[:120]}')
         return data

@@ -179,7 +179,7 @@ class StoreTests(SimpleTestCase):
         for bad in ([], list(range(23))):
             self.assertEqual(self.store.keep('works', bad, now=T0 + 1), (False, 'layout'))
         self.assertEqual(len(self.store.load('works')['data']), 48)
-        self.assertEqual(self.store.status()['works'], {'at': T0 + 1, 'ok': False, 'error': 'layout', 'count': 48})
+        self.assertEqual(self.store.status()['works'], {'at': T0 + 1, 'ok': False, 'error': 'layout', 'count': 48, 'good': T0})
         self.assertEqual(self.store.keep('works', list(range(24)), now=T0 + 2), (True, None))  # half is fine
 
     def test_small_lists_may_shrink(self):
@@ -317,6 +317,17 @@ class ClientTests(SimpleTestCase):
                 client(lambda *a, r=resp: r, solver='').get(PAGE)
             self.assertEqual(caught.exception.kind, kind)
 
+    def test_a_block_page_without_a_check_says_so_also_from_the_solver(self):
+        page = client(lambda *a: Resp(403, '<h1>Sorry, you have been blocked</h1>'), solver='')
+        with self.assertRaises(SiteError) as caught:
+            page.get(PAGE)
+        self.assertEqual((caught.exception.kind, caught.exception.detail), ('blocked', 'HTTP 403, Cloudflare block page'))
+        banned = {'status': 'error', 'message': 'Error: Error solving the challenge. Cloudflare has blocked this request.'}
+        solved = client(lambda method, url, kwargs: Resp(500, json.dumps(banned)) if 'solver' in url else CHALLENGE)
+        with self.assertRaises(SiteError) as caught:
+            solved.get(PAGE)
+        self.assertEqual(caught.exception.kind, 'blocked')
+
     def test_timeout_and_connection_errors_are_down(self):
         for error in (requests.Timeout(), requests.ConnectionError()):
             def answer(*a, e=error):
@@ -423,6 +434,18 @@ class JobTests(SimpleTestCase):
         self.assertEqual(loop.step(), 'live')
         self.assertTrue(all(not t.backoff.due(now[0] + 59) for t in loop.tasks))
         self.assertIsNone(loop.step())
+
+    def test_the_try_after_a_hold_goes_to_the_next_task(self):
+        # 4 Dec: one refused job took the only try of every hour, so notices stayed "down" from a restart for 8 hours.
+        fake = mock.Mock()
+        fake.ajax.side_effect = fake.get.side_effect = SiteError('blocked', 'HTTP 403')
+        now = [1000.0]
+        loop = jobs.Loop(fake, self.store, self.ids(), clock=lambda: now[0], wall=lambda: T0)
+        tried = []
+        for _ in range(4):
+            tried.append(loop.step())
+            now[0] += 3601
+        self.assertEqual(tried, ['live', 'status', 'boards', 'sets'])
 
     def test_a_failed_once_run_is_recorded_under_its_jobs(self):
         # /status and /health read the job names (active_trains, notices, ...), as the loop records them, not the task names.
@@ -600,6 +623,15 @@ class HealthTests(SimpleTestCase):
         down = health.entries(None, T0)
         self.assertEqual({r['status'] for r in down}, {'unavailable'})
         self.assertIn('sz:site-classes', self.by_id(down))
+
+    def test_a_failed_job_is_dated_by_its_last_good_read(self):
+        store = Store(tempfile.mkdtemp())
+        store.keep('notices', [1, 2], now=T0 - 7200)
+        store.fail('notices', 'blocked', now=T0 - 30)
+        store.fail('works', 'blocked', now=T0 - 30)  # never read
+        rows = {r['id']: r for r in health.entries({'now': T0, 'inService': True, 'jobs': store.status()}, T0)}
+        self.assertEqual((rows['sz:site-notices']['status'], rows['sz:site-notices']['since']), ('stale', health._iso(T0 - 7200)))
+        self.assertEqual((rows['sz:site-works']['status'], rows['sz:site-works']['since']), ('stale', None))
 
     def test_cached_between_health_calls(self):
         calls = []
