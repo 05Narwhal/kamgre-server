@@ -21,12 +21,10 @@ import re
 import threading
 import time
 from pathlib import Path
-from datetime import datetime
 from typing import Iterable, Optional
 
 from django.conf import settings
 from django.db import close_old_connections
-from django.utils import timezone
 
 from . import geometry, mapping
 from .upstream import session
@@ -50,9 +48,6 @@ STATION_DRIVEWAY = 80   # m: at most this far from the street, a trip starting o
 LOOP = (300, 30)
 DETOUR_FLAG = (2.5, 500)  # a stop-to-stop stretch longer than 2.5x the straight line and 500 m more is reported
 TURN_ROUND = 150          # m: a routed leg looping within this of its ends turned round at a stop
-LEG_MEMORY = 6 * 3600     # s a routed leg stays in the API's memory before it is read again (see _Legs.get_many)
-REFRESH_AFTER = 30        # days after which a stored replacement leg is routed again (road_shapes --morning)
-STALE = 0.85              # ... and replaced when the route today is under this share of it
 # A bus station's stop ("Maribor AP", "Avtobusna postaja Ljubljana"): buses drive into its yard to stop there.
 BUS_STATION = re.compile(r'(^|\W)(ap|avtobusna postaja|avt\.? ?post\.?)(\W|$)')
 
@@ -244,55 +239,26 @@ class _Legs:
 
     def __init__(self):
         self._memory: dict[str, list] = {}
-        self._read: dict[str, float] = {}
 
     def get_many(self, keys: list[str]) -> dict[str, list]:
-        # A leg is kept in memory for LEG_MEMORY seconds, then read again: the nightly pass (road_shapes) replaces stale
-        # rows from another process, which the API would otherwise never see until it restarts.
-        now = time.monotonic()
-        found = {k: self._memory[k] for k in keys if k in self._memory and now - self._read.get(k, 0) < LEG_MEMORY}
+        found = {k: self._memory[k] for k in keys if k in self._memory}
         missing = [k for k in keys if k not in found]
         if missing:
             try:
                 from .models import RoadLeg
                 for row in RoadLeg.objects.filter(key__in=missing):
                     self._memory[row.key] = found[row.key] = row.geometry
-                    self._read[row.key] = now
             except Exception as e:  # the map still works with straight segments
                 logger.warning('Road legs unavailable: %r', e)
-                found.update({k: self._memory[k] for k in missing if k in self._memory})  # an expired copy beats none
         return found
 
     def put_many(self, legs: dict[str, list]):
         self._memory.update(legs)
-        self._read.update(dict.fromkeys(legs, time.monotonic()))
         try:
             from .models import RoadLeg
             RoadLeg.objects.bulk_create([RoadLeg(key=k, geometry=v) for k, v in legs.items()], ignore_conflicts=True)
         except Exception as e:
             logger.warning('Could not store road legs: %r', e)
-
-    def replace_many(self, legs: dict[str, list]):
-        """Store legs over the ones already there (put_many keeps what a key has; a stale leg must be replaced), as new."""
-        self._memory.update(legs)
-        self._read.update(dict.fromkeys(legs, time.monotonic()))
-        from .models import RoadLeg
-        RoadLeg.objects.bulk_create([RoadLeg(key=k, geometry=v) for k, v in legs.items()],
-                                    update_conflicts=True, update_fields=['geometry', 'created'], unique_fields=['key'])
-
-    def born(self, keys: list[str]) -> dict[str, datetime]:
-        """When each stored leg was routed (or last checked, see touch); nothing for a key not stored."""
-        try:
-            from .models import RoadLeg
-            return dict(RoadLeg.objects.filter(key__in=keys).values_list('key', 'created'))
-        except Exception as e:
-            logger.warning('Road legs unavailable: %r', e)
-            return {}
-
-    def touch(self, keys: list[str]):
-        """Mark legs as checked against today's map without changing them."""
-        from .models import RoadLeg
-        RoadLeg.objects.filter(key__in=keys).update(created=timezone.now())
 
 
 legs = _Legs()

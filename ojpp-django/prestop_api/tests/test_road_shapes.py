@@ -1,16 +1,15 @@
 """Road-following bus shapes: deviating segments found, routed once offline, densified for the app."""
-from datetime import date, timedelta
+from datetime import date
 from io import StringIO
 from unittest import mock
 
 from django.core.management import CommandError, call_command
 from django.test import SimpleTestCase, override_settings
-from django.utils import timezone
 
 from prestop_api import closures, geometry, mapping, raillines, roads, scheduled, views
 from prestop_api.management.commands import road_shapes
 from prestop_api.management.commands.road_shapes import Command
-from prestop_api.tests.test_roads import ROAD, STOPS, leg
+from prestop_api.tests.test_roads import ROAD, STOPS
 
 # A sparse checkpoint shape: the stops and one point ~390 m on, so each stop-to-stop stretch has a long gap.
 SPARSE = [[14.50, 46.05], [14.505, 46.05], [14.51, 46.05], [14.515, 46.05], [14.52, 46.05]]
@@ -110,7 +109,7 @@ class MorningTests(SimpleTestCase):
                 mock.patch.object(mapping, 'is_replacement', lambda r: r['replacement']), \
                 mock.patch.object(roads, 'route_window', route), \
                 mock.patch.object(roads.legs, 'get_many', lambda keys: {k: stored[k] for k in keys if k in stored}), \
-                mock.patch.object(roads.legs, 'put_many', stored.update), mock.patch.object(roads.legs, 'born', return_value={}), \
+                mock.patch.object(roads.legs, 'put_many', stored.update), \
                 mock.patch.object(Command, '_patterns', return_value=[]), \
                 mock.patch.object(Command, '_check') as check, \
                 mock.patch.object(Command, '_rail', create=True) as rail:
@@ -142,39 +141,6 @@ class MorningTests(SimpleTestCase):
     def test_a_missing_plan_fails_the_run_after_the_other_day(self):
         with self.assertRaisesMessage(CommandError, '2026-11-25'):
             self.run_morning(lambda day: None if day.day == 25 else self.plan(day))
-
-
-@override_settings(PRESTOP_VALHALLA_URL='https://valhalla.example/route')
-class RefreshTests(SimpleTestCase):
-    """A stored leg is requested once ever, so one routed on an older map stays: replacement legs older than
-    roads.REFRESH_AFTER days are routed again and replaced when today's route is clearly shorter."""
-
-    def refresh(self, ages, fresh):
-        """`ages`: days since each of the two legs (STOPS 0-1, 1-2) was routed; `fresh`: what the router says now."""
-        keys = [roads.leg_key(a, b) for a, b in zip(STOPS, STOPS[1:])]
-        stored = {keys[0]: leg(STOPS[0], STOPS[1], 0.004), keys[1]: leg(STOPS[1], STOPS[2], 0.004)}
-        born = {k: timezone.now() - timedelta(days=d) for k, d in zip(keys, ages)}
-        command, asked = Command(stdout=StringIO()), []
-        command.dry, command.budget, command.gap, command.requests = False, 0, 0, 0
-
-        def route(window):
-            asked.append(window[0] is STOPS[0])
-            return [fresh[0] if window[0] is STOPS[0] else fresh[1]]
-        with mock.patch.object(roads.legs, 'born', return_value=born), mock.patch.object(roads.legs, 'get_many', lambda ks: {k: stored[k] for k in ks}),                 mock.patch.object(roads.legs, 'replace_many') as replace, mock.patch.object(roads.legs, 'touch') as touch,                 mock.patch.object(roads, 'route_window', route):
-            command._refresh([STOPS])
-        return keys, asked, replace, touch, command.stdout.getvalue()
-
-    def test_an_old_leg_that_is_much_shorter_today_is_replaced_and_a_real_one_is_kept(self):
-        short, same = leg(STOPS[0], STOPS[1], 0.0005), leg(STOPS[1], STOPS[2], 0.004)
-        keys, asked, replace, touch, out = self.refresh((90, 90), (short, same))
-        replace.assert_called_once_with({keys[0]: short})
-        touch.assert_called_once_with([keys[1]])  # checked: not asked again for another period
-        self.assertIn('1 legs replaced, 1 kept', out)
-
-    def test_a_leg_routed_lately_is_not_asked_again(self):
-        keys, asked, replace, touch, _ = self.refresh((2, 90), (leg(STOPS[0], STOPS[1], 0.0005), leg(STOPS[1], STOPS[2], 0.0005)))
-        self.assertEqual(asked, [False])  # only the old leg went to the router
-        self.assertEqual(sorted(replace.call_args[0][0]), [keys[1]])
 
 
 class RailTests(SimpleTestCase):
