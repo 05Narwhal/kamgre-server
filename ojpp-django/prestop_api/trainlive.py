@@ -516,7 +516,7 @@ def continues_as(number: Optional[str], day) -> Optional[dict]:
     stay = train_stays.continues_as(number)
     if not stay or stay['kind'] != 'continues' or stay['level'] not in ('sure', 'likely'):
         return None
-    key = (number, day, stay['to_number'], stay['level'])
+    key = (number, day, stay['to_number'], stay['level'], stay.get('certainty', ''))
     hit = _stays_memo.get(key)
     if hit and time.monotonic() - hit[0] < STAY_TTL:
         return hit[1]
@@ -526,6 +526,8 @@ def continues_as(number: Optional[str], day) -> Optional[dict]:
         b = runs.get(stay['to_number'])
         if b and train_stays.holds(stay, day, runs):
             found = {'name': b['name'], 'destination': b['stops'][-1]['name'], 'level': stay['level']}
+            if stay.get('certainty'):
+                found['certainty'] = stay['certainty']
     except Exception as e:  # noqa: BLE001 - optional: the board stands without it
         logger.info('Train stay of %s unavailable: %r', number, e)
     if len(_stays_memo) > 2000:
