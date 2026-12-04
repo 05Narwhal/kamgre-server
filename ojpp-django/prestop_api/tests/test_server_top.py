@@ -211,6 +211,9 @@ class SzsiteTests(SimpleTestCase):
         self.assertEqual(top.sz_fallback('sz:live', h), 'GTFS-RT delays')
         self.assertIsNone(top.sz_fallback('sz:news', h))
         self.assertIsNone(top.sz_fallback('sz:live', {**h, 'sz': {'rt': {'status': 'unavailable'}}}))  # buses alone
+        sets = lambda trains: top.sz_fallback('sz:site-classes', {'sources': [
+            {'id': 'sz:zamudil-classes', 'status': 'live'}, {'id': 'sz:site-classes', 'classes': {'trains': trains}}]})
+        self.assertEqual((sets({}), sets({'zamudil.si': 9})), (None, 'zamudil.si'))  # an empty list carries nothing
 
     def test_live_trains_at_night_are_read_every_two_minutes(self):
         z = self.reader(in_service=False)

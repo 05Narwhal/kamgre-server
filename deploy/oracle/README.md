@@ -223,7 +223,8 @@ At night (00:30–04:30) live trains are read every 2 minutes and the boards onl
 
 **When SŽ refuses.** A 403 with no check to pass (Cloudflare's block page, 1020/1015, 429) holds every job for an hour; then
 one job gets one try, each in its turn. We do not work around a block. The fallbacks carry the data (delays: the combined
-GTFS-RT trip updates; notices, works, train sets: zamudil.si; tracks: each train's usual track), and `server:top` shows such
+GTFS-RT trip updates; notices: SŽ's news feed; works, train sets: zamudil.si, the sets only while it lists any for today;
+tracks: each train's usual track), and `server:top` shows such
 a row as a warning, "on fallback: …"; it is red only when the fallback is down too. Seen from 2 Dec 2026 on the VM through
 WARP. `/health`'s `since` for a failing `sz:site-*` entry is its last good read.
 

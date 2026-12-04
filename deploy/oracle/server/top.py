@@ -1295,7 +1295,7 @@ def start_pollers():
 # What carries an SŽ row's data while it is down (data-source policy): the /health source that has to be live.
 SZ_FALLBACKS = {key: (source, label) for keys, source, label in (
     (('sz:live', 'sz:delays', 'sz:site-live', 'live trains', 'delays'), 'gtfs-rt:trip-updates', 'GTFS-RT delays'),
-    (('sz:site-notices', 'notices'), 'sz:zamudil-notices', 'zamudil.si'),
+    (('sz:site-notices', 'notices'), 'sz:news', "SŽ's news feed"),  # zamudil.si's list can answer and be empty
     (('sz:site-works', 'works'), 'sz:zamudil-works', 'zamudil.si'),
     (('sz:site-classes', 'train sets'), 'sz:zamudil-classes', 'zamudil.si'),
 ) for key in keys}
@@ -1309,6 +1309,8 @@ def sz_fallback(key, h, z=None):
     live = any(x.get('id') == source and x.get('status') == 'live' for x in (h or {}).get('sources') or [])
     if source == 'gtfs-rt:trip-updates':  # every operator's: buses keep it live, so ijpp-rt's SŽ reports must answer too
         live = live and (((h or {}).get('sz') or {}).get('rt') or {}).get('status') == 'live'
+    if source == 'sz:zamudil-classes':  # answering is not enough: some train has to have a set for today
+        live = live and any((((x.get('classes') or {}).get('trains')) or {}).values() for x in (h or {}).get('sources') or [])
     return label if live else None
 
 
