@@ -317,3 +317,16 @@ class LoopTests(SimpleTestCase):
         [d] = roads.detours(detour, [self.A, self.B])
         self.assertEqual((d['segment'], d['loop']), (0, None))
         self.assertEqual(roads.detours(ROAD, STOPS), [])
+
+
+class StoredLegTests(TestCase):
+    def test_replace_overwrites_a_stored_leg_and_the_memory_lets_go_of_a_leg_another_process_replaced(self):
+        store = roads._Legs()
+        RoadLeg.objects.create(key='k', geometry=[[0, 0], [1, 1]])
+        self.assertEqual(store.get_many(['k']), {'k': [[0, 0], [1, 1]]})
+        RoadLeg.objects.filter(key='k').update(geometry=[[0, 0], [2, 2]])  # the nightly pass, another process
+        self.assertEqual(store.get_many(['k'])['k'], [[0, 0], [1, 1]])  # remembered for now
+        with mock.patch.object(roads.time, 'monotonic', return_value=roads.time.monotonic() + roads.LEG_MEMORY + 1):
+            self.assertEqual(store.get_many(['k'])['k'], [[0, 0], [2, 2]])
+        store.replace_many({'k': [[0, 0], [3, 3]]})
+        self.assertEqual(RoadLeg.objects.get(key='k').geometry, [[0, 0], [3, 3]])

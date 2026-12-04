@@ -166,6 +166,17 @@ class SynthesisTests(SimpleTestCase):
             self.assertEqual(closures.replacement_point(s, [], []), {'lat': s['lat'], 'lon': s['lon'], 'unverified': True})
             self.assertIsNone(closures.replacement_point(s, [], near, fallback=False))
 
+    def test_a_divided_road_has_a_stop_for_each_direction(self):
+        """Dolgi most: one pin for both ways made a bus coming the other way loop round a junction to reach it."""
+        kranj = station('Kranj')
+        rows = [{'lat': kranj['lat'] + 0.001, 'lon': kranj['lon'], 'label': 'towards Ljubljana', 'toward': 'IJPP:Ljubljana'},
+                {'lat': kranj['lat'] - 0.001, 'lon': kranj['lon'], 'label': 'towards Jesenice', 'toward': 'IJPP:Jesenice'}]
+        stops = [station(n) for n in ('Ljubljana', 'Kranj', 'Jesenice')]
+        with mock.patch('prestop_api.stopfix.replacement_stops', return_value=rows):
+            self.assertEqual(closures.relocate(stops)[1]['replacementLabel'], 'towards Jesenice')
+            self.assertEqual(closures.relocate(stops[::-1])[1]['replacementLabel'], 'towards Ljubljana')
+            self.assertNotIn('replacementLabel', closures.relocate(stops[:2])[1])  # it ends here: neither side is known
+
 
 class _Value:
     def __init__(self, value):

@@ -254,14 +254,18 @@ def _link_coords(url: str) -> Optional[tuple[float, float]]:
 
 
 def replacement_point(stop: dict, points: Sequence[tuple[float, float]], bus_stops: Sequence[dict], fallback: bool = True,
-                      context: Sequence[str] = ()) -> Optional[dict]:
+                      context: Sequence[str] = (), following: Sequence[str] = ()) -> Optional[dict]:
     """Where a replacement bus stops for station `stop`: {'lat', 'lon', 'unverified'} (and 'label' when
     SŽ describes the spot); None (without `fallback`) when only an unverified guess is known.
-    `context`: the other stations the bus calls at (to pick the line in SŽ's list)."""
+    `context`: the other stations the bus calls at (to pick the line in SŽ's list).
+    `following`: the station ids (stop_group) the bus calls at after this one. On a divided road a hand-checked row
+    names the station it is `toward`, and serves the buses heading there; the one pin SŽ's list gives is on one side
+    only, and a bus coming the other way had to loop round a junction to reach it (Dolgi most, 2026-12-04)."""
     from .sources import stop_group
     here = [stop['lon'], stop['lat']]
-    for r in stopfix.replacement_stops(stop_group(stop['gtfsId'])):
-        if geometry.distance(here, [r['lon'], r['lat']]) <= NOTICE_WALK:
+    rows = [r for r in stopfix.replacement_stops(stop_group(stop['gtfsId'])) if geometry.distance(here, [r['lon'], r['lat']]) <= NOTICE_WALK]
+    for r in rows:
+        if not r.get('toward') or r['toward'] in following:
             return {'lat': r['lat'], 'lon': r['lon'], 'unverified': False, 'label': r.get('label') or ''}
     listed = szstops.lookup(stop, context)
     if listed and not listed['unverified']:
@@ -288,17 +292,19 @@ def relocate(stops: list[dict], points: Sequence[tuple[float, float]] = (), bus_
     """Station stops moved to where the replacement bus stops (copies; `unverified` on guesses,
     `replacementLabel` where SŽ describes the spot). `memo`: shared by the calls of one build, where the
     same stations come up again and again (a dozen trains a day on one closed line)."""
+    from .sources import stop_group
     names = [s.get('name') or '' for s in stops]
     out = []
     for s in stops:
         if s.get('lat') is None or s.get('gtfsId') is None:
             out.append(s)
             continue
-        key = (s['gtfsId'], s['lat'], s['lon'], tuple(points), fallback, tuple(names))
+        key = (s['gtfsId'], s['lat'], s['lon'], tuple(points), fallback, tuple(names), len(out))
         if memo is not None and key in memo:
             at = memo[key]
         else:
-            at = replacement_point(s, points, bus_stops, fallback, context=names)
+            after = [i for t in stops[len(out) + 1:] if t.get('gtfsId') for i in stop_group(t['gtfsId'])]
+            at = replacement_point(s, points, bus_stops, fallback, context=names, following=after)
             if memo is not None:
                 memo[key] = at
         if not at:

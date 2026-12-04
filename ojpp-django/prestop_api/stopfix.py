@@ -52,7 +52,7 @@ def _float(value) -> Optional[float]:
 
 def read_overrides(path: Path = OVERRIDES) -> dict:
     """{'stops': id -> (lat, lon), 'stations': id -> (lat, lon), 'merge': id -> target id, 'names': id -> name,
-    'replacement': station id -> [{'lat', 'lon', 'label'}], 'keep': stop ids}. Bad rows are logged and skipped."""
+    'replacement': station id -> [{'lat', 'lon', 'label', 'toward'}], 'keep': stop ids}. Bad rows are logged and skipped."""
     out = {'stops': {}, 'stations': {}, 'merge': {}, 'names': {}, 'replacement': {}, 'keep': set()}
     if not path.exists():
         return out
@@ -66,7 +66,8 @@ def read_overrides(path: Path = OVERRIDES) -> dict:
                 continue
             if kind == 'replacement':
                 if lat is not None:
-                    out['replacement'].setdefault(stop_id, []).append({'lat': lat, 'lon': lon, 'label': (row.get('label') or '').strip()})
+                    out['replacement'].setdefault(stop_id, []).append({'lat': lat, 'lon': lon, 'label': (row.get('label') or '').strip(),
+                                                                      'toward': (row.get('toward') or '').strip()})
                 continue
             if kind == 'keep':
                 out['keep'].add(stop_id)

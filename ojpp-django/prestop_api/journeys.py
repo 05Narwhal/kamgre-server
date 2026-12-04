@@ -880,6 +880,8 @@ def _replacement_stop(place: dict) -> Optional[dict]:
     from .sources import stop_group
     here = [place['longitude'], place['latitude']]
     for r in stopfix.replacement_stops(stop_group(place['stopId'])):
+        if r.get('toward'):  # one side of a divided road: a place has no direction (closures.replacement_point)
+            continue
         d = geometry.distance(here, [r['lon'], r['lat']])
         if REPLACEMENT_WALK[0] < d <= REPLACEMENT_WALK[1]:
             return {'place': {'name': stopfix.stop_name(r['label'], place['name']), 'latitude': r['lat'], 'longitude': r['lon'], 'kind': 'station',

@@ -7,11 +7,17 @@
     manage.py road_shapes --dry-run               # count only, no requests
     manage.py road_shapes --match --gap 0         # also map-match every feed shape (local router: no gap)
     manage.py road_shapes --morning               # the daily pass before people travel (prestop-shapes.timer)
+    manage.py road_shapes --morning --days 8      # ... for the next 8 days' replacement buses (default 2)
 
 `--morning` routes the legs of today's and tomorrow's replacement buses first (the feed's and the ones made up from
 notices and SŽ's timetables), then the bus legs of pass 2, then works out the shape of every train pattern the feed
 gives only its stops for (raillines.shape_from_others, railtrack.along; kept in RoadLeg, no router). It skips pass 1:
 shape_checks.json is read-only on the server and each deploy replaces it.
+
+A replacement bus's stored leg routed over roads.REFRESH_AFTER days ago is routed again on today's map and replaced
+when that is clearly shorter (roads.STALE): a leg is requested once ever, so one routed on an older map stayed
+(Brezovica - Dolgi most: 6.9 km round the motorway junction since 2026-10-11, 5.3 km now). Real roads route to the
+same length and stay.
 
 Two passes, both resumable and rate-limited (one request per `--gap` seconds, 10 locations each):
 1. Check: where a feed shape's points lie more than roads.SPARSE metres apart between two stops, the
@@ -34,6 +40,7 @@ from datetime import timedelta
 import requests
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
+from django.utils import timezone
 
 from prestop_api import closures, geometry, mapping, raillines, roads, scheduled, stopfix
 from prestop_api.trips import _corrected, road_shape
@@ -57,15 +64,16 @@ class Command(BaseCommand):
         parser.add_argument('--dry-run', action='store_true', help='only count what would be requested')
         parser.add_argument('--match', action='store_true', help='also map-match every feed shape onto the roads')
         parser.add_argument('--morning', action='store_true', help="the daily pass: replacement buses of today and tomorrow, bus legs, train shapes")
+        parser.add_argument('--days', type=int, default=2, help='with --morning: how many days of replacement buses (from today)')
 
-    def handle(self, *args, routes='', feeds='', max_requests=0, gap=1.0, dry_run=False, match=False, morning=False, **options):
+    def handle(self, *args, routes='', feeds='', max_requests=0, gap=1.0, dry_run=False, match=False, morning=False, days=2, **options):
         if not settings.PRESTOP_VALHALLA_URL and not dry_run:
             self.stderr.write('PRESTOP_VALHALLA_URL is empty: nothing can be routed.')
             return
         self.budget, self.gap, self.dry, self.requests = max_requests, gap, dry_run, 0
         self.session = requests.Session()
         self.session.headers['User-Agent'] = USER_AGENT
-        missing_days = self._replacements() if morning else []  # first: the request budget must not run out before them
+        missing_days = self._replacements(days) if morning else []  # first: the request budget must not run out before them
         patterns = self._patterns([r for r in routes.split(',') if r], [f for f in feeds.split(',') if f])
         self.stdout.write(f'{len(patterns)} bus patterns')
         if match:
@@ -98,11 +106,11 @@ class Command(BaseCommand):
 
     # ------------------------------------------------------------ morning: replacement buses, trains
 
-    def _replacements(self) -> list[str]:
+    def _replacements(self, days: int = 2) -> list[str]:
         """Route the legs of today's and tomorrow's replacement buses; returns the days without a plan."""
         today = scheduled.service_day()
         runs, missing = {}, []
-        for day in (today, today + timedelta(days=1)):
+        for day in (today + timedelta(days=n) for n in range(days)):
             plan = scheduled.day_plan(day, wait=120, refresh=True)
             if not plan:
                 missing.append(day.isoformat())
@@ -119,7 +127,46 @@ class Command(BaseCommand):
         self.stdout.write(f'{len(runs)} replacement bus patterns today and tomorrow')
         self._route([{'stops': stops, 'coords': [[s['lon'], s['lat']] for s in stops]} for stops in runs.values()], {},
                     listed=self.dry)
+        self._refresh(list(runs.values()))
         return missing
+
+    def _refresh(self, runs: list[list[dict]]):
+        """Stored legs of these runs routed more than roads.REFRESH_AFTER days ago are routed again on today's map; the new
+        route replaces the stored one when it is plausible and under roads.STALE of it. A leg is requested once ever
+        otherwise, so one routed on an older map stayed (Brezovica - Dolgi most). Real roads, switchbacks included, route
+        to the same length and are kept; the check is then noted (roads.legs.touch) so the leg waits another period."""
+        pairs = {roads.leg_key(a, b): (a, b) for stops in runs for a, b in zip(stops, stops[1:])}
+        born = roads.legs.born(sorted(pairs))
+        limit = timezone.now() - timedelta(days=roads.REFRESH_AFTER)
+        due = [k for k in sorted(pairs) if k in born and born[k] < limit]
+        stored = roads.legs.get_many(due)
+        self.stdout.write(f'refresh: {len(pairs)} legs, {len(due)} routed over {roads.REFRESH_AFTER} days ago')
+        better, same = {}, []
+        for key in due:
+            a, b = pairs[key]
+            old = roads.untangle(stored.get(key) or [])
+            if len(old) < 2 or self.dry:
+                continue
+            if not self._spend():
+                self.stdout.write('request budget used up; re-run to continue')
+                break
+            try:
+                fresh = (roads.route_window([a, b]) or [[]])[0]
+            except requests.RequestException as error:
+                self.stderr.write(f'refresh failed: {error}; stopping (re-run to continue)')
+                break
+            fresh = roads.untangle(fresh) if len(fresh) > 2 else fresh
+            was, now = geometry.cumulative(old)[-1], geometry.cumulative(fresh)[-1] if len(fresh) > 1 else 0
+            if len(fresh) > 1 and roads.plausible(fresh, a, b) and now < roads.STALE * was:
+                better[key] = fresh
+                self.stdout.write(f'  replaced: {a.get("name") or "?"} → {b.get("name") or "?"} {round(was)} m → {round(now)} m')
+            else:
+                same.append(key)
+        if better:
+            roads.legs.replace_many(better)
+        if same:
+            roads.legs.touch(same)
+        self.stdout.write(f'refresh: {len(better)} legs replaced, {len(same)} kept')
 
     def _rail(self):
         """The shape of every train pattern the feed gives only its stops for, as the trip page works it out."""
