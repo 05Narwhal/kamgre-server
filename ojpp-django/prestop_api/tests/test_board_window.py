@@ -248,3 +248,17 @@ class TimeOnlyUpdateTests(SimpleTestCase):
             out = sources._with_time_delays(index, self.now)
         self.assertIs(out['LPP:x|1'], sent)
         self.assertEqual(mapping.current_delay(out['LPP:x|1'], 'LPP:b', 2), 0)  # unchanged: only the placeholder is read
+
+    def test_an_update_without_a_start_date_after_midnight_takes_yesterdays_timetable_when_todays_does_not_fit(self):
+        import re
+        late = at('2026-12-04 23:58')
+        update = {'trip': {'tripId': 'LPP:n|1'}, 'updates': [{'stopSequence': 2, 'stopId': 'LPP:b', 'arrival': {'time': str(late + 90)}}]}
+
+        def day_calls(day):
+            midnight = at(f'{day[:4]}-{day[4:6]}-{day[6:]} 00:00')
+            return [{'stopPosition': 2, 'stop': {'gtfsId': 'LPP:b'}, 'serviceDay': midnight, 'scheduledArrival': 23 * 3600 + 58 * 60, 'scheduledDeparture': 23 * 3600 + 58 * 60}]
+        otp = mock.Mock()
+        otp.query.side_effect = lambda q: {'t0': {'stoptimesForDate': day_calls(re.search(r'serviceDate: "(\d+)"', q).group(1))}}
+        with mock.patch.object(sources, 'otp', return_value=otp):
+            out = sources._with_time_delays({'LPP:n|1': update}, at('2026-12-05 00:05'))
+        self.assertEqual(mapping.update_delay(out['LPP:n|1']['updates'][0]), 90)
