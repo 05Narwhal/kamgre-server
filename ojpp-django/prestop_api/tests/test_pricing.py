@@ -47,6 +47,12 @@ class JourneyPriceTests(SimpleTestCase):
         self.assertEqual(j['legs'][0]['price']['ticket'], j['legs'][2]['price']['ticket'])
         self.assertEqual(j['legs'][0]['price']['checked'], '2026-10-18')
 
+    def test_the_brt_test_line_is_free_and_leaves_lpps_ticket_alone(self):
+        brt = leg('LPP', 0, route='LPP:f551f4ae-10d8-4873-9082-efb727d71229', name='BRT', operatorId='LPP:lpp')
+        cents, total, j = price(brt, walk(20), leg('LPP', 40, operatorId='LPP:lpp'))
+        self.assertEqual((cents, total), ([0, '-', 150], 150))  # the free ride opens no 90-minute window
+        self.assertIn('QR', j['legs'][0]['price']['basis'])
+
     def test_lpp_lines_in_the_ijpp_feed_pay_lpp_zone_fares(self):
         city = leg('IJPP', 0, km=6, operatorId='IJPP:1118', name='6B')          # within Ljubljana: zone 1
         suburb = leg('IJPP', 30, km=14, operatorId='IJPP:1118', name='51')      # out to 14 km from the centre: two zones

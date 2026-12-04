@@ -463,6 +463,21 @@
    "checked": "2026-10-18"
   },
   "city": {
+   "LjubljanaBRT": {
+    "name": {
+     "sl": "Testna linija BRT (s QR-kodo LPP)",
+     "en": "BRT test line (with LPP's QR code)"
+    },
+    "fareCents": 0,
+    "transferMinutes": 0,
+    "routes": [
+     "LPP:f551f4ae-10d8-4873-9082-efb727d71229"
+    ],
+    "note": "Free during the test with LPP's special QR code, validated on boarding: \"Brezplačna vožnja z baterijskim tramvajem bo na voljo ob uporabi posebne QR-kode, ki jo potniki validirate ob vstopu v vozilo.\"",
+    "source": "LPP, Baterijski tramvaj začenja testne vožnje s potniki, 1. 12. 2026",
+    "sourceUrl": "https://www.lpp.si/aktualno/baterijski-tramvaj-zacenja-testne-voznje-s-potniki/",
+    "checked": "2026-12-04"
+   },
    "LPP": {
     "name": "LPP",
     "fareCents": 150,

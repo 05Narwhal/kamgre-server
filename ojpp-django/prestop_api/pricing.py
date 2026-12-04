@@ -134,6 +134,9 @@ def system_of(leg: dict) -> Optional[str]:
     if leg.get('replacement'):
         return 'ijpp'  # SŽ's replacement bus: the train's ticket
     city = tariffs()['transit']['city']
+    own = next((name for name, c in city.items() if leg.get('routeId') in c.get('routes', ())), None)
+    if own:
+        return own  # a line with a fare of its own, apart from its operator's (LPP's BRT test line)
     by_operator = next((name for name, c in city.items() if leg.get('operatorId') in c.get('operators', ())), None)
     if by_operator:
         return by_operator  # LPP's city lines also come in the IJPP feed
