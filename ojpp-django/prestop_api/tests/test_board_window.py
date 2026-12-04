@@ -209,3 +209,42 @@ class OldTripIdTests(SimpleTestCase):
             sources._with_old_ids(dict(index))
             self.assertEqual(otp.query.call_count, asked)
         self.assertEqual(sources._old_ids[('IJPP:one', '20261022')], None)
+
+
+class TimeOnlyUpdateTests(SimpleTestCase):
+    """LPP names its predicted stops by a live time only (stop 1 carries a placeholder `delay: 0`)."""
+
+    def setUp(self):
+        sources._timetables.clear()
+        self.addCleanup(sources._timetables.clear)
+        self.now = at('2026-12-04 15:09')
+
+    def otp(self, calls):
+        otp = mock.Mock()
+        otp.query.return_value = {'t0': {'stoptimesForDate': calls} if calls else None}
+        return otp
+
+    def index(self):
+        day = at('2026-12-04 00:00')
+        update = {'trip': {'tripId': 'LPP:x|1'}, 'updates': [
+            {'stopSequence': 1, 'stopId': 'LPP:a', 'arrival': {'delay': 0}},
+            {'stopSequence': 2, 'stopId': 'LPP:b', 'arrival': {'time': str(at('2026-12-04 15:09') + 51)}},
+            {'stopSequence': 3, 'stopId': 'LPP:c', 'arrival': {'time': str(at('2026-12-04 15:13') + 111)}}]}
+        calls = [{'stopPosition': i, 'stop': {'gtfsId': f'LPP:{c}'}, 'serviceDay': day, 'scheduledArrival': t - day, 'scheduledDeparture': t - day}
+                 for i, (c, t) in enumerate((('a', at('2026-12-04 15:05')), ('b', at('2026-12-04 15:09')), ('c', at('2026-12-04 15:13'))), 1)]
+        return {'LPP:x|1': update}, calls
+
+    def test_a_live_time_becomes_a_delay_in_seconds_against_otps_timetable(self):
+        index, calls = self.index()
+        with mock.patch.object(sources, 'otp', return_value=self.otp(calls)):
+            out = sources._with_time_delays(index, self.now)
+        self.assertEqual([mapping.update_delay(u) for u in out['LPP:x|1']['updates']], [0, 51, 111])
+        self.assertEqual(out['LPP:x|1']['updates'][1]['arrival']['time'], index['LPP:x|1']['updates'][1]['arrival']['time'])
+
+    def test_without_a_timetable_the_updates_stay_as_sent(self):
+        index, _ = self.index()
+        sent = index['LPP:x|1']
+        with mock.patch.object(sources, 'otp', return_value=self.otp(None)):
+            out = sources._with_time_delays(index, self.now)
+        self.assertIs(out['LPP:x|1'], sent)
+        self.assertEqual(mapping.current_delay(out['LPP:x|1'], 'LPP:b', 2), 0)  # unchanged: only the placeholder is read

@@ -34,6 +34,12 @@ class CollectorTests(TestCase):
         updates = [{'stopSequence': 1, 'arrival': {'time': str(DAY + 9 * 3600 + 600 + 45)}}]
         self.assertEqual(collector.passed_stop_delays(updates, schedule(), NOW), {'1': 45})
 
+    def test_lpps_first_stop_placeholder_zero_is_not_a_reading(self):
+        updates = [{'stopSequence': 1, 'arrival': {'delay': 0}}, {'stopSequence': 2, 'arrival': {'delay': 90}}]
+        lpp = {**schedule(), 'operatorId': 'LPP:lpp'}
+        self.assertEqual(collector.passed_stop_delays(updates, lpp, NOW), {'2': 90})
+        self.assertEqual(collector.passed_stop_delays(updates, {**schedule(), 'operatorId': 'IJPP:1161'}, NOW), {'1': 0, '2': 90})
+
     def test_repeated_polls_keep_one_row_per_trip_and_day(self):
         cache = collector.ScheduleCache()
         cache._data[('IJPP:t1', '20261009')] = schedule()

@@ -9,12 +9,13 @@
 | rentals              | OTP rental stations and floating vehicles  | 60 s    |
 | boards, journeys     | OTP per request (realtime already applied) | —       |
 """
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 import json
 import logging
 import threading
 import time
 from typing import Optional
+from zoneinfo import ZoneInfo
 
 from django.conf import settings
 from django.db import DatabaseError
@@ -171,7 +172,7 @@ def _load_positions():
 
 def _load_trip_updates():
     index = _with_old_ids(supplement.with_own_ids(mapping.trip_update_index(get_json(settings.PRESTOP_RT_TRIP_UPDATES_URL, limit=48 * 1024 * 1024))))
-    return with_inferred(index, time.time())
+    return with_inferred(_with_time_delays(index, time.time()), time.time())
 
 
 # Runs of the hand-kept timetables a live bus was placed on by its path (_load_vehicles, N3): Marprom's feed names
@@ -195,6 +196,90 @@ def with_inferred(index: dict, now: float) -> dict:
             inferred_updates.pop(run_id, None)
         else:
             index.setdefault(run_id, update)
+    return index
+
+
+# Some feeds say where a bus will be as a live TIME only, with no delay (LPP: stop 1 `delay: 0`, every later stop a
+# `time`; 4 Dec 2026: 101 running LPP buses on such trips). `update_delay` reads only `delay`, so those buses showed
+# the first stop's placeholder 0 (or nothing). Each such call gets its delay from its live time against OTP's timetable
+# time there (seconds, nothing rounded), the way `_against` does for old trip ids. Never a made-up delay: a trip whose
+# timetable is not found stays as sent.
+TIME_ONLY_LOOKUPS = 60   # (trip, day) timetables fetched per load of the trip updates; the rest on the next loads
+TIME_ONLY_CHUNK = 30     # per OTP query
+TIME_ONLY_TTL = 12 * 3600
+TIME_ONLY_WINDOW = (-600, 2 * 3600)  # s around now: only trips with a call this near are looked up (running or about to)
+TIME_ONLY_FITS = 3 * 3600  # s: a day whose timetable is further from the live times than this is not the trip's day
+TRIP_DAY_Q = 'stoptimesForDate(serviceDate: "%s") { stopPosition stop { gtfsId } serviceDay scheduledArrival scheduledDeparture }'
+_timetables: dict[tuple, tuple[float, Optional[dict]]] = {}  # (trip id, YYYYMMDD) -> (fetched, {'seq': .., 'stop': ..} | None)
+
+
+def _live_time(call: dict) -> Optional[int]:
+    return next((int(p['time']) for p in (call.get('arrival'), call.get('departure')) if p and p.get('time') and p.get('delay') is None), None)
+
+
+def _timetables_for(keys: list[tuple], now: float):
+    """Fill `_timetables` for (trip id, day) `keys` with one OTP query per TIME_ONLY_CHUNK."""
+    for i in range(0, len(keys), TIME_ONLY_CHUNK):
+        part = keys[i:i + TIME_ONLY_CHUNK]
+        aliases = ' '.join(f't{n}: trip(id: {json.dumps(t)}) {{ {TRIP_DAY_Q % d} }}' for n, (t, d) in enumerate(part))
+        try:
+            data = otp().query('{ ' + aliases + ' }')
+        except UpstreamError as e:
+            logger.warning('Timetables for time-only updates failed: %r', e)
+            return
+        for n, key in enumerate(part):
+            calls = (data.get(f't{n}') or {}).get('stoptimesForDate') or []
+            _timetables[key] = (now, {'seq': {c['stopPosition']: c for c in calls}, 'stop': {(c.get('stop') or {}).get('gtfsId'): c for c in calls}} if calls else None)
+
+
+def _delayed(call: dict, scheduled: dict) -> dict:
+    out = dict(call)
+    for part, key in (('arrival', 'scheduledArrival'), ('departure', 'scheduledDeparture')):
+        p = call.get(part)
+        if p and p.get('time') and p.get('delay') is None:
+            out[part] = {**p, 'delay': int(p['time']) - (scheduled['serviceDay'] + scheduled[key])}
+    return out
+
+
+def _scheduled_at(timetable: dict, call: dict) -> Optional[dict]:
+    return timetable['seq'].get(call.get('stopSequence')) or timetable['stop'].get(call.get('stopId'))
+
+
+def _fits(timetable: dict, calls: list[dict]) -> bool:
+    """The live times lie within TIME_ONLY_FITS of this day's timetable (not another day's run of the trip)."""
+    offsets = [abs(_live_time(c) - (sc['serviceDay'] + sc['scheduledArrival'])) for c in calls
+               if _live_time(c) and (sc := _scheduled_at(timetable, c))]
+    return bool(offsets) and min(offsets) <= TIME_ONLY_FITS
+
+
+def _with_time_delays(index: dict, now: float) -> dict:
+    if len(_timetables) > 20_000:
+        _timetables.clear()
+    local = datetime.fromtimestamp(now, ZoneInfo('Europe/Ljubljana')).date()
+    wanted: dict[str, tuple[list, list]] = {}  # trip id -> (its time-only calls, the days to try)
+    for trip_id, update in index.items():
+        calls = [u for u in update.get('updates') or [] if _live_time(u)]
+        near = [t for t in (_live_time(u) for u in calls) if TIME_ONLY_WINDOW[0] <= t - now <= TIME_ONLY_WINDOW[1]]
+        if not calls or not near or update.get('inferred'):
+            continue
+        start = (update.get('trip') or {}).get('startDate')
+        days = [start] if start else [local.strftime('%Y%m%d'), (local - timedelta(days=1)).strftime('%Y%m%d')]
+        wanted[trip_id] = (calls, days)
+    # The soonest trips first: a bus on the road now before one an hour away.
+    order = sorted(wanted, key=lambda t: min(abs(_live_time(u) - now) for u in wanted[t][0]))
+    missing = [(t, d) for t in order for d in wanted[t][1] if d == wanted[t][1][0] and ((t, d) not in _timetables or now - _timetables[(t, d)][0] > TIME_ONLY_TTL)]
+    _timetables_for(missing[:TIME_ONLY_LOOKUPS], now)
+    later = [(t, d) for t in order for d in wanted[t][1][1:] if (t, wanted[t][1][0]) in _timetables and (t, d) not in _timetables
+             and not (_timetables[(t, wanted[t][1][0])][1] and _fits(_timetables[(t, wanted[t][1][0])][1], wanted[t][0]))]
+    _timetables_for(later[:TIME_ONLY_LOOKUPS], now)
+    for trip_id, (calls, days) in wanted.items():
+        for day in days:
+            timetable = (_timetables.get((trip_id, day)) or (0, None))[1]
+            if timetable and _fits(timetable, calls):
+                update = index[trip_id]
+                index[trip_id] = {**update, 'updates': [_delayed(u, sc) if _live_time(u) and (sc := _scheduled_at(timetable, u)) else u
+                                                        for u in update['updates']]}
+                break
     return index
 
 

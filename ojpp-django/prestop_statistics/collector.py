@@ -93,12 +93,20 @@ def _abs_time(update: dict) -> Optional[int]:
     return None
 
 
+def _lpp_placeholder(update: dict, sched: dict, schedule: dict) -> bool:
+    """LPP's feed puts `delay: 0` at the first stop of every trip and live `time`s on the later stops (4 Dec 2026): that 0
+    is a placeholder, not a measurement (Julian, T3: skip it; the vehicle's position fills the stop in)."""
+    part = update.get('arrival') or update.get('departure') or {}
+    return ((schedule.get('operatorId') or '').startswith('LPP:') and part.get('delay') == 0 and not part.get('time')
+            and sched['stopPosition'] == min(s['stopPosition'] for s in schedule['bySequence'].values()))
+
+
 def passed_stop_delays(updates: list[dict], schedule: dict, now: float) -> dict[str, int]:
     """{stopSequence: delay} for stops whose event time has passed."""
     out = {}
     for u in updates:
         sched = schedule['bySequence'].get(u.get('stopSequence')) or schedule['byStop'].get(u.get('stopId'))
-        if not sched:
+        if not sched or _lpp_placeholder(u, sched, schedule):
             continue
         planned = sched['serviceDay'] + sched['scheduledArrival']
         delay, absolute = mapping.update_delay(u), _abs_time(u)
