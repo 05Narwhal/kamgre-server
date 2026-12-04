@@ -55,7 +55,7 @@ NEAR = 3               # stations at A's end / B's start whose first report coun
 SURE_DAYS, MAX_SURE_DAYS, LIKELY_DAYS = 4, 10, 2
 SURE_PRECISION = 1.0
 GATE_DAYS = stays.GATE_DAYS
-COVERED = 0.95
+COVERED = 0.92  # was 0.95: SŽ's Saturdays and Sundays sit at 93-94 % every week, so 7 complete days never came (Julian, 2026-12-04)
 DEMOTE_DAYS = 7
 KEEP_DAYS = blocks.KEEP_DAYS
 NIGHTLY_HOUR = stays.NIGHTLY_HOUR
@@ -289,6 +289,30 @@ def level(outcomes: list[str], min_days: Optional[int]) -> str:
     return 'likely' if c[AGREE] >= LIKELY_DAYS else ''
 
 
+PROBABLY_BOUND = 0.9  # as stays.PROBABLY_BOUND; own copies here because `yarn server:stays --trains` sends this file against the server's older stays.py
+
+
+def _wilson_lower(hits: int, n: int, z: float = 1.96) -> float:
+    """stays.wilson_lower (the same formula): the lower end of the Wilson interval of hits / n."""
+    if not n:
+        return 0.0
+    p = hits / n
+    return (p + z * z / (2 * n) - z * ((p * (1 - p) + z * z / (4 * n)) / n) ** 0.5) / (1 + z * z / n)
+
+
+def tune_probably(groups: dict[tuple, list[tuple]], min_days: Optional[int]) -> Optional[int]:
+    """The fewest agreeing days that make a `likely` pair "probably": the setting with the most predictions whose Wilson
+    lower bound of backtest precision is at least stays.PROBABLY_BOUND, None when none reaches it (it comes with more
+    data: the bound tightens as the backtest grows)."""
+    cases = [(prior.count(AGREE), result != CONTRADICT) for _, result, prior in points(groups) if level(prior, min_days) == 'likely']
+    best, best_n = None, 0
+    for k in range(LIKELY_DAYS, MAX_SURE_DAYS + 1):
+        hits = [hit for agree, hit in cases if agree >= k]
+        if len(hits) > best_n and _wilson_lower(sum(hits), len(hits)) >= PROBABLY_BOUND:
+            best, best_n = k, len(hits)
+    return best
+
+
 def points(groups: dict[tuple, list[tuple]]):
     """(pair, the day's outcome, the outcomes before that day) for every informative day."""
     for pair, hist in groups.items():
@@ -307,14 +331,15 @@ def tune(groups: dict[tuple, list[tuple]]) -> Optional[int]:
     return None
 
 
-def backtest(groups: dict[tuple, list[tuple]], min_days: Optional[int]) -> dict:
+def backtest(groups: dict[tuple, list[tuple]], min_days: Optional[int], probably: Optional[int] = None) -> dict:
     """{'sure' | 'likely': {'predicted', 'hits'}}: every informative day predicted from the days before it."""
-    out = {name: {'predicted': 0, 'hits': 0} for name in ('sure', 'likely')}
+    out = {name: {'predicted': 0, 'hits': 0} for name in ('sure', 'likely', 'probably')}
     for _, result, prior in points(groups):
         lvl = level(prior, min_days)
-        if lvl:
-            out[lvl]['predicted'] += 1
-            out[lvl]['hits'] += result != CONTRADICT
+        for name in ((lvl, 'probably') if lvl == 'likely' and probably and prior.count(AGREE) >= probably else (lvl,)):
+            if name:
+                out[name]['predicted'] += 1
+                out[name]['hits'] += result != CONTRADICT
     return out
 
 
@@ -336,6 +361,7 @@ def learn_rows(links: list[dict], covers: list[dict], today: date, joined: froze
     turns = station_turns(used)
     groups = histories(used, turns)
     min_days = tune(groups)
+    probably = tune_probably(groups, min_days)
     demoted = {(x['from_number'], x['to_number']) for x in used if x.get('level') == 'sure' and x['day'] >= today - timedelta(days=DEMOTE_DAYS)
                and outcome(x, turns.get(x['station'], MIN_TURN)) == CONTRADICT}
     levels = {}
@@ -351,13 +377,14 @@ def learn_rows(links: list[dict], covers: list[dict], today: date, joined: froze
         x, hist = latest[pair], groups[pair]
         turn = turns.get(x['station'], MIN_TURN)
         rows.append({'from_number': pair[0], 'to_number': pair[1], 'station': x['station'], 'station_name': x['station_name'],
-                     'kind': 'coupled' if pair in joined else 'continues', 'level': lvl, 'arrival': x['arrival'], 'departure': x['departure'],
+                     'kind': 'coupled' if pair in joined else 'continues', 'level': lvl, 'certainty': 'sure' if lvl == 'sure' else 'probably' if lvl == 'likely' and probably and sum(1 for _, r in hist if r == AGREE) >= probably else '',
+                     'arrival': x['arrival'], 'departure': x['departure'],
                      'slack': max(0, x['departure'] - x['arrival'] - turn), 'informative_days': sum(1 for _, r in hist if r in INFORMATIVE),
                      'agree_days': sum(1 for _, r in hist if r == AGREE),
                      'last_seen': max(d for d, r in hist if r in INFORMATIVE), 'learned_on': today})
     summary.update({'pairs': len(groups), 'informative': sum(1 for h in groups.values() if any(r in INFORMATIVE for _, r in h)),
-                    'minDays': min_days, 'ambiguous': sum(1 for p, lvl in levels.items() if lvl and p not in kept),
-                    **Counter(r['level'] for r in rows), 'backtest': backtest(groups, min_days)})
+                    'minDays': min_days, 'probablyDays': probably, 'ambiguous': sum(1 for p, lvl in levels.items() if lvl and p not in kept),
+                    **Counter(r['level'] for r in rows), 'backtest': backtest(groups, min_days, probably)})
     return rows, summary
 
 
@@ -484,7 +511,7 @@ def joined_pairs(day: date) -> frozenset:
 CHECK = 600  # s between looks at whether a new table was learned
 _lock = threading.Lock()
 _table: dict = {'on': None, 'checked': 0.0, 'from': {}, 'to': {}}
-FIELDS = ('from_number', 'to_number', 'station', 'station_name', 'kind', 'level', 'arrival', 'departure', 'slack', 'informative_days', 'agree_days')
+FIELDS = ('from_number', 'to_number', 'station', 'station_name', 'kind', 'level', 'certainty', 'arrival', 'departure', 'slack', 'informative_days', 'agree_days')
 
 
 def version() -> tuple:
@@ -612,18 +639,18 @@ def links_of(number: str, day: date) -> dict:
     if stay and holds(stay, day, runs):
         b = runs[stay['to_number']]
         out['continuesAs'] = {'number': stay['to_number'], 'name': names.get(stay['to_number']) or stay['to_number'], 'station': stay['station_name'],
-                              'departure': stay['departure'], 'destination': b['stops'][-1]['name'], 'level': stay['level'], 'kind': stay['kind']}
+                              'departure': stay['departure'], 'destination': b['stops'][-1]['name'], 'level': stay['level'], 'certainty': stay.get('certainty', ''), 'kind': stay['kind']}
     else:
         join = next((j for j in joins if j['from'] == number and j['kind'] == 'join'), None)
         if join:
             b = runs[join['to']]
             dep = next(s['dep'] for s in b['stops'] if s['id'] == join['station'])
             out['continuesAs'] = {'number': join['to'], 'name': names.get(join['to']) or join['to'], 'station': join['station_name'],
-                                  'departure': dep, 'destination': b['stops'][-1]['name'], 'level': 'sure', 'kind': 'coupled'}
+                                  'departure': dep, 'destination': b['stops'][-1]['name'], 'level': 'sure', 'certainty': 'sure', 'kind': 'coupled'}
     stay = comes_from(number)
     if stay and holds(stay, day, runs):
         out['comesFrom'] = {'number': stay['from_number'], 'name': names.get(stay['from_number']) or stay['from_number'], 'station': stay['station_name'],
-                            'arrival': stay['arrival'], 'level': stay['level'], 'kind': stay['kind']}
+                            'arrival': stay['arrival'], 'level': stay['level'], 'certainty': stay.get('certainty', ''), 'kind': stay['kind']}
     coupled = []
     for j in joins:
         if number not in (j['from'], j['to']):
@@ -644,7 +671,12 @@ def links_of(number: str, day: date) -> dict:
 
 
 def journey_level(previous_number: Optional[str], number: Optional[str], station_id: Optional[str], day: date) -> Optional[str]:
-    """'sure' or 'likely' when the train of one journey leg goes on as the next one's at that station: a learned stay
+    found = journey_stay(previous_number, number, station_id, day)
+    return found[0] if found else None
+
+
+def journey_stay(previous_number: Optional[str], number: Optional[str], station_id: Optional[str], day: date) -> Optional[tuple]:
+    """(level, certainty): 'sure' or 'likely' when the train of one journey leg goes on as the next one's at that station: a learned stay
     that still fits the day, or a join SŽ's notice announces (sure); else None (a normal change). A split is a change:
     which set to sit in is up to the rider and the sign."""
     if not previous_number or not number:
@@ -656,9 +688,9 @@ def journey_level(previous_number: Optional[str], number: Optional[str], station
         return None
     stay = continues_as(previous_number)
     if stay and stay['to_number'] == number and holds(stay, day, runs):
-        return stay['level']
+        return stay['level'], stay.get('certainty', '')
     if any(j['from'] == previous_number and j['to'] == number and j['kind'] == 'join' for j in notice_links(day, runs)):
-        return 'sure'
+        return 'sure', 'sure'
     return None
 
 

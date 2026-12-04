@@ -3,7 +3,8 @@
 Per feed: complete days recorded, the 7-full-days gate (open since, or the day it opens if every day from today on
 counts), and what the nightly job learned (sure / likely stays, departures from the depot). With --lines, the lines
 of each open feed with their learned departures; `vehicle_blocks <line>` then shows one line departure by departure.
-With --pairs N, only a seeded sample of N learned `sure` stays (see stay_consistency).
+With --why, the reasons: per feed the `sure` tuning (predicted/right at each min_days), the live-check cap, why departures that did continue
+were not shown, and the "probably" sweep (L3). With --pairs N, only a seeded sample of N learned `sure` stays (see stay_consistency).
 """
 from collections import Counter, defaultdict
 from datetime import timedelta
@@ -13,6 +14,52 @@ from django.core.management import BaseCommand
 from prestop_api import sources, trips
 from prestop_statistics import stays
 from prestop_statistics.models import StayDeparture
+
+
+def why(write) -> None:
+    """--why: per feed, why `sure` is or is not there and what a "probably" tier would cover. Self-contained: it uses only
+    what the server's older stays.py has (gather, tune, backtest, demoted, level, points)."""
+    today = trips.service_day()
+    days, opens, groups = stays.gather(today)
+    min_days, capped = stays.tune(groups), stays.demoted(today)
+
+    def wilson(h, n, z=1.96):
+        p = h / n
+        return (p + z * z / (2 * n) - z * ((p * (1 - p) + z * z / (4 * n)) / n) ** 0.5) / (1 + z * z / n)
+
+    reasons: dict[str, Counter] = defaultdict(Counter)
+    sweep: dict[str, list] = defaultdict(list)
+    ladder: dict[tuple, list] = defaultdict(lambda: [0, 0])
+    for o, st in stays.points(groups):
+        opened = opens.get(o.feed)
+        if not opened or o.day < opened:
+            continue
+        if st.pattern == o.key[2] and st.top not in (None, stays.DEPOT) and st.share >= stays.SURE_SHARE:
+            for k in range(stays.SURE_DAYS, stays.MAX_SURE_DAYS + 1):
+                if stays.level(st, k) == 'sure':
+                    ladder[(o.feed, k)][0] += 1
+                    ladder[(o.feed, k)][1] += o.outcome == st.top
+        shown = stays.level(st, min_days.get(o.feed, stays.SURE_DAYS)) if st.pattern == o.key[2] else ''
+        if shown == 'likely':
+            sweep[o.feed].append((st, o.outcome == st.top))
+        if o.origin == stays.CONTINUES and shown not in ('sure', 'likely'):
+            reasons[o.feed]['pattern changed since' if st.pattern != o.key[2] else 'usually from the depot' if st.top == stays.DEPOT
+                            else 'seen under 2 days' if st.days < stays.LIKELY_DAYS else 'same previous trip under 70 %'] += 1
+        elif o.origin == stays.CONTINUES:
+            reasons[o.feed]['shown ' + shown] += 1
+    write(f'Today {today}. Departures that continued after the gate opened, and what the record before them said.')
+    for feed in sorted(days):
+        write(f'\n{feed}: min_days for sure {min_days.get(feed)}; capped at likely by a live-check miss: {feed in capped}')
+        for k in range(stays.SURE_DAYS, stays.MAX_SURE_DAYS + 1):
+            n, h = ladder[(feed, k)]
+            write(f'  sure at min_days {k:>2}: predicted {n:>6}, right {h:>6}, missed {n - h:>4}')
+        write('  continued, by what the record said: ' + ', '.join(f'{k} {v}' for k, v in reasons[feed].most_common()))
+        rows = sweep[feed]
+        for d in (2, 3, 4, 6, 8, 10):
+            for sh in (0.7, 0.8, 0.9):
+                hit = [x for st, x in rows if st.days >= d and st.share >= sh]
+                if hit:
+                    write(f'  probably if days>={d:<2} share>={sh}: predicted {len(hit):>6}, right {sum(hit):>6}, Wilson lower bound {wilson(sum(hit), len(hit)):.3f}')
 
 
 def sample_sure(n: int, seed: int = 1) -> list[dict]:
@@ -40,9 +87,12 @@ class Command(BaseCommand):
     def add_arguments(self, parser):
         parser.add_argument('--lines', action='store_true', help='List the lines of each open feed')
         parser.add_argument('--feed', help='Only this feed (e.g. IJPP, LPP)')
+        parser.add_argument('--why', action='store_true', help='Why `sure` is missing and what a probably tier would cover (read-only)')
         parser.add_argument('--pairs', type=int, help='Print this many learned "sure" stays as PAIR lines for stay_consistency --pairs-file')
 
     def handle(self, lines, feed, pairs=None, **options):
+        if options.get('why'):
+            return why(self.stdout.write)
         if pairs:
             import json
             for row in sample_sure(pairs):

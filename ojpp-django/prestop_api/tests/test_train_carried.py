@@ -330,7 +330,7 @@ class Shown(SimpleTestCase):
     @override_settings(PRESTOP_PREDICTIONS=True)
     def test_two_rail_legs_of_one_set_are_a_stay_without_a_new_ticket(self):
         prev, leg = self.legs()
-        with mock.patch.object(train_stays, 'journey_level', return_value='sure') as level, mock.patch('prestop_api.sources.stop_group', return_value=[]):
+        with mock.patch.object(train_stays, 'journey_stay', return_value=('sure', 'sure')) as level, mock.patch('prestop_api.sources.stop_group', return_value=[]):
             self.assertEqual(predictions.stay_level(prev, {}, leg, {}, 0), 'sure')
         self.assertEqual(level.call_args.args[:2], ('3295', '3294'))
         self.assertEqual(predictions.ticket_note(prev, leg, None), 'none')  # SŽ: a ticket is for the relation
@@ -339,7 +339,7 @@ class Shown(SimpleTestCase):
     def test_another_station_or_a_walk_is_a_change(self):
         prev, leg = self.legs(walk_end='IJPP:Kranj')
         prev['destination']['name'] = 'Kranj'
-        with mock.patch.object(train_stays, 'journey_level', return_value='sure'), mock.patch('prestop_api.sources.stop_group', return_value=[]):
+        with mock.patch.object(train_stays, 'journey_stay', return_value=('sure', 'sure')), mock.patch('prestop_api.sources.stop_group', return_value=[]):
             self.assertIsNone(predictions.stay_level(prev, {}, leg, {}, 0))
             prev, leg = self.legs()
             self.assertIsNone(predictions.stay_level(prev, {}, leg, {}, 300))  # five minutes' walk

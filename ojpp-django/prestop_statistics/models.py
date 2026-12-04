@@ -112,6 +112,7 @@ class StayDeparture(models.Model):
     pattern = models.CharField(max_length=16)
     origin = models.CharField(max_length=10)
     level = models.CharField(max_length=6, blank=True, default='')  # 'sure', 'likely' or ''
+    certainty = models.CharField(max_length=8, blank=True, default='')  # 'sure', 'probably' (stays.tune_probably) or ''
     prev_route_id = models.CharField(max_length=200, blank=True, default='')
     prev_start = models.IntegerField(null=True)
     prev_pattern = models.CharField(max_length=16, blank=True, default='')
@@ -288,6 +289,7 @@ class TrainStay(models.Model):
     station_name = models.CharField(max_length=200, blank=True, default='')
     kind = models.CharField(max_length=10, default='continues')
     level = models.CharField(max_length=6)
+    certainty = models.CharField(max_length=8, blank=True, default='')  # 'sure', 'probably' (train_stays.tune_probably) or ''
     arrival = models.IntegerField()
     departure = models.IntegerField()
     slack = models.IntegerField(default=0)

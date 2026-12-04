@@ -57,6 +57,10 @@ DEPOT_IDLE = 2 * 3600     # s: idle spots this long are where vehicles are parke
 DEPOT_METERS = 300
 DEPOT_VEHICLES = 2
 DEMOTE_DAYS = 7
+PROBABLY_BOUND = 0.9      # "probably": the Wilson lower bound of the backtest precision a feed's setting must reach (spec 2026-12-04 L3)
+WILSON_Z = 1.96
+PROBABLY_DAYS = (2, 3, 4, 6, 8, 10)
+PROBABLY_SHARES = (0.7, 0.8, 0.9)
 MIN_DELAYS = 3            # delay samples behind `absorb` and `depot_delay`
 NIGHTLY_HOUR = 4.5        # local time the nightly job runs after (service days end at 04:00)
 CONTINUES, DEPOT = 'continues', 'depot'
@@ -249,17 +253,36 @@ def level(s: Optional[Stats], min_days: Optional[int]) -> str:
     return 'likely' if s.days >= LIKELY_DAYS and s.share >= LIKELY_SHARE else ''
 
 
+def wilson_lower(hits: int, n: int, z: float = WILSON_Z) -> float:
+    """The lower end of the Wilson interval of a share `hits` / `n`: what a precision is worth with this much evidence.
+    It rises by itself as the backtest grows (a precision of 1.0 over 17 cases is only 0.82; over 100, 0.96)."""
+    if not n:
+        return 0.0
+    p = hits / n
+    return (p + z * z / (2 * n) - z * ((p * (1 - p) + z * z / (4 * n)) / n) ** 0.5) / (1 + z * z / n)
+
+
 def _median(values: list) -> Optional[int]:
     return round(statistics.median(values)) if len(values) >= MIN_DELAYS else None
 
 
-def model(history: list[Obs], min_days: Optional[int]) -> dict:
+def meets(s: Optional[Stats], bar: Optional[tuple]) -> bool:
+    """A departure's record reaches a feed's "probably" setting (days, share), see tune_probably."""
+    return bool(bar and s and s.top not in (None, DEPOT) and s.days >= bar[0] and s.share >= bar[1])
+
+
+def certainty(lvl: str, s: Optional[Stats], bar: Optional[tuple]) -> str:
+    """'sure', 'probably' (a `likely` departure at or above the feed's calibrated setting) or ''."""
+    return 'sure' if lvl == 'sure' else 'probably' if lvl == 'likely' and meets(s, bar) else ''
+
+
+def model(history: list[Obs], min_days: Optional[int], bar: Optional[tuple] = None) -> dict:
     """What StayDeparture stores for one departure."""
     s = stats(history)
     lvl = level(s, min_days)
     current = [o for o in history if o.key[2] == s.pattern]
     origin = CONTINUES if lvl else DEPOT if s.top == DEPOT and s.days >= LIKELY_DAYS and s.share >= LIKELY_SHARE else 'unknown'
-    out = {'pattern': s.pattern, 'origin': origin, 'level': lvl, 'days': s.days, 'share': round(s.share, 3),
+    out = {'pattern': s.pattern, 'origin': origin, 'level': lvl, 'certainty': certainty(lvl, s, bar), 'days': s.days, 'share': round(s.share, 3),
            'prev_route_id': '', 'prev_start': None, 'prev_pattern': '', 'prev_end': None, 'absorb': None,
            'depot_delay': _median([o.start_delay for o in current if o.origin == DEPOT and o.start_delay is not None])}
     if lvl:
@@ -298,11 +321,36 @@ def tune(groups: dict[tuple, list[Obs]]) -> dict[str, Optional[int]]:
     return out
 
 
+def tune_probably(groups: dict[tuple, list[Obs]], opens: dict[str, Optional[date]], min_days: dict[str, Optional[int]]) -> dict[str, Optional[tuple]]:
+    """feed -> the (days, share) setting that makes the most `likely` departures "probably" while the Wilson lower bound
+    of their backtest precision stays at PROBABLY_BOUND, None when no setting does. Each day is predicted only from the
+    days before it, as in `tune`; days before the feed's gate opens do not count. More data tightens the bound, so a
+    feed that has no setting today gets one later by itself."""
+    cases: dict[str, list] = defaultdict(list)
+    for o, s in points(groups):
+        opened = opens.get(o.feed)
+        if not opened or o.day < opened or s.pattern != o.key[2]:
+            continue
+        if level(s, min_days.get(o.feed, SURE_DAYS)) == 'likely':
+            cases[o.feed].append((s, o.outcome == s.top))
+    out: dict[str, Optional[tuple]] = {}
+    for feed, rows in cases.items():
+        best, best_n = None, 0
+        for days in PROBABLY_DAYS:
+            for share in PROBABLY_SHARES:
+                hits = [hit for s, hit in rows if meets(s, (days, share))]
+                if len(hits) > best_n and wilson_lower(sum(hits), len(hits)) >= PROBABLY_BOUND:
+                    best, best_n = (days, share), len(hits)
+        out[feed] = best
+    return out
+
+
 def _precision(hits: list[bool]) -> float:
     return sum(hits) / len(hits) if hits else 1.0
 
 
-def backtest(groups: dict[tuple, list[Obs]], opens: dict[str, Optional[date]], min_days: dict[str, Optional[int]]) -> dict:
+def backtest(groups: dict[tuple, list[Obs]], opens: dict[str, Optional[date]], min_days: dict[str, Optional[int]],
+             bars: Optional[dict[str, Optional[tuple]]] = None) -> dict:
     """(level, feed, kind) -> {'predicted', 'hits', 'continued'}: precision = hits / predicted, recall = hits /
     continued (observations that did continue). Days before the feed's gate opens get no prediction."""
     out: dict[tuple, dict] = defaultdict(lambda: {'predicted': 0, 'hits': 0, 'continued': 0})
@@ -311,10 +359,11 @@ def backtest(groups: dict[tuple, list[Obs]], opens: dict[str, Optional[date]], m
         if not opened or o.day < opened:
             continue
         lvl = level(s, min_days.get(o.feed, SURE_DAYS)) if s.pattern == o.key[2] else ''
-        for name in ('sure', 'likely'):
+        probably = lvl == 'likely' and meets(s, (bars or {}).get(o.feed))
+        for name in ('sure', 'likely', 'probably'):
             cell = out[(name, o.feed, day_kind(o.day))]
             cell['continued'] += o.origin == CONTINUES
-            if lvl == name:
+            if lvl == name if name != 'probably' else probably:
                 cell['predicted'] += 1
                 cell['hits'] += o.outcome == s.top
     return dict(out)
@@ -346,6 +395,7 @@ def learn(day: date) -> dict:
     _, opens, groups = gather(day)
     open_feeds = {f for f, d in opens.items() if d and d <= day}
     min_days = tune(groups)
+    bars = tune_probably(groups, opens, min_days)
     capped = demoted(day)
     for feed in capped & open_feeds:
         logger.warning('stays: %s had a wrong "sure" in the last %s days, so it is at most "likely"', feed, DEMOTE_DAYS)
@@ -354,7 +404,7 @@ def learn(day: date) -> dict:
         feed = hist[-1].feed
         if feed not in open_feeds:
             continue
-        m = model(hist, None if feed in capped else min_days.get(feed, SURE_DAYS))
+        m = model(hist, None if feed in capped else min_days.get(feed, SURE_DAYS), bars.get(feed))
         if m['origin'] == 'unknown' and m['depot_delay'] is None:
             continue
         rows.append(StayDeparture(kind=kind, feed=feed, route_id=route_id, start=start, learned_on=day, **m))
@@ -362,7 +412,7 @@ def learn(day: date) -> dict:
         StayDeparture.objects.all().delete()
         StayDeparture.objects.bulk_create(rows, batch_size=2000)
     levels = Counter(r.level or r.origin for r in rows)
-    return {'feeds': sorted(open_feeds), 'departures': len(rows), **levels, 'minDays': min_days,
+    return {'feeds': sorted(open_feeds), 'departures': len(rows), **levels, 'probably': sum(r.certainty == 'probably' for r in rows), 'minDays': min_days, 'bars': bars,
             'gate': {f: d.isoformat() if d else None for f, d in opens.items()}}
 
 
@@ -411,7 +461,7 @@ def learned_version() -> tuple:
     return got['day'], got['rows']
 
 
-FIELDS = ('route_id', 'kind', 'start', 'pattern', 'origin', 'level', 'prev_route_id', 'prev_start', 'prev_pattern', 'prev_end',
+FIELDS = ('route_id', 'kind', 'start', 'pattern', 'origin', 'level', 'certainty', 'prev_route_id', 'prev_start', 'prev_pattern', 'prev_end',
           'absorb', 'depot_delay')
 
 

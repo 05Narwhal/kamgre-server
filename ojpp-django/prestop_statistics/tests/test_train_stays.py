@@ -91,6 +91,14 @@ class Outcome(TestCase):
         self.assertEqual(ts.tune(groups), 5)  # 4 agreeing days would have said `sure` before the contradiction
         self.assertEqual(ts.backtest(groups, 5)['sure'], {'predicted': 1, 'hits': 1})
 
+    def test_probably_needs_enough_backtest_for_its_bound(self):
+        d = [TODAY - timedelta(days=k) for k in range(30, 0, -1)]
+        many = {(str(i), str(i + 100)): [(day, ts.AGREE) for day in d] for i in range(20)}  # 20 pairs, 28 predictions each
+        self.assertEqual(ts.tune_probably(many, None), 2)
+        few = {('1', '2'): [(day, ts.AGREE) for day in d[:8]]}  # 6 predictions, all right: still under the bound
+        self.assertIsNone(ts.tune_probably(few, None))
+        self.assertEqual(ts.backtest(many, None, 2)['probably'], {'predicted': 20 * 28, 'hits': 20 * 28})
+
     def test_a_train_going_on_as_two_gets_none(self):
         self.assertEqual(ts.unique({('1', '2'): 'sure', ('1', '3'): 'likely', ('4', '5'): 'likely'}), {('4', '5'): 'likely'})
 
@@ -349,7 +357,7 @@ class Joined(TestCase):
             self.assertEqual(ts.journey_level('619', '630', None, TODAY), 'sure')  # SŽ: no change needed
             self.assertIsNone(ts.journey_level('631', '618', None, TODAY))  # a split: the rider picks the set
         self.assertEqual(page['continuesAs'], {'number': '630', 'name': 'RG 630', 'station': 'Zidani Most', 'departure': 5 * H + 2280,
-                                               'destination': 'Ljubljana', 'level': 'sure', 'kind': 'coupled'})
+                                               'destination': 'Ljubljana', 'level': 'sure', 'certainty': 'sure', 'kind': 'coupled'})
         self.assertEqual(page['coupledWith'], [{'number': '630', 'name': 'RG 630', 'from': 'Zidani Most', 'to': 'Ljubljana', 'source': 'notice'}])
         self.assertEqual(split['coupledWith'], [{'number': '631', 'name': 'RG 631', 'from': 'Ljubljana', 'to': 'Zidani Most', 'source': 'notice', 'part': 2}])
         self.assertNotIn('continuesAs', split)
@@ -373,15 +381,15 @@ class NeverReportedTrains(TestCase):
 
     def test_the_prod_weeks_weekends_count_once_never_reported_trains_are_left_out(self):
         before = ts.complete(self.covers(lambda t, r: None))  # recorded before: the old share
-        self.assertEqual(sorted(d.day for d in before), [16, 17, 18, 19, 20, 23, 24])
-        self.assertIsNone(ts.stays.gate_opens(before))
+        self.assertEqual(len(before), 10)  # weekends sit at 93-94 %: they count since COVERED is 92 % (Julian, 2026-12-04)
+        self.assertEqual(ts.stays.gate_opens(before), date(2026, 11, 22))
         after = ts.complete(self.covers(lambda t, r: t - r))  # every missing train is one SŽ never reports
         self.assertEqual(len(after), 10)
         self.assertEqual(ts.stays.gate_opens(after), date(2026, 11, 22))
 
     def test_a_day_with_reportable_trains_missing_still_fails(self):
-        day = {'day': TODAY, 'trains': 287, 'reported': 250, 'unreported': 17, 'collector_seconds': FULL}
-        self.assertEqual(ts.complete([day]), set())  # 250 of 270: 92.6 %
+        day = {'day': TODAY, 'trains': 287, 'reported': 240, 'unreported': 17, 'collector_seconds': FULL}
+        self.assertEqual(ts.complete([day]), set())  # 240 of 270: 88.9 %
         self.assertEqual(ts.complete([{**day, 'reported': 0, 'unreported': 287}]), set())  # nothing to report: never counts
 
     def test_never_reported_needs_a_week_of_history_and_ignores_trains_reported_before(self):

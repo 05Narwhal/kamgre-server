@@ -1262,7 +1262,10 @@ def build_journeys(data: dict, req: dict, alerts: list[dict], plan_for=None) -> 
             # stays on, perhaps with a ticket to see to. `stayLevel` is on every ride after the first (null: a change).
             level = None
             if previous is not None:
-                level = leg['stayLevel'] = predictions.stay_level(previous, previous_meta, leg, m, walking)
+                found = predictions.stay_info(previous, previous_meta, leg, m, walking)
+                level = leg['stayLevel'] = found[0] if found else None
+                if found and found[1]:
+                    leg['stayCertainty'] = found[1]  # 'sure' or 'probably' (calibrated on the backtest, spec 2026-12-04 L3)
                 if level:
                     note = leg['ticketNote'] = predictions.ticket_note(previous, leg, lpp_since)
                     leg['staysOnVehicle'], leg['newTicket'] = level == 'sure', note != 'none'  # older app builds

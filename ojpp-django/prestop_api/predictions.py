@@ -272,7 +272,12 @@ def _refuse(why: str, leg: dict) -> None:
 
 
 def stay_level(previous: dict, previous_meta: dict, leg: dict, meta: dict, walking: float) -> Optional[str]:
-    """'sure' or 'likely' when the vehicle of `previous` goes on as `leg`, else None (a normal change).
+    found = stay_info(previous, previous_meta, leg, meta, walking)
+    return found[0] if found else None
+
+
+def stay_info(previous: dict, previous_meta: dict, leg: dict, meta: dict, walking: float) -> Optional[tuple]:
+    """(level, certainty): 'sure' or 'likely' (certainty 'sure', 'probably' when calibrated, else '') when the vehicle of `previous` goes on as `leg`, else None (a normal change).
 
     Only what the vehicles were seen to do counts (stays.py: per departure and kind of day, after the feed's 7-full-days
     gate); OTP's interline and the feed's block_id never do on their own. Both trips must still have the stops they
@@ -318,10 +323,10 @@ def stay_level(previous: dict, previous_meta: dict, leg: dict, meta: dict, walki
         if before and after and before != after:
             _refuse('vehicle-today', leg)
             return None  # today another vehicle runs it
-    return d['level']
+    return d['level'], d.get('certainty', '')
 
 
-def _train_stay(previous: dict, leg: dict) -> Optional[str]:
+def _train_stay(previous: dict, leg: dict) -> Optional[tuple]:
     """'sure' or 'likely' when the train of `previous` goes on as the train of `leg` at the station where one ends and
     the other starts (train_stays.journey_level), else None."""
     if not settings.PRESTOP_PREDICTIONS:
@@ -334,7 +339,7 @@ def _train_stay(previous: dict, leg: dict) -> Optional[str]:
                    and sz.station_key(previous['destination'].get('name') or '') != sz.station_key(leg['origin'].get('name') or '')):
         return None
     numbers = [sz.train_parts(x.get('routeName') or '')[1] for x in (previous, leg)]
-    return train_stays.journey_level(numbers[0], numbers[1], begin, _service_day(_ts(leg['scheduledDeparture'])))
+    return train_stays.journey_stay(numbers[0], numbers[1], begin, _service_day(_ts(leg['scheduledDeparture'])))
 
 
 # The ticket when staying on the same vehicle, by operator:

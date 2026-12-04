@@ -207,6 +207,48 @@ class CheckTests(TestCase):
         self.assertEqual(stays.check(TODAY), {'IJPP sure': '1/1'})
 
 
+class ProbablyTests(TestCase):
+    def history(self, starts, days):
+        obs = []
+        for i in range(starts):
+            for day in workdays(days):
+                obs.append(stays.Obs(day, 'IJPP', ('IJPP:B', 1000 + i, 'p1'), stays.CONTINUES, ('IJPP:A', 500 + i, 'p0'), prev_end=1000))
+        return stays.histories(obs)
+
+    def test_wilson_bound_rises_with_the_evidence(self):
+        self.assertLess(stays.wilson_lower(17, 17), stays.PROBABLY_BOUND)
+        self.assertGreater(stays.wilson_lower(100, 100), stays.PROBABLY_BOUND)
+
+    def test_a_feed_with_enough_right_predictions_gets_a_setting_and_its_likely_departures_are_probably(self):
+        groups = self.history(25, 12)
+        opens = {'IJPP': TODAY - timedelta(days=40)}
+        bars = stays.tune_probably(groups, opens, {'IJPP': None})  # no `sure` for the feed: everything stays `likely`
+        self.assertEqual(bars, {'IJPP': (2, 0.7)})
+        hist = next(iter(groups.values()))
+        m = stays.model(hist, None, bars['IJPP'])
+        self.assertEqual((m['level'], m['certainty']), ('likely', 'probably'))
+        self.assertEqual(stays.model(hist, None, None)['certainty'], '')  # no setting yet
+        self.assertEqual(stays.model(hist, 4, bars['IJPP'])['certainty'], 'sure')
+
+    def test_too_little_evidence_gives_no_setting(self):
+        self.assertEqual(stays.tune_probably(self.history(2, 6), {'IJPP': TODAY - timedelta(days=40)}, {'IJPP': None}), {'IJPP': None})
+
+
+class WhyReportTests(TestCase):
+    def test_why_lists_the_sure_ladder_and_the_probably_sweep(self):
+        from io import StringIO
+        from unittest import mock
+        from django.core.management import call_command
+        complete(*[TODAY - timedelta(days=i) for i in range(1, 40)])
+        for d in workdays(14):
+            day_of(d)
+        out = StringIO()
+        with mock.patch('prestop_api.trips.service_day', return_value=TODAY):
+            call_command('stays_report', '--why', stdout=out)
+        self.assertIn('sure at min_days  4', out.getvalue())
+        self.assertIn('probably if days>=2', out.getvalue())
+
+
 class BacktestTests(TestCase):
     def test_tuning_raises_min_days_until_sure_never_missed(self):
         complete(*[TODAY - timedelta(days=i) for i in range(1, 40)])
