@@ -17,7 +17,7 @@ from datetime import date, datetime, timedelta
 from typing import Optional
 from zoneinfo import ZoneInfo
 
-from . import abroad, leg_alerts, mapping, sources, sz, zamudil
+from . import abroad, leg_alerts, mapping, sources, sz, usual_sets
 from .upstream import UpstreamError
 
 ON_TIME_LATE = 180   # s (prestop_statistics.aggregation.ON_TIME_LATE)
@@ -109,7 +109,7 @@ def train(number: str, day: date, lang: str) -> Optional[dict]:
     return {'number': number, 'name': name or number, 'category': category, 'date': day.isoformat(),
             'routeId': route_id, 'tripId': run['id'], 'trip': trip,
             'vehicle': vehicle_of(number_of(run['route']) or number, trip) if day == scheduled.service_day() else None,
-            'alerts': alerts, **({'trainClass': planned} if (planned := zamudil.class_of(number, day)) else {}), **stay_links(number, day, run)}
+            'alerts': alerts, **({'trainClass': planned} if (planned := usual_sets.class_of(number, day)) else {}), **stay_links(number, day, run)}
 
 
 def stay_links(number: str, day: date, run: dict) -> dict:

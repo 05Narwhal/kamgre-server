@@ -103,6 +103,9 @@ PRESTOP_SZ_RT_URL = [] if 'test' in sys.argv[1:2] else env.list('PRESTOP_SZ_RT_U
 PRESTOP_SZ_TRACKS_URL = [] if 'test' in sys.argv[1:2] else env.list('PRESTOP_SZ_TRACKS_URL', default=[f'{h}/train_data' for h in SZ_SCRAPER])
 # Each train's usual track per station (prestop_api/tracks.py); empty: the copy checked in with the app.
 PRESTOP_SZ_USUAL_TRACKS_FILE = '' if 'test' in sys.argv[1:2] else env('PRESTOP_SZ_USUAL_TRACKS_FILE', default='')
+# Each train's usual type, learned from the class lists and used while a day's list lacks it (prestop_api/usual_sets.py,
+# `manage sz_train_sets`; by default the copy checked in with the app); '': off.
+PRESTOP_SZ_TRAIN_SETS_FILE = '' if 'test' in sys.argv[1:2] else env('PRESTOP_SZ_TRAIN_SETS_FILE', default=os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'prestop_api', 'data', 'sz_train_sets.json'))
 # zamudil.si (allowed by its author 2026-10-27, source named, our User-Agent): SŽ's notices per service date, the
 # planned class of each train and the works on the lines (prestop_api/zamudil.py). Its notices go first, before
 # PRESTOP_SZ_NOTICES_URL. The last good copy of each endpoint and date is kept in PRESTOP_ZAMUDIL_DIR, which the API's

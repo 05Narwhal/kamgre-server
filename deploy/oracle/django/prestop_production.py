@@ -48,6 +48,8 @@ PRESTOP_ARRIVA_UPLOAD_FILE = '/var/lib/prestop/arriva-posts.json'
 PRESTOP_SZ_LIST_FILE = '/var/lib/prestop/sz-list.json'
 # Each train's usual track, rebuilt on Sundays by the night window (server/nightly.sh); the app's copy until then.
 PRESTOP_SZ_USUAL_TRACKS_FILE = '/var/lib/prestop/sz_tracks.json'
+# Each train's usual type and the class lists it is learned from, added to every night; the app's copy until then.
+PRESTOP_SZ_TRAIN_SETS_FILE = '/var/lib/prestop/sz_train_sets.json'
 # Our own SŽ website reader first when it is on (server/szsite.sh, README: SŽ reader); derp-si's scraper and
 # the rest stay behind it as fallbacks. Its server answers 503 when its copy is stale, so the next URL is used.
 if env('PRESTOP_SZSITE', default='off') == 'on':

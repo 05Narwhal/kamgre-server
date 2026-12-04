@@ -1,0 +1,163 @@
+"""A train's type while no list of its day names it (spec 2026-12-04 §T2): the usual one, learned from the day lists
+we saw (zamudil.si and our reader, `zamudil.classes`).
+
+The file (PRESTOP_SZ_TRAIN_SETS_FILE; '' turns usual types off) holds `history` {day: {source: {class name: [train
+numbers]}}}, `ends` {day: {line: [numbers]}} (where each number ran that day: one that a new timetable moves to another
+line no longer counts its old days) and `usual` {number: [class name, source, 'number' | 'line' | 'last']}, rebuilt by
+`manage.py sz_train_sets` (every night on the server, server/nightly.sh). Until that has written the configured file,
+the copy checked in with the app is read.
+
+A number's usual type is its own when one kind has SHARE of at least DAYS listed days; else its line's (category and
+end stations, either direction) over at least LINE_DAYS train-days; else the last one it was listed with. (A number's
+type one list earlier was right for 83 % of 534 trains, 27 Oct -> 3 Dec.)
+"""
+import json
+import logging
+import os
+import time
+from collections import Counter, defaultdict
+from datetime import date, timedelta
+from pathlib import Path
+from typing import Optional
+
+from django.conf import settings
+
+from . import zamudil
+
+logger = logging.getLogger(__name__)
+CHECKED_IN = Path(__file__).resolve().parent / 'data' / 'sz_train_sets.json'
+DAYS, LINE_DAYS, SHARE = 2, 4, 0.6
+KEEP_DAYS = 60          # of history, counted back from its newest day: with no new list the last ones stay
+STAMP_CHECK = 60        # s between looks whether the file changed
+_memo: dict = {'looked': float('-inf'), 'stamp': None, 'usual': {}}
+
+
+def target() -> Optional[Path]:
+    """Where the nightly run writes; None while usual types are off."""
+    path = getattr(settings, 'PRESTOP_SZ_TRAIN_SETS_FILE', '')
+    return Path(path) if path else None
+
+
+def load(path: Path) -> dict:
+    try:
+        found = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError) as e:
+        if path.exists():
+            logger.warning('train sets file %s unreadable: %r', path, e)
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
+def _table(now: Optional[float] = None) -> dict:
+    path = target()
+    if path is None:
+        return {}
+    if not path.exists():
+        path = CHECKED_IN
+    now = time.monotonic() if now is None else now
+    if now - _memo['looked'] >= STAMP_CHECK or (_memo['stamp'] or ('',))[0] != str(path):
+        _memo['looked'] = now
+        try:
+            info = os.stat(path)
+            stamp = (str(path), info.st_mtime_ns, info.st_size)
+        except OSError:
+            stamp = None
+        if stamp != _memo['stamp']:
+            _memo.update(stamp=stamp, usual=(load(path).get('usual') or {}) if stamp else {})
+    return _memo['usual']
+
+
+def count() -> int:
+    return len(_table())
+
+
+def class_of(number: Optional[str], day: date) -> Optional[dict]:
+    """The trainClass of train `number` on service day `day`: the one planned in that day's list (`planned`), else the
+    usual one (`usual`, not planned), else, before a night has learned it, an earlier day's."""
+    if not number:
+        return None
+    key = str(number).lstrip('0')
+    listed = zamudil.classes(day).get(key)
+    if listed:
+        return {**listed, 'features': list(listed['features'])}
+    carried = zamudil.class_of(number, day)  # an earlier day's list, kept up to PAST_LISTS days
+    entry = _table().get(key)
+    if entry:
+        made = {**zamudil.train_class({'name': entry[0]}), 'source': entry[1]}
+        if carried and carried['series'] == made['series']:
+            made['features'] = list(carried['features'])  # the table keeps names only
+    else:
+        made = carried
+    return {**made, 'planned': False, 'usual': True} if made else None
+
+
+# ---------------------------------------------------------------- learning
+
+
+def line_key(run: dict) -> str:
+    """A timetable run's line (train_stays.timetable): its category and end stations, either direction."""
+    from . import sz
+    ends = sorted(sz.station_key(run['stops'][i]['name']) for i in (0, -1))
+    return '|'.join([sz.train_parts(run['name'])[0] or '', *ends])
+
+
+def unpack(day: dict) -> dict[str, tuple[str, str]]:
+    """{source: {name: [numbers]}} -> {number: (name, source)}."""
+    return {str(int(n)): (name, source) for source, names in day.items() for name, numbers in names.items() for n in numbers}
+
+
+def pack(trains: dict[str, tuple[str, str]]) -> dict:
+    out: dict = {}
+    for number, (name, source) in sorted(trains.items(), key=lambda t: int(t[0])):
+        out.setdefault(source, {}).setdefault(name, []).append(int(number))
+    return out
+
+
+def recent(history: dict) -> dict:
+    if not history:
+        return {}
+    first = (date.fromisoformat(max(history)) - timedelta(days=KEEP_DAYS)).isoformat()
+    return {day: found for day, found in history.items() if day >= first}
+
+
+def _kind(name: str) -> tuple:
+    made = zamudil.train_class({'name': name})
+    return (made['series'], made.get('cars')) if made['series'] != 'unknown' else ('unknown', name)
+
+
+def _common(rows: list[tuple], least: int) -> Optional[tuple]:
+    """The newest of rows (day, name, source, line) of the kind that has SHARE of at least `least` of them."""
+    if len(rows) < least:
+        return None
+    kinds = [_kind(r[1]) for r in rows]
+    best, n = Counter(kinds).most_common(1)[0]
+    if n < SHARE * len(rows):
+        return None
+    return max((r for r, k in zip(rows, kinds) if k == best), key=lambda r: r[0])
+
+
+def learn(history: dict, ends: dict, week: dict[str, set]) -> dict[str, list]:
+    """{number: [name, source, basis]} for every number listed or running; `week`: number -> its lines in the coming
+    week's timetable. A day on which a number ran another line than any of those does not count for it."""
+    own: dict[str, list] = defaultdict(list)
+    lines: dict[str, list] = defaultdict(list)
+    for day in sorted(history):
+        ran = {str(n): line for line, numbers in (ends.get(day) or {}).items() for n in numbers}
+        for number, (name, source) in unpack(history[day]).items():
+            line = ran.get(number)
+            row = (day, name, source, line)
+            if line:
+                lines[line].append(row)
+            if line is None or number not in week or line in week[number]:
+                own[number].append(row)
+    out: dict[str, list] = {}
+    for number in set(own) | set(week):
+        rows = own.get(number) or []
+        found, basis = _common(rows, DAYS), 'number'
+        if not found:
+            found, basis = _common([r for line in week.get(number, ()) for r in lines.get(line, ())], LINE_DAYS), 'line'
+        if not found and rows:
+            found, basis = rows[-1], 'last'
+        if found:
+            out[number] = [found[1], found[2], basis]
+    return out

@@ -809,10 +809,10 @@ def _with_live_platforms(entries: Optional[list[dict]], stop_id: str, kind: str 
     from . import sz, tracks
     reports = sz.live.get()
     here = sz.station_key(stop_names().get(stop_id, ''))
-    from . import zamudil
+    from . import usual_sets
     for e in entries:
-        if e['mode'] == 'rail' and not e.get('replacement') and (planned := zamudil.class_of(sz.train_parts(e['routeName'])[1], _row_day(e))):
-            e['trainClass'] = planned  # SŽ's planned class that day (zamudil.si)
+        if e['mode'] == 'rail' and not e.get('replacement') and (planned := usual_sets.class_of(sz.train_parts(e['routeName'])[1], _row_day(e))):
+            e['trainClass'] = planned  # SŽ's planned class that day, else the usual one
         if e['mode'] != 'rail' or e.get('platform'):
             continue
         report = reports.get(sz.train_parts(e['routeName'])[1] or '')
