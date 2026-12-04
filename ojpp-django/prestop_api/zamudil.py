@@ -714,7 +714,7 @@ def joined_trains(day: date) -> list[dict]:
 
 # zamudil's class name → the series the app draws (src/lib/trains.ts TrainSeries), first match
 SERIES = [(re.compile(r'avtovlak'), 'avt'), (re.compile(r'razlicnih sestavah'), '541'),
-          *((re.compile(rf'\b{n}\b'), n) for n in ('310', '312', '313', '510', '610', '713', '813'))]
+          *((re.compile(rf'\b{n}\b'), n) for n in ('310', '312', '313', '510', '610', '713', '813', '7122'))]
 CARS = {'dvoclen': 2, 'troclen': 3, 'stiriclen': 4}
 FEATURES = {'first_class': 'first-class', 'accessibility': 'accessible', 'bicycle_space': 'bikes', 'air_conditioning': 'air-conditioning',
             'power_outlets': 'power-outlets', 'wifi': 'wifi', 'cctv': 'cctv', 'food_service': 'food', 'sleeping': 'sleeping'}

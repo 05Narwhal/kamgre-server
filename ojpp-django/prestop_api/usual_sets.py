@@ -27,6 +27,11 @@ from . import zamudil
 logger = logging.getLogger(__name__)
 CHECKED_IN = Path(__file__).resolve().parent / 'data' / 'sz_train_sets.json'
 DAYS, LINE_DAYS, SHARE = 2, 4, 0.6
+# Trains no SŽ or zamudil.si list names, by hand (spec §T2, Julian 2026-12-04): HŽPP R 7352/7353 Čakovec–Lendava run with
+# HŽ series 7122 (ex-SJ Y1): railpictures.net/photo/627274 (17 Aug 2017: 7122 025 worked the 7353 from Lendava) and a
+# 1997 photo of 7122 007 at Lendava; no 2024-2026 source names the unit, so it is shown as usual, never as planned.
+HAND = {'7352': 'HŽ 7122', '7353': 'HŽ 7122'}
+HAND_SOURCE = 'HŽPP, usual unit'
 KEEP_DAYS = 60          # of history, counted back from its newest day: with no new list the last ones stay
 STAMP_CHECK = 60        # s between looks whether the file changed
 _memo: dict = {'looked': float('-inf'), 'stamp': None, 'usual': {}}
@@ -82,7 +87,9 @@ def class_of(number: Optional[str], day: date) -> Optional[dict]:
         return {**listed, 'features': list(listed['features'])}
     carried = zamudil.class_of(number, day)  # an earlier day's list, kept up to PAST_LISTS days
     entry = _table().get(key)
-    if entry:
+    if key in HAND:  # no list ever names these; not part of the learned table, so a night's rebuild keeps them
+        made = {**zamudil.train_class({'name': HAND[key]}), 'source': HAND_SOURCE}
+    elif entry:
         made = {**zamudil.train_class({'name': entry[0]}), 'source': entry[1]}
         if carried and carried['series'] == made['series']:
             made['features'] = list(carried['features'])  # the table keeps names only
