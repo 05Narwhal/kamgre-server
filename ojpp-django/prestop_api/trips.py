@@ -109,28 +109,19 @@ def road_shape(raw: list, stops: list[dict], mode: str, deadline: Optional[float
     return simplify(raw, SHAPE_POINTS), complete
 
 
-def in_slovenia(geometry: list, stops: list[dict], a: int, b: int) -> list:
-    """The shape between a trip's first (`a`) and last (`b` - 1) stop in Slovenia (abroad.trim)."""
-    if a == 0 and b == len(stops) or len(geometry) < 2:
-        return geometry
-    d = stop_distances(geometry, stops)
-    return slice_between(geometry, cumulative(geometry), d[a], d[b - 1])
-
-
 def _build_static(t: dict, deadline: Optional[float] = None) -> Optional[dict]:
     route = t.get('route') or {}
     stoptimes = sorted(t.get('stoptimes') or [], key=lambda s: s['stopPosition'])
     if not stoptimes:
         return None
-    # A trip that runs abroad ends (starts) at its last (first) stop in Slovenia; the place abroad is text.
-    a, b, comes, goes = abroad.trim(stoptimes, lambda s: s['stop'].get('name'), lambda s: s['stop'].get('gtfsId'))
-    if a == b:
+    # A trip that calls in Slovenia is shown whole, to its real ends (abroad.py); one that never does is not shown.
+    if not abroad.touches_slovenia(stoptimes, lambda s: s['stop'].get('name'), lambda s: s['stop'].get('gtfsId')):
         return None
+    comes, goes = (abroad.end_text(s['stop'].get('name'), s['stop'].get('gtfsId')) for s in (stoptimes[0], stoptimes[-1]))
     if mapping.mode_of(route.get('mode')) == 'rail' and not (comes or goes):
         comes, goes = abroad.train_ends(mapping.route_name(route), stoptimes[0]['stop'].get('name'), stoptimes[-1]['stop'].get('name'))
     replacement = mapping.is_replacement(route)
-    every = _corrected([s['stop'] for s in stoptimes], replacement)
-    stops, stoptimes = every[a:b], stoptimes[a:b]
+    stops = _corrected([s['stop'] for s in stoptimes], replacement)
     mode = mapping.mode_of(route.get('mode'))
     bay = None
     departure = _first_departure(t)
@@ -140,8 +131,6 @@ def _build_static(t: dict, deadline: Optional[float] = None) -> Optional[dict]:
     destination = platforms.origin_area(stops[-1].get('gtfsId') or '') if mode == 'bus' else None
     parks = platforms.destination_bays(stops[-1].get('gtfsId') or '', towards=stops[0].get('name') or '') if destination else []
     raw = t.get('shapeCoordinates') or mapping.decode_polyline((t.get('tripGeometry') or {}).get('points') or '')
-    if (a, b) != (0, len(every)):  # the feed's shape runs on abroad: the part between the stops in Slovenia
-        raw = in_slovenia(raw, every, a, b) if len(raw) > 1 else raw
     geometry, complete = road_shape(raw, stops, mode, deadline, replacement, from_bay=bool(bay))
     distances = stop_distances(geometry, stops)
     length = cumulative(geometry)[-1] if len(geometry) > 1 else 0.0
@@ -491,13 +480,12 @@ def build_line(route: dict, day: date, deadline: Optional[float] = None) -> tupl
     rail = mapping.mode_of(route.get('mode')) == 'rail'
     for p in route.get('patterns') or []:
         stops = _corrected(p.get('stops') or [], replacement)
-        a, b, _, goes = abroad.trim(stops, lambda s: s.get('name'), lambda s: s.get('gtfsId'))
-        if a == b:
+        if not abroad.touches_slovenia(stops, lambda s: s.get('name'), lambda s: s.get('gtfsId')):
             continue
+        goes = abroad.end_text(stops[-1].get('name'), stops[-1].get('gtfsId'))
         if rail and not goes:
             goes = abroad.train_ends(mapping.route_name(route), stops[0].get('name'), stops[-1].get('name'))[1]
         raw = p.get('shapeCoordinates') or mapping.decode_polyline((p.get('patternGeometry') or {}).get('points') or '')
-        raw, stops = in_slovenia(raw, stops, a, b), stops[a:b]
         bay = None
         if not rail:  # as its trips: from a bay, into a bay. Which one by its first trip of the day (no number shown here).
             times = [st['serviceDay'] + st['scheduledDeparture'] for st in ((t.get('departureStoptime') or {}) for t in p.get('tripsForDate') or [])

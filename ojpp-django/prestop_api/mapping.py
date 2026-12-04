@@ -644,8 +644,10 @@ def copy_of(row: dict, runs: dict) -> Optional[dict]:
 
 
 def build_board(stop_id: str, stoptimes: Iterable[dict], kind: str, alerts: list[dict],
-                live: Optional[dict[str, Optional[int]]] = None, updates: Optional[dict] = None, drops: Optional[list] = None) -> list[dict]:
-    """`live`: trip id -> the delay its vehicle shows (build_vehicles); a delay beyond MAX_UNCONFIRMED_DELAY stays on
+                live: Optional[dict[str, Optional[int]]] = None, updates: Optional[dict] = None, drops: Optional[list] = None,
+                foreign: bool = False) -> list[dict]:
+    """`foreign`: a stop abroad, where a live 0 is no measurement (the feed marks stops abroad live at 0 in bulk): the
+    row stands by its timetable. `live`: trip id -> the delay its vehicle shows (build_vehicles); a delay beyond MAX_UNCONFIRMED_DELAY stays on
     the board only when the trip's vehicle shows it too, else the row has no live data. `updates`: the trip updates
     (trip_update_index), for the run each is about (update_run). `drops`: the stoptimes left out and why (coverage.note)."""
     from . import abroad, coverage, gps_habit, stopfix
@@ -677,6 +679,8 @@ def build_board(stop_id: str, stoptimes: Iterable[dict], kind: str, alerts: list
             realtime, effective = False, scheduled
         if kind == 'departure' and starts:  # it waits at its first stop for its time (EARLY_START)
             effective = max(effective, scheduled)
+        if foreign and effective == scheduled:
+            realtime = False
         end = ((trip.get('departureStoptime' if kind == 'arrival' else 'arrivalStoptime') or {}).get('stop') or {})
         other_end = stopfix.renamed(end.get('gtfsId'), end.get('name'))
         if end.get('gtfsId') == stop_id:  # a loop: its own stop says nothing about where it goes, its headsign does

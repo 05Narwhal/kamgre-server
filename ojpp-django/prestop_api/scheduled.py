@@ -534,16 +534,21 @@ def vehicles(now: Optional[float] = None, skip_trips: frozenset = frozenset(), l
         if not at or any(replaced_by.inside(s, at['stop']) for s in sections):
             coverage.note(drops, 'not on its way by its times' if not at else 'a bus runs this stretch', trip)
             continue
-        # Slovenia only (abroad.py): an international train is on the map from its first station in Slovenia to its
-        # last, never on its way to, from or between stations abroad.
+        # Abroad (KG2, abroad.py): a train on its way to, from or between stations abroad is drawn at its timetable
+        # position, "scheduled", with the last delay known in Slovenia as an estimate. A live 0 there is no measurement
+        # (the feed marks stops abroad live in bulk), and the live layer leaves such vehicles out (mapping.vehicles).
         ahead = timed['stops'][at['stop']]
         behind = timed['stops'][at['stop'] - 1] if at['stop'] > 0 and not at['stopped'] else None
-        if any(s and abroad.is_abroad_stop(s.get('name'), s.get('gtfsId')) for s in (ahead, behind)):
-            coverage.note(drops, 'abroad', trip)
-            continue
+        beyond = any(s and abroad.is_abroad_stop(s.get('name'), s.get('gtfsId')) for s in (ahead, behind))
+        if beyond:
+            held = None
         seen.update({trip['id'], train_run} - {None})
-        quality = 'inferred' if report else 'scheduled'
+        quality = 'inferred' if report and not beyond else 'scheduled'
         delay = timed['delays'][at['stop']]
+        if beyond:
+            home = [d for k, d in enumerate(timed['delays'][:at['stop'] + 1])
+                    if not abroad.is_abroad_stop(timed['stops'][k].get('name'), timed['stops'][k].get('gtfsId'))]
+            delay = home[-1] if home else None
         trip, i, stops = timed, at['stop'], timed['stops']
         # Reported coordinates are the train's own: never the bus's (SŽ's coordinates of a replaced train were not
         # checked), nor while a bus runs part of the train.
@@ -582,8 +587,8 @@ def vehicles(now: Optional[float] = None, skip_trips: frozenset = frozenset(), l
         })
         if delay is not None:
             out[-1]['delaySource'] = own['source']
-            if own.get('kind') == 'predicted':
-                out[-1]['delayKind'] = 'predicted'  # SŽ's forecast (a train still abroad), not a measured delay
+            if beyond or own.get('kind') == 'predicted':
+                out[-1]['delayKind'] = 'predicted'  # SŽ's forecast, or the last delay in Slovenia carried abroad: not a measurement
         if replacement:
             out[-1]['replacement'] = True
             # The train it runs for ("LPV 1896"), as its line and board rows name it

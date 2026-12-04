@@ -66,10 +66,16 @@ def _load_stops():
     if added:
         raw = [{**s, 'routes': (s.get('routes') or []) + [r for r in added[s['gtfsId']] if r['gtfsId'] not in {x['gtfsId'] for x in s.get('routes') or []}]}
                if s['gtfsId'] in added else s for s in raw]
-    # No stop abroad: KamGre shows Slovenia only (abroad.py).
+    # A stop abroad only where a service that calls in Slovenia reaches it (abroad.reached).
+    try:
+        beyond = abroad.reached(raw, patterns.get().value['patterns'])
+    except UpstreamError as e:
+        logger.warning('Stops abroad left out, no patterns: %r', e)
+        beyond = {}
     # Hand-placed poles and those placed on their lines' road (stopplace.py) stay put and place their merged marker.
     fixed = frozenset(overrides['stops']) | stopfix.placed_ids(raw, overrides, snaps)
-    raw = [s for s in stopfix.correct(raw, overrides, snaps) if not abroad.is_abroad_stop(s.get('name'), s.get('gtfsId'))]
+    raw = [s for s in stopfix.correct(raw, overrides, snaps)
+           if s['gtfsId'] in beyond or not abroad.is_abroad_stop(s.get('name'), s.get('gtfsId'))]
     built = mapping.build_stops(raw)
     # Stops that are the same physical stop or station become one (see stopgroups.py).
     ways, ends, sequences = _stop_directions(built)
@@ -93,6 +99,10 @@ def _load_stops():
         nearby = [r for sid in station.get('memberIds') or [station['id']] for r in overrides['replacement'].get(sid, [])]
         if nearby:
             merged[i] = {**station, 'replacementStops': [{'name': stopfix.stop_name(r['label'], station['name']), 'latitude': r['lat'], 'longitude': r['lon']} for r in nearby]}
+    for i, station in enumerate(merged):
+        abroad_id = next((m for m in station.get('memberIds') or [station['id']] if m in beyond), None)
+        if abroad_id and (country := abroad.country_of(station['name'], abroad_id)):
+            merged[i] = {**station, 'country': country}
     routes = {s['gtfsId']: {r['gtfsId'] for r in s.get('routes') or [] if r.get('gtfsId')} for s in raw}
     for ids in groups.values():
         union = set().union(*(routes.get(i, set()) for i in ids))
@@ -113,7 +123,7 @@ def _load_stops():
     pole_towards = stopgroups.towards(sequences, marker_of, names, set(place_of) | set(site_of))
     return {'list': merged, 'all': built, 'groups': groups, 'routes': routes, 'directions': ways, 'bayStations': platforms.resolve(built),
             'places': places, 'siteOf': site_of, 'sites': sites, 'siteNames': stopgroups.place_names(site_of, names, busy),
-            'towards': pole_towards}
+            'towards': pole_towards, 'abroad': beyond}
 
 
 def _stop_directions(built: list[dict]) -> tuple[dict[str, list], set[str], list[list[str]]]:
@@ -707,7 +717,14 @@ def _until_service_day_end(start: int) -> int:
     return max(int(end.timestamp()) - start, 3600)
 
 
+def _lines_abroad(stop_id: str) -> Optional[set[str]]:
+    """For a stop abroad, the lines its board lists (abroad.reached); None for a stop in Slovenia."""
+    snap = stops.peek()
+    return (snap.value.get('abroad') or {}).get(stop_id) if snap else None
+
+
 def _member_board(stop_id: str, kind: str, start: int, alert_list: list[dict], drops: Optional[list] = None) -> Optional[list[dict]]:
+    beyond = _lines_abroad(stop_id)
     if supplement.owns(stop_id):  # OTP has this feed's timetable wrong (supplement.py)
         updates = trip_updates.get().value if _safe(trip_updates) else {}
         own = supplement.stoptimes(stop_id, start, _until_service_day_end(start), BOARD_MAX * BOARD_PAGES, updates)
@@ -742,7 +759,10 @@ def _member_board(stop_id: str, kind: str, start: int, alert_list: list[dict], d
         noted: list = []
         # A correction of this feed (supplement.py, replaces.txt): its runs in, the ones it replaces out.
         shown = supplement.corrected_board(stop_id, calls, start - back, until - start + back, updates)
-        rows = mapping.build_board(stop_id, shown, kind, alert_list, live, updates, noted if drops is not None else None)
+        if beyond is not None:  # abroad: only the services that call in Slovenia
+            shown = [st for st in shown if (((st.get('trip') or {}).get('route') or {}).get('gtfsId')) in beyond]
+        rows = mapping.build_board(stop_id, shown, kind, alert_list, live, updates, noted if drops is not None else None,
+                                   foreign=beyond is not None)
         kept = [r for r in rows if (r['effectiveAt'] or r['scheduledAt']) >= mapping.iso(start)] if back else rows
         if len(page) < n or len(kept) >= BOARD_MAX:
             break
@@ -959,20 +979,23 @@ def search_stations(q: str, limit: int) -> list[dict]:
     markers = stopservice.markers()  # without stops that have no trip in the next days
     value = stops.get().value  # the snapshot markers() read
     site_of, site_names = value.get('siteOf') or {}, value.get('siteNames') or {}
+    beyond = value.get('abroad') or {}
     groups: dict[str, list[dict]] = {}  # railway stations by name
     sites: dict[str, list[dict]] = {}   # bus markers by site (alone: their own)
     found: dict[str, None] = {}         # the sites with a matching name, in marker order
     railway = set()  # every railway station's name, so a town's district ("Celje Lava") is not a town of its own
     for s in markers:
         name = mapping.fold(s['name'])
+        # A stop abroad is also found by the Slovenian name of its place ("Beljak" for Villach, abroad.PLACES).
+        also = mapping.fold(abroad.place(s['name'])) if s['id'] in beyond else name
         if 'rail' in s['modes']:
             railway.add(name)
-            if needle in name:
+            if needle in name or needle in also:
                 groups.setdefault(name, []).append(s)
             continue
         key = site_of.get(s['id'], s['id'])
         sites.setdefault(key, []).append(s)
-        if needle in name:
+        if needle in name or needle in also:
             found[key] = None
     clusters: list[list[dict]] = []
     for members in groups.values():
@@ -991,6 +1014,8 @@ def search_stations(q: str, limit: int) -> list[dict]:
         head = c[0]
         name = (site_names.get(site_of.get(head['id'])) if len(c) > 1 else None) or head['name']
         folded = [mapping.fold(n) for n in (name, *(s['name'] for s in c))]
+        if head['id'] in beyond:
+            folded.append(mapping.fold(abroad.place(head['name'])))
         places.append({
             'id': head['id'], 'name': name, 'kind': 'station', 'stopId': head['id'],
             'modes': sorted({m for s in c for m in s.get('modes', [])}),

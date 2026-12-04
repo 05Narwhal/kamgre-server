@@ -3,9 +3,8 @@
 A line counts when the timetable has a train on it on any day of the coming week: the Velenje and Ajdovščina lines have
 no train on a Sunday or a holiday, and the Koroška line none on a Saturday, and they are lines all the same. A closure
 does not take a line off the map either, while the feed still lists its trains: that is a disruption, not a line gone.
-Only what lies in Slovenia is drawn (border.py): a line going abroad runs from its last Slovenian station to the border
-and stops there, and a stretch between two Slovenian stations that crosses a neighbour's land (near Rogatec and
-Podčetrtek) has a gap where it does.
+A train that calls in Slovenia is drawn along its whole way, to its last station abroad (KG2, abroad.py): every station
+the map shows lies on a line. One that never calls here is not drawn.
 
 All operators share one network for now, so a track two operators use is one line, all drawn in the railway's blue.
 Neighbouring countries' services (an S-Bahn, a Maribor - Graz train) will want a line of their own beside it: give each
@@ -30,11 +29,10 @@ WANDER = 120.0    # m: a stretch that never gets further than this from the kept
 THINNED_SPACING = 500.0  # m between a pattern's points: a long international train's shape, thinned (geometry.MAX_POINTS)
 THINNED_WANDER = 1500.0  # m: such a shape cuts corners by this much, so it only adds what no other train runs
 STEP = 25.0       # m between the points compared
+REACH = 400.0  # m: a shape ending this close to its terminus is drawn on to the station (the coordinate of the stop)
 MIN_LENGTH = 1000.0  # m: a shorter stretch with a loose end is a shape's approach to its platform, not a line
 _KX = 111_320 * math.cos(math.radians(46.1))
-ABROAD_STOPS = 'IJPP:INTL-'  # the international trains' stops, which carry no country in their names; a UIC code follows
-HOME_UIC = '79'              # Slovenia's: Lendava is one of them
-BORDER_POINT = 'drzavna meja'  # "Hodos Drzavna meja" has Slovenia's code too, but it is only the border, no station
+
 
 
 def _cell(x: float, y: float) -> tuple[int, int]:
@@ -97,38 +95,13 @@ def merge(shapes: list[list], index: dict | None = None, wander: float = WANDER,
     return out
 
 
-def _is_abroad(stop: dict) -> bool:
-    stop_id, name = stop.get('gtfsId') or '', stop.get('name')
-    if stop_id.startswith(ABROAD_STOPS):
-        return not stop_id.startswith(ABROAD_STOPS + HOME_UIC) or BORDER_POINT in mapping.fold(name or '')
-    return abroad.is_abroad_stop(name)
-
-
-def home_parts(stops: list[dict]) -> list[tuple[int, int]]:
-    """The stretches of a pattern between its stops in Slovenia, as (first, last) stop indices."""
-    parts: list[tuple[int, int]] = []
-    start = None
-    for i, stop in enumerate(stops):
-        if _is_abroad(stop):
-            if start is not None and i - 1 > start:
-                parts.append((start, i - 1))
-            start = None
-        elif start is None:
-            start = i
-    if start is not None and len(stops) - 1 > start:
-        parts.append((start, len(stops) - 1))
-    return parts
-
-
-def ways_out(stops: list[dict]) -> list[tuple[int, int]]:
-    """Where a pattern crosses the border: (its stop in Slovenia, the stop abroad next to it), coming or going."""
-    return [(i, n) for i, stop in enumerate(stops) if not _is_abroad(stop)
-            for n in (i - 1, i + 1) if 0 <= n < len(stops) and _is_abroad(stops[n])]
-
-
 def _query(day) -> str:
     dates = ' '.join(f'd{n}: tripsForDate(serviceDate: "{day + timedelta(days=n):%Y%m%d}") {{ gtfsId }}' for n in range(DAYS))
     return '{ routes(transportModes: [RAIL]) { gtfsId shortName mode agency { gtfsId } patterns { code stops { gtfsId name } %s } } }' % dates
+
+
+def _gap(a: list, b: list) -> float:
+    return math.hypot((a[0] - b[0]) * _KX, (a[1] - b[1]) * geometry.KY)
 
 
 def _kind(shape: dict, stops: list[dict]) -> str:
@@ -154,31 +127,21 @@ def _running(routes: list[dict], shapes: dict):
 
 
 def stretches(routes: list[dict], shapes: dict, kind: str = 'detailed') -> dict[str, list[list]]:
-    """Operator -> the stretches of track in Slovenia of the patterns of this `kind` with a train in the coming week."""
+    """Operator -> the ways of the patterns of this `kind` that call in Slovenia and have a train in the coming week."""
     seen: dict[str, list[list]] = {}
     for operator, stops, shape in _running(routes, shapes):
         if _kind(shape, stops) != kind:
             continue
-        for a, b in home_parts(stops):
-            coords = geometry.slice_between(shape['coords'], shape['cum'], shape['distances'][a], shape['distances'][b])
-            if len(coords) > 1:
-                seen.setdefault(operator, []).append(coords)
-    return seen
-
-
-def to_the_border(routes: list[dict], shapes: dict, kind: str = 'detailed') -> dict[str, list[list]]:
-    """Operator -> from each pattern's last stop in Slovenia (`ways_out`) along the track, up to where it leaves. Never
-    from a shape of straight lines between stops: those say nothing about where the track meets the border."""
-    seen: dict[str, list[list]] = {}
-    for operator, stops, shape in _running(routes, shapes):
-        if _kind(shape, stops) != kind:
+        if len(stops) < 2 or not abroad.touches_slovenia(stops, lambda s: s.get('name'), lambda s: s.get('gtfsId')):
             continue
-        for stop, neighbour in ways_out(stops):
-            a, b = sorted((stop, neighbour))
-            coords = geometry.slice_between(shape['coords'], shape['cum'], shape['distances'][a], shape['distances'][b])
-            inside = border.until_abroad(coords if stop == a else coords[::-1])
-            if len(inside) > 1:
-                seen.setdefault(operator, []).append(inside)
+        coords = geometry.slice_between(shape['coords'], shape['cum'], shape['distances'][0], shape['distances'][-1])
+        first, last = shape.get('ends') or (None, None)
+        if first and 5 < _gap(coords[0], first) <= REACH:  # a shape that ends short of its terminus: the line reaches the station
+            coords = [first, *coords]
+        if last and 5 < _gap(coords[-1], last) <= REACH:
+            coords = [*coords, last]
+        if len(coords) > 1:
+            seen.setdefault(operator, []).append(coords)
     return seen
 
 
@@ -190,30 +153,6 @@ def merge_unshaped(parts: list[list], index: dict, follow=lambda leg: leg) -> li
         for a, b in zip(part, part[1:]):
             if not all(_near(index, c[0] * _KX, c[1] * geometry.KY, WANDER) for c in (a, b)):
                 out += merge([follow([a, b])], index)
-    return out
-
-
-def merge_to_border(parts: list[list], index: dict, ends: list, reach: float = WANDER) -> list[list]:
-    """Each way out of the country once: what lies between the last kept line and the border, joined to that line. Only
-    the end of a stretch counts, the rest is track a home line already draws (Maribor to the border, past Šentilj). A
-    stretch ending within `reach` of a crossing already drawn (`ends`, which it adds to) is that crossing: the second
-    track of a double line, or a thinned shape cutting the corner."""
-    out = []
-    for part in sorted(parts, key=_spacing):
-        end = (part[-1][0] * _KX, part[-1][1] * geometry.KY)
-        if any((end[0] - x) ** 2 + (end[1] - y) ** 2 <= reach ** 2 for x, y in ends):
-            continue
-        points = geometry.densify(part, STEP)
-        local = [(p[0] * _KX, p[1] * geometry.KY) for p in points]
-        last = next((k for k in range(len(points) - 1, -1, -1) if _near(index, *local[k])), None)
-        first = 0 if last is None else last + 1
-        if first >= len(points):
-            continue
-        joined = [] if last is None else [_nearest(index, *local[last])]
-        out.append(geometry.simplify([*joined, *points[first:]], geometry.SHAPE_POINTS))
-        for k in range(first, len(points)):
-            index.setdefault(_cell(*local[k]), []).append((*local[k], points[k]))
-        ends.append(end)
     return out
 
 
@@ -231,6 +170,7 @@ def _load_shapes() -> dict[str, dict]:
                 continue
             coords = geometry.simplify(coords, geometry.SHAPE_POINTS)
             out[p['code']] = {'coords': coords, 'cum': geometry.cumulative(coords), 'distances': geometry.stop_distances(coords, stops),
+                              'ends': [[stops[0]['lon'], stops[0]['lat']], [stops[-1]['lon'], stops[-1]['lat']]] if stops else None,
                               'stops': [sz.station_key(s.get('name') or '') for s in stops]}
     return out
 
@@ -300,13 +240,10 @@ def _load() -> list[dict]:
     def along(add):
         return lambda parts, index: add([follow(part) for part in parts], index)
 
-    ends: list = []  # the border crossings drawn so far
     found = [(stretches(routes, shapes), along(merge)),
              (stretches(routes, shapes, 'thinned'), along(lambda parts, index: merge(parts, index, THINNED_WANDER))),
              # Unshaped legs are taken along the track only where one is drawn.
-             (stretches(routes, shapes, 'unshaped'), lambda parts, index: merge_unshaped(parts, index, follow)),
-             (to_the_border(routes, shapes), along(lambda parts, index: merge_to_border(parts, index, ends))),
-             (to_the_border(routes, shapes, 'thinned'), along(lambda parts, index: merge_to_border(parts, index, ends, THINNED_WANDER)))]
+             (stretches(routes, shapes, 'unshaped'), lambda parts, index: merge_unshaped(parts, index, follow))]
     key =[{operator: sorted(hash(repr(part)) for part in parts) for operator, parts in group.items()} for group, _ in found]
     if key != _built['key']:
         index: dict = {}  # shared: see the top of this file
@@ -314,12 +251,11 @@ def _load() -> list[dict]:
         for group, add in found:
             # The operator with the most stretches first: the others add only what it does not run.
             for operator, parts in sorted(group.items(), key=lambda item: (-len(item[1]), item[0])):
-                for coords in add(parts, index):
-                    for part in border.inside_parts(coords):
-                        part = geometry.simplify(part, geometry.SHAPE_POINTS)
-                        lines.append({'id': f'{operator}#{len(lines)}', 'operatorId': operator, 'geometry': [[round(x, 5), round(y, 5)] for x, y in part]})
+                for part in add(parts, index):
+                    part = geometry.simplify(part, geometry.SHAPE_POINTS)
+                    lines.append({'id': f'{operator}#{len(lines)}', 'operatorId': operator, 'geometry': [[round(x, 5), round(y, 5)] for x, y in part]})
         # The track file lacks a way there (a new line OpenStreetMap does not have yet), so it is drawn as the feed has
-        # it. Where the track crosses a neighbour's land (Dobovec) the file has none either, but nothing is drawn there.
+        # it.
         left = {repr(sorted(s)): s for s in (track[0].left if track else []) if all(border.contains(*p) for p in s)}
         if left:
             log.warning('rail lines: %d stretches off the track with no way along it, e.g. %s', len(left), list(left.values())[:3])

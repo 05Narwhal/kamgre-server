@@ -15,7 +15,7 @@ import math
 import threading
 from pathlib import Path
 
-from . import geometry
+from . import border, geometry
 
 logger = logging.getLogger(__name__)
 
@@ -142,7 +142,8 @@ class Track:
             return coords
         points = geometry.densify(coords, STEP)
         xy = [_xy(p) for p in points]
-        off = [not self.on(*q) for q in xy]
+        home = [border.contains(*p) for p in points]  # the file holds Slovenia's track only: abroad a shape stays as it is
+        off = [h and not self.on(*q) for h, q in zip(home, xy)]
         if not any(off):
             return coords
         out: list = []
@@ -158,10 +159,10 @@ class Track:
                 j += 1
             # A shape drifts off gradually: the way replaces it from where it is beside the track again (CLOSE), not
             # from where it is just within OFF, or the line jogs sideways onto the track.
-            while i - 1 > kept and self.distance(*xy[i - 1]) > CLOSE:
+            while i - 1 > kept and home[i - 1] and self.distance(*xy[i - 1]) > CLOSE:
                 i -= 1
                 out.pop()
-            while j + 1 < n and (off[j + 1] or self.distance(*xy[j + 1]) > CLOSE):
+            while j + 1 < n and (off[j + 1] or home[j + 1] and self.distance(*xy[j + 1]) > CLOSE):
                 j += 1
             way = self._way(points, xy, i, j)
             if way is None:

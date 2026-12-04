@@ -69,24 +69,21 @@ class PlaceTests(SimpleTestCase):
 
 
 class TripTests(SimpleTestCase):
-    def test_a_trip_into_italy_ends_at_its_last_stop_in_slovenia(self):
+    def test_a_trip_into_italy_runs_to_its_end_there(self):
         static = _static(_trip([SOLKAN, NOVA, CORSO, GORIZIA]))
-        self.assertEqual([s['name'] for s in static['stops']], ['Solkan', 'Nova Gorica AP'])
+        self.assertEqual([s['name'] for s in static['stops']], ['Solkan', 'Nova Gorica AP', 'Gorizia Corso Italia 85/89 (I)', 'Gorizia Stazione FF SS (I)'])
         self.assertEqual(static['destination'], 'Gorica / Gorizia')
         self.assertNotIn('comesFrom', static)
-        # The shape stops at Nova Gorica: nothing drawn in Italy.
-        self.assertEqual([round(x, 5) for x in static['geometry'][-1]], [NOVA['lon'], NOVA['lat']])
 
-    def test_a_trip_from_italy_starts_at_its_first_stop_in_slovenia(self):
+    def test_a_trip_from_italy_starts_there(self):
         static = _static(_trip([GORIZIA, CORSO, NOVA, SOLKAN]))
-        self.assertEqual([s['name'] for s in static['stops']], ['Nova Gorica AP', 'Solkan'])
+        self.assertEqual(len(static['stops']), 4)
         self.assertEqual((static['comesFrom'], static['destination']), ('Gorica / Gorizia', 'Solkan'))
-        self.assertEqual([round(x, 5) for x in static['geometry'][0]], [NOVA['lon'], NOVA['lat']])
 
     def test_a_trip_only_abroad_is_none(self):
         self.assertIsNone(_static(_trip([GORIZIA, CORSO])))
 
-    def test_a_train_to_wien_ends_at_its_last_station_in_slovenia(self):
+    def test_a_train_to_wien_runs_to_wien(self):
         """The feed's international stations (Nov 2026) carry no country mark, only their id."""
         mb = _stop('IJPP:1122913', 'Maribor', 46.56, 15.66)
         spilje = _stop('IJPP:INTL-8100082', 'Spielfeld-Straß', 46.71, 15.63)
@@ -94,10 +91,40 @@ class TripTests(SimpleTestCase):
         lj = _stop('IJPP:1122804', 'Ljubljana', 46.05, 14.51)
         with mock.patch.object(trips.tracks.tracks, 'track', return_value=(None, False)):
             static = _static(_trip([lj, mb, spilje, wien], mode='RAIL', name='EC 70', headsign='Ljubljana - Wien'))
-        self.assertEqual([s['name'] for s in static['stops']], ['Ljubljana', 'Maribor'])
-        self.assertEqual(static['destination'], 'Dunaj / Wien')  # where it really goes, as text
-        self.assertEqual([round(x, 5) for x in static['geometry'][-1]], [mb['lon'], mb['lat']])
+        self.assertEqual([s['name'] for s in static['stops']], ['Ljubljana', 'Maribor', 'Spielfeld-Straß', 'Wien Hauptbahnhof'])
+        self.assertEqual(static['destination'], 'Dunaj / Wien')
 
+
+class SearchTests(SimpleTestCase):
+    def test_a_station_abroad_is_found_by_its_slovenian_name_too(self):
+        from prestop_api import sources
+        villach = {'id': 'IJPP:INTL-8100147', 'name': 'Villach Hbf', 'latitude': 46.61, 'longitude': 13.85, 'modes': ['rail'], 'operatorId': 'IJPP:sz', 'parentId': None, 'platform': None}
+        value = {'list': [villach], 'siteOf': {}, 'abroad': {villach['id']: {'r'}}}
+        with mock.patch.object(sources.stops, 'get', return_value=mock.Mock(value=value)), \
+                mock.patch('prestop_api.stopservice.markers', return_value=[villach]):
+            self.assertEqual([p['name'] for p in sources.search_stations('Beljak', 5)], ['Villach Hbf'])
+            self.assertEqual([p['name'] for p in sources.search_stations('Villach', 5)], ['Villach Hbf'])
+
+
+class ReachedTests(SimpleTestCase):
+    STOPS = [{'gtfsId': 'IJPP:1', 'name': 'Maribor'}, {'gtfsId': 'IJPP:INTL-8100001', 'name': 'Wien Hbf'},
+             {'gtfsId': 'IJPP:INTL-7943778', 'name': 'Hodos Drzavna meja'}, {'gtfsId': 'IJPP:INTL-5500001', 'name': 'Győr'}]
+
+    def test_a_stop_abroad_counts_with_the_lines_that_also_call_here(self):
+        runs = [{'routeId': 'ec', 'stops': ['IJPP:1', 'IJPP:INTL-7943778', 'IJPP:INTL-8100001']},
+                {'routeId': 'local', 'stops': ['IJPP:INTL-8100001', 'IJPP:INTL-5500001']}]
+        self.assertEqual(abroad.reached(self.STOPS, runs), {'IJPP:INTL-8100001': {'ec'}})  # not Győr, nor the border point
+
+    def test_a_live_0_abroad_is_not_a_live_row(self):
+        route = {'gtfsId': 'IJPP:ec', 'shortName': 'EC 151', 'mode': 'RAIL', 'agency': {'gtfsId': 'IJPP:sz'}}
+        st = {'serviceDay': 0, 'scheduledDeparture': 100, 'realtimeDeparture': 100, 'scheduledArrival': 90, 'realtimeArrival': 90, 'realtime': True,
+              'stopPosition': 3, 'trip': {'gtfsId': 'IJPP:t', 'route': route}}
+        [here] = mapping.build_board('IJPP:1', [st], 'departure', [])
+        [there] = mapping.build_board('IJPP:INTL-8100001', [st], 'departure', [], foreign=True)
+        self.assertEqual((here['quality'], there['quality'], there['effectiveAt']), ('predicted', None, None))
+
+
+class ZagrebTests(SimpleTestCase):
     def test_a_zagreb_ec_keeps_its_stops_in_slovenia_and_reads_zagreb(self):
         jes, lj, dob = _stop('IJPP:jes', 'Jesenice', 46.43, 14.06), _stop('IJPP:lj', 'Ljubljana', 46.05, 14.51), _stop('IJPP:dob', 'Dobova', 45.89, 15.65)
         with mock.patch.object(trips.tracks.tracks, 'track', return_value=(None, False)):
@@ -201,7 +228,7 @@ FAMILIES = {
               ['Hodoš', 'Ljubljana'], ['Budapest-Déli', 'Szombathely'], [], 'Budimpešta / Budapest', None),
     # One trip that runs on abroad itself: the feed's IC 351, no other leg.
     'IC one trip': ([_leg('IJPP:INTL-1', 'IC 351', ('Maribor', 300), ('Šentilj', 310), ('Graz Hauptbahnhof', 360), ('Szombathely', 480), ('Budapest-Déli', 640))],
-                    ['Maribor', 'Šentilj'], [], ['Graz Hauptbahnhof', 'Szombathely', 'Budapest-Déli'], None, 'Budimpešta / Budapest'),
+                    ['Maribor', 'Šentilj'], [], [], None, 'Budimpešta / Budapest'),  # its stops abroad are the trip's own
 }
 
 
@@ -378,37 +405,51 @@ class LineTests(SimpleTestCase):
 
 
 class OnTheMapTests(SimpleTestCase):
-    """The map by the timetable: an international train is one vehicle, in Slovenia only."""
+    """The map by the timetable: an international train is one vehicle; abroad it is drawn "scheduled" (KG2)."""
 
     def setUp(self):
         patcher = mock.patch.dict(abroad._feed_ends, clear=True)
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def vehicles(self, legs, minute, drops=None):
+    def vehicles(self, legs, minute, drops=None, reported=None):
+        """`reported`: trip id -> the delays the feed reports for it (trainlive.of)."""
         from prestop_api import scheduled
         abroad.learn(legs)
         table = [{**t, 'pattern': t['id'], 'alertIds': [], 'headsign': ''} for t in legs]
+        of = (lambda plan, trip, *a, **k: {'delays': reported[trip['id']], 'source': 'sz', 'reported': None}
+              if trip['id'] in (reported or {}) else None)
         with mock.patch.object(scheduled.timetable, 'get', return_value=mock.Mock(value=table)), \
                 mock.patch.object(scheduled.shapes, 'get', return_value=mock.Mock(value={})), \
                 mock.patch.object(scheduled, '_derive', return_value={'sections': {}, 'synthetic': []}), \
                 mock.patch.object(scheduled.closures, 'train_alert_ids', return_value=[]), \
+                mock.patch.object(scheduled.trainlive, 'of', side_effect=of), \
                 mock.patch.object(scheduled.zamudil, 'class_of', return_value=None), \
                 mock.patch.object(scheduled.tracks.tracks, 'track', return_value=(None, False)):
             return scheduled.vehicles(now=DAY + minute * 60, live={}, updates={}, drops=drops)
 
-    def test_a_train_from_muenchen_shows_from_its_first_station_in_slovenia(self):
+    def test_a_train_from_muenchen_is_drawn_by_its_timetable_abroad_and_on_in_slovenia(self):
         legs = FAMILIES['EC out'][0]
-        self.assertEqual(self.vehicles(legs, 700), [])  # between München and Villach
-        self.assertEqual(self.vehicles(legs, 900), [])  # Villach to Jesenice, still abroad
+        [abroad_now] = self.vehicles(legs, 700)  # between München and Villach
+        self.assertEqual((abroad_now['tripId'], abroad_now['quality'], abroad_now['delaySeconds']), ('IJPP:INTL-1', 'scheduled', None))
+        self.assertEqual([v['quality'] for v in self.vehicles(legs, 900)], ['scheduled'])  # Villach to Jesenice
         [train] = self.vehicles(legs, 960)
         self.assertEqual((train['tripId'], train['comesFrom'], train['destination']), ('IJPP:2', 'München', 'Zagreb'))
 
-    def test_a_train_to_zagreb_goes_at_its_last_station_in_slovenia(self):
+    def test_a_train_to_zagreb_goes_on_past_its_last_station_in_slovenia(self):
         legs = FAMILIES['EC out'][0]
         [standing] = self.vehicles(legs, 1134)  # the stand at Dobova, its last minutes
         self.assertEqual((standing['nextStop'], standing['stopped'], standing['destination']), ('Dobova', True, 'Zagreb'))
-        self.assertEqual(self.vehicles(legs, 1140), [])  # on its way to Zaprešić
+        [beyond] = self.vehicles(legs, 1140)  # on its way to Zaprešić: by its timetable
+        self.assertEqual((beyond['tripId'], beyond['quality'], beyond['nextStop']), ('IJPP:INTL-3', 'scheduled', 'Zaprešić'))
+
+    def test_abroad_it_carries_its_last_delay_in_slovenia_as_an_estimate(self):
+        legs = FAMILIES['EC out'][0]
+        [train] = self.vehicles(legs, 1143, reported={'IJPP:INTL-3': [300, 0, 0]})  # the feed's bulk 0 abroad is no delay
+        self.assertEqual((train['quality'], train['delaySeconds'], train['delayKind']), ('scheduled', 300, 'predicted'))
+        back = FAMILIES['EC back'][0]
+        [coming] = self.vehicles(back, 430, reported={'IJPP:INTL-1': [0, 0, 0]})  # Slovenia still ahead: nothing known
+        self.assertEqual((coming['quality'], coming['delaySeconds']), ('scheduled', None))
 
     def test_where_it_changes_legs_at_the_border_it_is_one_train(self):
         legs = FAMILIES['RG out'][0]  # arrives at Šentilj 1242 on one leg, leaves 1243 on the other
@@ -417,10 +458,10 @@ class OnTheMapTests(SimpleTestCase):
         self.assertEqual(train['tripId'], 'IJPP:1')
         self.assertEqual(len(drops), 1)
 
-    def test_it_comes_back_when_it_re_enters(self):
+    def test_it_is_one_vehicle_when_it_re_enters(self):
         legs = FAMILIES['RG back'][0]
-        self.assertEqual(self.vehicles(legs, 420), [])  # Graz to Spielfeld
-        self.assertEqual(self.vehicles(legs, 445), [])  # Spielfeld to Šentilj
+        self.assertEqual([v['quality'] for v in self.vehicles(legs, 420)], ['scheduled'])  # Graz to Spielfeld
+        self.assertEqual([v['tripId'] for v in self.vehicles(legs, 445)], ['IJPP:INTL-1'])  # Spielfeld to Šentilj
         [train] = self.vehicles(legs, 455)
         self.assertEqual((train['tripId'], train['comesFrom']), ('IJPP:2', 'Gradec / Graz'))
 

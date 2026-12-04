@@ -1,8 +1,9 @@
-"""Places abroad: never a stop, line, vehicle or shape, only the text of where a trip really starts or ends.
+"""Places abroad, and a trip's real ends.
 
-KamGre shows Slovenia only. A trip that runs abroad ends (or starts) at its last stop in Slovenia and shows
-the place abroad as its destination (or origin) text: the RG train to Villach is "→ Beljak / Villach" at
-Jesenice, BUS 415 reads "from Beljak / Villach". Where the real end comes from, most trustworthy first:
+A service that calls in Slovenia is shown whole (KG2): its stops abroad are stops (`reached`), its trips and lines
+run to their real ends. Statistics, reliability and delay recording stay Slovenia-only (is_abroad_stop). Where the
+feed splits a train at the border, its other legs are text beside the trip and its real end is destination text: the
+RG train to Villach is "→ Beljak / Villach". Where the real end comes from, most trustworthy first:
 - the trip's own stops abroad (the IJPP feed marks them with their country: "Gorizia Corso Italia 85/89 (I)");
 - for SŽ's replacement buses, the station abroad in SŽ's timetable column (sztimetables.Stations.resolve);
 - for trains, the feed's other legs of the same train number: the national feed splits an international train at
@@ -86,6 +87,34 @@ def place(name: Optional[str]) -> str:
             if found:
                 return found
     return _MAIN_STATION.sub('', _MARK.sub('', name or '').strip()).strip()
+
+
+def reached(stops: Sequence[dict], runs: Sequence[dict]) -> dict[str, set[str]]:
+    """The stops abroad KamGre shows, those a service that also calls in Slovenia reaches (KG2): stop id -> the lines
+    of such services there, the only ones its board lists. `stops`: the feed's stops; `runs`: its patterns
+    ({'routeId', 'stops': [stop ids]}). Never the border point, which is no station anyone gets on at."""
+    foreign = {s['gtfsId']: s.get('name') for s in stops if is_abroad_stop(s.get('name'), s.get('gtfsId'))}
+    out: dict[str, set[str]] = {}
+    for run in runs:
+        ids = run.get('stops') or []
+        if all(i in foreign for i in ids):
+            continue
+        for i in ids:
+            if i in foreign and not _BORDER.search(foreign[i] or ''):
+                out.setdefault(i, set()).add(run.get('routeId'))
+    return out
+
+
+def touches_slovenia(items: Sequence[T], name_of: Callable[[T], Optional[str]],
+                     id_of: Optional[Callable[[T], Optional[str]]] = None) -> bool:
+    """A trip or pattern with a stop in Slovenia: KamGre shows it whole, to its real ends."""
+    a, b, _, _ = trim(items, name_of, id_of)
+    return a < b
+
+
+def end_text(name: Optional[str], stop_id: Optional[str] = None) -> Optional[str]:
+    """A run's end abroad as riders read the place ('Dunaj / Wien'); None for one in Slovenia."""
+    return place(name) if is_abroad_stop(name, stop_id) else None
 
 
 def trim(items: Sequence[T], name_of: Callable[[T], Optional[str]],
@@ -244,17 +273,16 @@ def _running_through(run: dict, legs: Sequence[dict]) -> tuple[Optional[dict], i
 
 
 def whole_run(run: dict, legs: Sequence[dict], kept: Optional[dict] = None) -> dict:
-    """`run`, a timetable trip, with its other `legs` (legs_of): {'before', 'after'}, the stops either side of its
-    stretch in Slovenia, and {'comes', 'goes'}, the places abroad it really starts and ends at (None in Slovenia).
-    `kept`: the delays kept for the legs' stops (kept_delays)."""
+    """`run`, a timetable trip, with its other `legs` (legs_of): {'before', 'after'}, the stops of those legs either
+    side of it (its own, abroad or not, are the trip's stops), and {'comes', 'goes'}, the places abroad it really
+    starts and ends at (None in Slovenia). `kept`: the delays kept for the legs' stops (kept_delays)."""
     through, at = _running_through(run, legs)
     before, after = _joined(through or run, legs)
-    a, b, _, _ = trim(run['stops'], lambda s: s.get('name'), lambda s: s.get('gtfsId'))
     lead = [_row(through, i, kept) for i in range(at)] if through else []
     tail = [_row(through, i, kept) for i in range(at + len(run['stops']), len(through['stops']))] if through else []
     return {
-        'before': [_row(t, i, kept) for t in before for i in range(len(t['stops']) - 1)] + lead + [_row(run, i, kept) for i in range(a)],
-        'after': [_row(run, i, kept) for i in range(b, len(run['stops']))] + tail + [_row(t, i, kept) for t in after for i in range(1, len(t['stops']))],
+        'before': [_row(t, i, kept) for t in before for i in range(len(t['stops']) - 1)] + lead,
+        'after': tail + [_row(t, i, kept) for t in after for i in range(1, len(t['stops']))],
         'comes': _end((before[0] if before else through or run)['stops'][0]), 'goes': _end((after[-1] if after else through or run)['stops'][-1]),
     }
 

@@ -3,7 +3,7 @@ from unittest import mock
 
 from django.test import SimpleTestCase
 
-from prestop_api import border, geometry, mapping, raillines, railtrack
+from prestop_api import abroad, border, geometry, mapping, raillines, railtrack
 
 SZ = 'IJPP:1161'
 HOME = {'gtfsId': 'IJPP:1122804', 'name': 'Ljubljana'}
@@ -107,27 +107,6 @@ class MergeTests(SimpleTestCase):
         self.assertEqual(raillines.merge([east(46.0, 5)], index), [])
 
 
-class HomePartsTests(SimpleTestCase):
-    def test_a_train_at_home_runs_all_of_it(self):
-        self.assertEqual(raillines.home_parts([HOME] * 4), [(0, 3)])
-
-    def test_a_train_going_abroad_stops_at_its_last_stop_here(self):
-        self.assertEqual(raillines.home_parts([HOME, HOME, AWAY, AWAY]), [(0, 1)])
-
-    def test_a_train_coming_from_abroad_starts_at_its_first_stop_here(self):
-        self.assertEqual(raillines.home_parts([AWAY, AWAY, HOME, HOME]), [(2, 3)])
-
-    def test_a_train_crossing_a_neighbour_runs_both_sides(self):
-        self.assertEqual(raillines.home_parts([HOME, HOME, AWAY, HOME, HOME]), [(0, 1), (3, 4)])
-
-    def test_a_stop_marked_by_its_country_is_abroad(self):
-        self.assertEqual(raillines.home_parts([{'gtfsId': 'IJPP:1', 'name': 'Tarvisio autostazione (I)'}, HOME, HOME]), [(1, 2)])
-
-    def test_a_train_with_one_stop_here_has_no_stretch(self):
-        self.assertEqual(raillines.home_parts([AWAY, HOME]), [])
-        self.assertEqual(raillines.home_parts([AWAY, HOME, AWAY]), [])
-
-
 class StretchTests(SimpleTestCase):
     def test_a_line_with_no_train_today_but_one_this_week_counts(self):
         """The Velenje and Ajdovščina lines on a Sunday and a holiday."""
@@ -151,9 +130,9 @@ class StretchTests(SimpleTestCase):
     def test_stops_that_do_not_match_the_shape_are_skipped(self):
         self.assertEqual(raillines.stretches([route(pattern(stops=[HOME] * 4))], {'p': shape(detailed(46.0))}), {})
 
-    def test_only_what_lies_in_slovenia_is_kept(self):
+    def test_a_train_going_abroad_is_drawn_to_its_last_stop(self):
         found = raillines.stretches([route(pattern(stops=[HOME, HOME, AWAY]))], {'p': shape(detailed(46.0, 4))})
-        self.assertAlmostEqual(length(found[SZ][0]), 2000, delta=20)
+        self.assertAlmostEqual(length(found[SZ][0]), 4000, delta=20)
 
     def test_a_train_only_abroad_counts_for_nothing(self):
         self.assertEqual(raillines.stretches([route(pattern(stops=[AWAY] * 3))], {'p': shape(detailed(46.0))}), {})
@@ -213,164 +192,12 @@ class BorderTests(SimpleTestCase):
             with self.subTest(name):
                 self.assertEqual(border.contains(lon, lat), inside)
 
-    def test_a_line_stops_where_it_leaves_slovenia_and_never_comes_back(self):
-        kept = border.until_abroad(TO_CROATIA + TO_CROATIA[::-1])
-        self.assertTrue(all(border.contains(*p) for p in kept))
-        self.assertAlmostEqual(geometry.cumulative(kept)[-1], 4570, delta=100)  # the crossing, from the feed's shape
 
-    def test_a_line_starting_abroad_has_nothing_in_slovenia(self):
-        self.assertEqual(border.until_abroad(TO_CROATIA[::-1]), [])
-
-
-DETAILED = geometry.densify(TO_CROATIA, 100)
-
-
-@AS_DRAWN
-class WayOutTests(SimpleTestCase):
+class InternationalStopTests(SimpleTestCase):
     def test_slovenias_own_international_stop_is_at_home_and_the_border_point_is_not(self):
-        self.assertFalse(raillines._is_abroad(LENDAVA))
-        self.assertTrue(raillines._is_abroad(MURSKO))
-        self.assertTrue(raillines._is_abroad({'gtfsId': 'IJPP:INTL-7943778', 'name': 'Hodos Drzavna meja'}))
-
-    def test_every_crossing_of_a_pattern_is_a_way_out(self):
-        self.assertEqual(raillines.ways_out([MURSKO, LENDAVA]), [(1, 0)])
-        self.assertEqual(raillines.ways_out([LENDAVA, MURSKO]), [(0, 1)])
-        self.assertEqual(raillines.ways_out([AWAY, HOME, AWAY]), [(1, 0), (1, 2)])
-        self.assertEqual(raillines.ways_out([HOME, HOME, AWAY]), [(1, 2)])  # Jesenice, Šentilj: a line runs up to the station
-        self.assertEqual(raillines.ways_out([AWAY, HOME, HOME, AWAY]), [(1, 0), (2, 3)])
-        self.assertEqual(raillines.ways_out([HOME, HOME]), [])
-
-    def lendava(self, stops=(LENDAVA, MURSKO), coords=TO_CROATIA):
-        cum = geometry.cumulative(coords)
-        return [route(pattern(stops=list(stops)), agency='IJPP:INTL-HZPP')], {'p': {'coords': coords, 'cum': cum, 'distances': [0, cum[-1]]}}
-
-    def test_the_line_runs_from_the_station_to_the_border_either_way(self):
-        for stops, coords in (((LENDAVA, MURSKO), DETAILED), ((MURSKO, LENDAVA), DETAILED[::-1])):
-            routes, shapes = self.lendava(stops, coords)
-            [part] = raillines.to_the_border(routes, shapes)['IJPP:INTL-HZPP']
-            self.assertAlmostEqual(part[0][1], 46.55661, places=4)  # starts at Lendava
-            self.assertTrue(all(border.contains(*p) for p in part))
-
-    def test_every_point_drawn_lies_in_slovenia_when_trains_run_both_ways(self):
-        one, shapes_one = self.lendava()
-        two, shapes_two = self.lendava((MURSKO, LENDAVA), TO_CROATIA[::-1])
-        two[0]['patterns'][0]['code'] = 'q'
-        client = mock.Mock()
-        client.query.return_value = {'routes': one + two}
-        raillines._built.update(key=None, lines=[])
-        with (mock.patch.object(raillines.scheduled, 'service_day', return_value=DAY), mock.patch.object(raillines, 'otp', return_value=client),
-              mock.patch.object(raillines.feed_shapes, 'get', return_value=mock.Mock(value={'p': shapes_one['p'], 'q': shapes_two['p']}))):
-            lines = raillines._load()
-        raillines._built.update(key=None, lines=[])
-        self.assertEqual(len(lines), 1)  # one track, however many trains
-        self.assertEqual(lines[0]['operatorId'], 'IJPP:INTL-HZPP')
-        self.assertGreater(length(lines[0]['geometry']), 4000)
-        self.assertTrue(all(border.contains(*p) for p in lines[0]['geometry']))
-
-    def test_a_shape_of_straight_lines_between_stops_does_not_reach_the_border(self):
-        routes, shapes = self.lendava(coords=[TO_CROATIA[0], TO_CROATIA[-1]])
-        self.assertEqual(raillines.to_the_border(routes, shapes), {})
-        self.assertEqual(raillines.to_the_border(routes, shapes, 'thinned'), {})
-
-
-class MergeToBorderTests(SimpleTestCase):
-    def line(self, km: float) -> list:
-        return geometry.densify(east(46.0, km), 100)
-
-    def test_only_what_lies_past_the_last_kept_line_is_drawn_and_it_starts_on_that_line(self):
-        index = {}
-        raillines.merge([self.line(3)], index)
-        [added] = raillines.merge_to_border([self.line(5)], index, [])
-        self.assertAlmostEqual(length(added), 2000, delta=60)
-        self.assertAlmostEqual(added[0][0], 14.5 + 3000 * METRE_X, delta=60 * METRE_X)
-        self.assertAlmostEqual(added[-1][0], 14.5 + 5000 * METRE_X, delta=METRE_X)
-
-    def test_a_stretch_with_no_line_near_it_is_drawn_whole(self):
-        [added] = raillines.merge_to_border([self.line(5)], {}, [])
-        self.assertAlmostEqual(length(added), 5000, delta=60)
-
-    def test_a_short_stub_to_the_border_is_still_drawn(self):
-        """Holmec's station lies 80 m from it."""
-        index = {}
-        raillines.merge([self.line(3)], index)
-        [added] = raillines.merge_to_border([self.line(3.08)], index, [])
-        self.assertLess(length(added), 150)
-
-    def test_a_line_already_up_to_the_end_adds_nothing(self):
-        index = {}
-        raillines.merge([self.line(5)], index)
-        self.assertEqual(raillines.merge_to_border([self.line(5)], index, []), [])
-
-    def test_a_second_stretch_to_the_same_crossing_adds_nothing(self):
-        index, ends = {}, []
-        raillines.merge_to_border([self.line(5)], index, ends)
-        self.assertEqual(raillines.merge_to_border([geometry.densify(east(46.0 + 60 * METRE, 5), 100)], index, ends), [])
-
-    def test_a_thinned_shape_cutting_the_corner_to_a_crossing_adds_nothing(self):
-        index, ends = {}, []
-        raillines.merge_to_border([self.line(5)], index, ends)
-        corner = [[14.5, 46.0 + 900 * METRE], [14.5 + 5000 * METRE_X, 46.0 + 900 * METRE]]
-        self.assertEqual(raillines.merge_to_border([corner], index, ends, raillines.THINNED_WANDER), [])
-
-    def test_another_crossing_is_drawn(self):
-        index, ends = {}, []
-        raillines.merge_to_border([self.line(5)], index, ends)
-        self.assertEqual(len(raillines.merge_to_border([geometry.densify(east(46.2, 5), 100)], index, ends)), 1)
-        self.assertEqual(len(ends), 2)
-
-
-# LP 7812, 2026-11-03: the rail from Sveti Rok ob Sotli west to Rogatec. It runs along the Sotla and the border file puts five
-# short stretches of it (up to 24 m deep) on the Croatian side, though every stop on it is in Slovenia.
-SV_ROK_ROGATEC = [
-    [15.76007, 46.2088], [15.758933, 46.208803], [15.757795, 46.208805], [15.756658, 46.208808],
-    [15.75558, 46.208845], [15.754653, 46.20902], [15.753797, 46.20933], [15.753107, 46.209717],
-    [15.75249, 46.21021], [15.752046, 46.210798], [15.75167, 46.211385], [15.75157, 46.21193],
-    [15.7518, 46.21262], [15.75219, 46.213316], [15.752632, 46.213997], [15.753177, 46.214649],
-    [15.753723, 46.215301], [15.754268, 46.215953], [15.75467, 46.216597], [15.754893, 46.217257],
-    [15.754955, 46.217935], [15.754922, 46.218598], [15.75481, 46.21922], [15.75438, 46.21977],
-    [15.75376, 46.22014], [15.752949999999998, 46.22041], [15.751907, 46.220643], [15.750863, 46.220877],
-    [15.74982, 46.22111], [15.74892, 46.22126], [15.747774, 46.221404], [15.746629, 46.221549],
-    [15.745483, 46.221693], [15.744338, 46.221837], [15.743192, 46.221982], [15.742217, 46.222057],
-    [15.741247, 46.222003], [15.740181, 46.221787], [15.739089, 46.221513], [15.73805, 46.22124],
-    [15.73721, 46.22094], [15.73648, 46.22038], [15.736035, 46.219655], [15.73559, 46.21892999999999],
-    [15.734934, 46.218488], [15.734046, 46.218062], [15.733302, 46.217572], [15.73263, 46.21705],
-    [15.731825, 46.21665], [15.73098, 46.21649], [15.73019, 46.21658], [15.729315, 46.216915],
-    [15.728727, 46.217453], [15.728167, 46.218058], [15.72773, 46.21861], [15.72765, 46.21935],
-    [15.727973, 46.21997], [15.728543, 46.220483], [15.72905, 46.22096], [15.729295, 46.22152],
-    [15.72923, 46.22217], [15.72894, 46.222585], [15.72837, 46.22301], [15.72765, 46.22326],
-    [15.72676, 46.22331], [15.725657, 46.22321], [15.724553, 46.22311], [15.723818, 46.223043],
-]
-
-
-class InsidePartsTests(SimpleTestCase):
-    def test_a_track_along_the_border_keeps_its_route_between_two_stations(self):
-        [part] = border.inside_parts(SV_ROK_ROGATEC)
-        self.assertAlmostEqual(geometry.cumulative(part)[-1], geometry.cumulative(SV_ROK_ROGATEC)[-1], delta=60)
-
-    def test_such_a_track_is_not_cut_where_it_is_followed_out_of_a_station(self):
-        kept = border.until_abroad(SV_ROK_ROGATEC)
-        self.assertAlmostEqual(geometry.cumulative(kept)[-1], geometry.cumulative(SV_ROK_ROGATEC)[-1], delta=60)
-
-    def test_a_line_leaving_for_good_is_still_cut_at_the_border(self):
-        self.assertLess(len(border.until_abroad(TO_CROATIA)), len(geometry.densify(TO_CROATIA, border.STEP)))
-
-    def test_a_line_that_stays_home_keeps_its_points(self):
-        line = geometry.densify(east(46.05, 2), 500)
-        self.assertEqual(border.inside_parts(line), [line])
-
-    def test_a_line_leaving_stops_short_of_the_border(self):
-        [part] = border.inside_parts(TO_CROATIA)
-        self.assertTrue(all(border.contains(*p) for p in part))
-        self.assertAlmostEqual(geometry.cumulative(part)[-1], 4570, delta=100)
-
-    def test_a_line_crossing_a_neighbour_has_a_gap_there(self):
-        there_and_back = [*TO_CROATIA, *TO_CROATIA[::-1]]
-        parts = border.inside_parts(there_and_back)
-        self.assertEqual(len(parts), 2)
-        self.assertTrue(all(border.contains(*p) for part in parts for p in part))
-
-    def test_a_line_wholly_abroad_has_nothing(self):
-        self.assertEqual(border.inside_parts([[15.44, 47.07], [15.45, 47.07]]), [])
+        self.assertFalse(abroad.is_abroad_stop(LENDAVA['name'], LENDAVA['gtfsId']))
+        self.assertTrue(abroad.is_abroad_stop(MURSKO['name'], MURSKO['gtfsId']))
+        self.assertTrue(abroad.is_abroad_stop('Hodos Drzavna meja', 'IJPP:INTL-7943778'))
 
 
 class QueryTests(SimpleTestCase):
@@ -417,7 +244,7 @@ class LoadTests(SimpleTestCase):
         lines, _ = self.load(routes, shapes)
         self.assertEqual([line['operatorId'] for line in lines], [SZ])
 
-    def test_a_train_going_abroad_is_drawn_from_its_last_station_to_the_border(self):
+    def test_a_train_going_abroad_is_drawn_to_its_last_station(self):
         coords = geometry.densify(TO_CROATIA, 100)
         cum = geometry.cumulative(coords)
         half = cum[-1] / 2
@@ -427,9 +254,17 @@ class LoadTests(SimpleTestCase):
         home = {'code': 'home', 'stops': [HOME, HOME], 'd1': TRAIN}
         out = {'code': 'out', 'stops': [HOME, HOME, MURSKO], 'd1': TRAIN}
         lines, _ = self.load([route(home, out)], shapes)
-        self.assertEqual(len(lines), 2)  # the home line, and on from its last station
-        self.assertAlmostEqual(sum(length(line['geometry']) for line in lines), 4570, delta=120)
-        self.assertTrue(all(border.contains(*p) for line in lines for p in line['geometry']))
+        self.assertAlmostEqual(sum(length(line['geometry']) for line in lines), cum[-1], delta=120)
+        self.assertFalse(all(border.contains(*p) for line in lines for p in line['geometry']))
+
+    def test_a_shape_ending_short_of_its_terminus_is_drawn_on_to_the_station(self):
+        coords = geometry.densify(TO_CROATIA, 100)
+        cum = geometry.cumulative(coords)
+        station = [coords[-1][0] + 160 / raillines._KX, coords[-1][1]]  # 160 m past where the feed's shape ends
+        out = {'code': 'out', 'stops': [HOME, HOME, MURSKO], 'd1': TRAIN}
+        shapes = {'out': {'coords': coords, 'cum': cum, 'distances': [0, cum[-1] / 2, cum[-1]], 'ends': [coords[0], station]}}
+        [line] = raillines.stretches([route(out)], shapes)[SZ]
+        self.assertEqual(line[-1], station)
 
 
 class FeedShapeTests(SimpleTestCase):

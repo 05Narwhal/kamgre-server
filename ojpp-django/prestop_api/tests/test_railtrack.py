@@ -27,6 +27,12 @@ def worst(track: railtrack.Track, line: list) -> float:
 
 
 class FollowTests(SimpleTestCase):
+    def test_a_shape_abroad_is_left_as_it_is(self):
+        track = railtrack.Track([straight()])
+        line = [[15.44, 47.07], [15.60, 47.40]]  # in Austria, where the file has no track
+        self.assertIs(track.follow(line), line)
+        self.assertEqual(track.left, [])
+
     def test_a_shape_on_the_track_is_kept_as_it_is(self):
         track = railtrack.Track([straight()])
         line = [at(500, 8), at(5500, 8)]

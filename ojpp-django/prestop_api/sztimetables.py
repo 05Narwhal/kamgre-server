@@ -291,6 +291,8 @@ class Stations:
     `stops`: the stop index's stops (sources.stops 'all')."""
 
     def __init__(self, stops: list[dict], sz_rows: Optional[list[dict]] = None, replacement_overrides: Optional[dict] = None):
+        from .abroad import is_abroad_stop
+        stops = [s for s in stops if not is_abroad_stop(s.get('name'), s.get('id'))]  # a station abroad stays text (below)
         self.rail = [s for s in stops if 'rail' in (s.get('modes') or [])]
         self.other = [s for s in stops if any(m != 'rail' for m in s.get('modes') or [])]
         self._sz_rows, self._overrides = sz_rows, replacement_overrides
