@@ -158,6 +158,7 @@ def train_ends(route_name: Optional[str], first: Optional[str] = None, last: Opt
 # ---------------------------------------------------------------- the whole run, from the feed's legs
 
 _feed_ends: dict[str, tuple[Optional[str], Optional[str]]] = {}  # train number -> its places abroad (learn)
+_carriers: dict[str, str] = {}  # through coaches' number -> the number of the train that carries them in Slovenia (learn)
 
 
 def _number(route_name: Optional[str]) -> Optional[str]:
@@ -327,6 +328,8 @@ def learn(trips: Sequence[dict]) -> None:
     for (_, number), legs in sorted(days.items(), key=lambda item: item[0][0]):
         ride = carrier(legs, runs)  # through coaches: the train they ride in here
         legs = [*legs, ride] if ride else legs
+        if ride and _number(_route_name(ride['route'])) != number:
+            _carriers[number] = _number(_route_name(ride['route']))
         run = main_run(legs)
         if run:
             whole = whole_run(run, [*legs, *map(_a_day_earlier, legs)])  # a run just after midnight goes on from last evening's leg
@@ -338,11 +341,13 @@ def one_train_at_border(previous: dict, leg: dict, stand: float) -> bool:
     border (EC 115 Ljubljana - Dobova, then Dobova - Zagreb): the same train number, one of the four ends abroad, and
     a stand of `stand` seconds that is no longer than MAX_GAP. The planner's counterpart of the `stands` rule on the
     map (scheduled.py) and of whole_run on the boards, so the rider stays on instead of changing. A train that changes
-    its number at the border (EN 414 / EN 40414) is not paired here, as the map and boards do not pair it either."""
+    its number at the border is the same train when the timetable carries the foreign number's coaches in the other
+    (EN 414 in Slovenia, EN 40414 abroad: `carrier`, learned)."""
     if previous.get('mode') != 'rail' or leg.get('mode') != 'rail' or not 0 <= stand <= MAX_GAP:
         return False
     number = _number(previous.get('routeName'))
-    if not number or number != _number(leg.get('routeName')):
+    other = _number(leg.get('routeName'))
+    if not number or not other or not (number == other or _carriers.get(number) == other or _carriers.get(other) == number):
         return False
     ends = (previous.get('origin'), previous.get('destination'), leg.get('origin'), leg.get('destination'))
     return any(is_abroad_stop(e.get('name'), e.get('stopId')) for e in ends if e)

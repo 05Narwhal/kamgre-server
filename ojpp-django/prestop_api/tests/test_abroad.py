@@ -234,9 +234,10 @@ FAMILIES = {
 
 class WholeRunTests(SimpleTestCase):
     def setUp(self):
-        patcher = mock.patch.dict(abroad._feed_ends, clear=True)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        for table in (abroad._feed_ends, abroad._carriers):
+            patcher = mock.patch.dict(table, clear=True)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def test_every_family_both_ways_reads_its_whole_route(self):
         for label, (legs, inside, before, after, comes, goes) in FAMILIES.items():
@@ -273,6 +274,7 @@ class WholeRunTests(SimpleTestCase):
         self.assertEqual([r['name'] for r in whole['after']], ['Villach Hauptbahnhof', 'Stuttgart Hauptbahnhof'])
         abroad.learn(timetable)
         self.assertEqual(abroad.train_ends('EN 40414'), ('Zagreb', 'Stuttgart'))
+        self.assertEqual(abroad._carriers, {'40414': '414'})
         self.assertEqual(abroad.legs_of('EN 414', timetable)[0]['id'], 'IJPP:453054')  # the carrier's own legs stay its own
         # A train that only reaches the border station (R 4437, Spielfeld - Šentilj) rides in nothing that leaves from there.
         onward = _leg('IJPP:5', 'RG 873', ('Šentilj', 1210), ('Maribor', 1220))
@@ -408,9 +410,10 @@ class OnTheMapTests(SimpleTestCase):
     """The map by the timetable: an international train is one vehicle; abroad it is drawn "scheduled" (KG2)."""
 
     def setUp(self):
-        patcher = mock.patch.dict(abroad._feed_ends, clear=True)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        for table in (abroad._feed_ends, abroad._carriers):
+            patcher = mock.patch.dict(table, clear=True)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def vehicles(self, legs, minute, drops=None, reported=None):
         """`reported`: trip id -> the delays the feed reports for it (trainlive.of)."""
@@ -588,8 +591,14 @@ class PlannerAcrossTheBorderTests(SimpleTestCase):
         prev, leg = self.legs(second='RG 115')
         self.assertTrue(abroad.one_train_at_border(prev, leg, 900))  # whatever category each leg's operator gives it
 
+    def test_coaches_that_change_their_number_at_the_border_stay_on_the_train_that_carries_them(self):
+        with mock.patch.dict(abroad._carriers, {'40465': '415', '40414': '414'}, clear=True):
+            self.assertEqual(self.stay(first='EN 415', second='EN 40465'), 'sure')  # EN 40465 rides in EN 415 across Slovenia
+            self.assertEqual(self.stay(first='EN 40414', second='EN 414'), 'sure')  # either way round
+            self.assertIsNone(self.stay(first='EN 414', second='EN 40465'))  # not each other's carrier
+
     def test_other_numbers_a_long_stand_or_a_domestic_pair_are_changes(self):
-        self.assertIsNone(self.stay(second='EN 40465'))  # the map and boards do not pair different numbers either
+        self.assertIsNone(self.stay(second='EN 40465'))  # a number the timetable never showed riding in the other is another train
         self.assertIsNone(self.stay(stand=abroad.MAX_GAP + 60))
         self.assertIsNone(self.stay(end=('IJPP:Brezice', 'Brežice')))  # no end abroad: only what the vehicles were seen to do counts
 
