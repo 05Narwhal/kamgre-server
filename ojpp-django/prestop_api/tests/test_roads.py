@@ -296,6 +296,13 @@ class LoopTests(SimpleTestCase):
         self.assertTrue(roads.plausible(SWITCHBACKS, self.A, {'lat': 46.0506, 'lon': 14.512}))
         self.assertTrue(roads.plausible(leg(self.A, self.B), self.A, self.B))
 
+    def test_a_long_way_round_is_refused_unless_a_person_checked_that_it_is_the_road(self):
+        round_the_hill = [[14.50, 46.05], [14.50, 46.10], [14.512, 46.10], [14.512, 46.05]]  # 11 km for 0.9 km straight
+        self.assertFalse(roads.plausible(round_the_hill, self.A, self.B))
+        with mock.patch.object(roads, 'accepted_detours', return_value=frozenset({roads.leg_key(self.A, self.B)})):
+            self.assertTrue(roads.plausible(round_the_hill, self.A, self.B))
+        self.assertIn('45.61547,14.18538;45.64128,14.19804', roads.accepted_detours())  # Kilovče -> Narin, the shipped list
+
     def test_a_leg_turning_round_at_its_last_stop_is_cut_where_it_passes_the_stop(self):
         # Like Celje station: the router drives past the stop, round the block and back to it.
         turn = [[14.50, 46.05], [14.506, 46.05], [14.5125, 46.05], [14.515, 46.05], [14.515, 46.0502], [14.512, 46.0502], [14.512, 46.05]]

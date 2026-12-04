@@ -13,6 +13,8 @@ points is located on the road network once, offline, and the result kept in
 `data/shape_checks.json`. Routed legs are stored in the database, so each is requested once;
 a background worker fetches them and callers wait only up to a deadline.
 """
+import csv
+import functools
 import json
 import logging
 import os
@@ -36,6 +38,7 @@ STRAIGHT = 150        # m: longer stop-to-stop runs without shape points are fee
 SPARSE = 150          # m: shape points further apart than this may cut a corner (checked by road_shapes)
 OFF_ROAD = 25         # m: a checked point further than this from a bus road means the shape is wrong there
 CHECKS = Path(__file__).resolve().parent / 'data' / 'shape_checks.json'
+ACCEPTED = Path(__file__).resolve().parent / 'data' / 'accepted_detours.csv'
 END_SLACK = 15        # m: shape points this close to a stop do not count as "in between"
 MAX_LOCATIONS = 10    # per Valhalla request (the public server's limit)
 REQUEST_GAP = 0.35    # s between requests to the public server
@@ -171,12 +174,23 @@ def to_station_ends(coords: list, stops: list[dict]) -> list:
     return out
 
 
+@functools.lru_cache(maxsize=1)
+def accepted_detours() -> frozenset:
+    """Leg keys whose long way round was checked by hand and is the road (`data/accepted_detours.csv`)."""
+    try:
+        with open(ACCEPTED, newline='', encoding='utf-8') as handle:
+            return frozenset(row['leg_key'].strip() for row in csv.DictReader(line for line in handle if not line.startswith('#')) if row.get('leg_key'))
+    except OSError:
+        return frozenset()
+
+
 def plausible(leg: list, a: dict, b: dict) -> bool:
     """False for a leg that loops far away or turns round, e.g. when the router snaps a stop to the far side of
-    a divided road and drives on to turn around."""
+    a divided road and drives on to turn around. A long way round that both routers give and a person checked
+    (accepted_detours) stays: it is the road, however far."""
     crow = geometry.distance([a['lon'], a['lat']], [b['lon'], b['lat']])
     length = geometry.cumulative(leg)[-1]
-    if length > max(DETOUR[0] * crow, crow + DETOUR[1]):
+    if length > max(DETOUR[0] * crow, crow + DETOUR[1]) and leg_key(a, b) not in accepted_detours():
         return False
     # A loop out of its first stop or into its last: the router put the stop on the far side of a divided road and drove
     # on to turn round (1 km at Ljubljana Hajdrihova). Switchbacks on a mountain road loop in between and are fine.

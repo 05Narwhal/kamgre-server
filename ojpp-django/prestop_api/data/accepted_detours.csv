@@ -1,0 +1,6 @@
+# Stop-to-stop road legs whose long way round was checked by hand and is the road (roads.plausible otherwise refuses a leg
+# over 4x the straight line + 1 km as a router loop, and serving draws the stops straight instead). Evidence: the local
+# Valhalla and FOSSGIS (prod's router) give the same road.
+leg_key,note
+"45.61547,14.18538;45.64128,14.19804","Kilovče -> Narin (Ilirska Bistrica - Pivka buses): 18.0 km for 3.0 km straight, both routers; Julian, 2026-12-04: draw the road"
+"45.64128,14.19804;45.61547,14.18538","Narin -> Kilovče: 17.4 km for 3.0 km straight, both routers; Julian, 2026-12-04: draw the road"
