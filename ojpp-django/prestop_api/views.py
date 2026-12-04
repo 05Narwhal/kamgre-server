@@ -1000,6 +1000,7 @@ def line_detail(request, route_id):
     extra = {}
     if line.get('mode') == 'rail':
         patterns = _with_sibling_trains(line['id'], patterns, grouped['variants'], _day_param(request))
+        patterns = _with_sibling_delays(line['id'], patterns, date.fromisoformat(line['serviceDate']))
         runs = _replaced_runs(patterns, date.fromisoformat(line['serviceDate']))
         if runs is not None:
             extra['replacedRuns'] = runs
@@ -1093,6 +1094,20 @@ def _with_final_delays(line: dict) -> dict:
     # The cached line is shared: copy the patterns instead of writing into them.
     patterns = [{**p, 'departures': [{**d, 'observedDelaySeconds': final[d['tripId']]} if d['tripId'] in final else d for d in p.get('departures') or []]} for p in line['patterns']]
     return {**line, 'patterns': patterns}
+
+
+def _with_sibling_delays(route_id: str, patterns: list[dict], day: date) -> list[dict]:
+    """`_with_final_delays` for the departures `_with_sibling_trains` added, all of them in one query."""
+    from prestop_statistics.aggregation import final_delays_of
+    ids = sorted({d['tripId'] for p in patterns for d in p.get('departures') or [] if d.get('routeId', route_id) != route_id})
+    if not ids:
+        return patterns
+    try:
+        final = _memo(('final-siblings', route_id, day), 60, lambda: final_delays_of(ids, day))
+    except Exception as e:
+        logger.warning('Sibling delays failed: %r', e)
+        return patterns
+    return [{**p, 'departures': [{**d, 'observedDelaySeconds': final[d['tripId']]} if d['tripId'] in final else d for d in p.get('departures') or []]} for p in patterns]
 
 
 @require_GET

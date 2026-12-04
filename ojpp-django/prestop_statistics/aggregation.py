@@ -210,8 +210,17 @@ def observed_trip_delays(trips: list[tuple[str, date]]) -> dict[tuple[str, date]
 
 def final_observed_delays(route_id: str, day: date) -> dict[str, int]:
     """{tripId: delaySeconds} at the last stop each trip of the route was observed at that day."""
+    return _last_delays(TripDelay.objects.filter(route_id=route_id, service_date=day))
+
+
+def final_delays_of(trip_ids: list[str], day: date) -> dict[str, int]:
+    """`final_observed_delays` for the given trips, whatever their route (a train line's sibling departures)."""
+    return _last_delays(TripDelay.objects.filter(trip_id__in=trip_ids, service_date=day))
+
+
+def _last_delays(rows) -> dict[str, int]:
     out = {}
-    for row in TripDelay.objects.filter(route_id=route_id, service_date=day, canceled=False).exclude(stop_delays={}).only('trip_id', 'stop_delays'):
+    for row in rows.filter(canceled=False).exclude(stop_delays={}).only('trip_id', 'stop_delays'):
         last = max(row.stop_delays, key=int)
         out[row.trip_id] = row.stop_delays[last]
     return out

@@ -301,6 +301,25 @@ class EndpointTests(TestCase):
         self.assertNotIn('observedDelaySeconds', departures[1])
         self.assertNotIn('observedDelaySeconds', line['patterns'][0]['departures'][0])
 
+    def test_a_sibling_trains_departures_carry_their_observed_delay(self):
+        from django.utils import timezone
+        from prestop_api import variants, views
+        from prestop_statistics.models import TripDelay
+        views._derived.clear()
+        TripDelay.objects.create(service_date=date(2026, 10, 9), trip_id='IJPP:s1', route_id='IJPP:other', operator_id='IJPP:1161', direction='0',
+                                 stop_delays={'2': 60, '10': 300}, first_seen=timezone.now(), last_seen=timezone.now())
+
+        def line(route, trip, at):
+            return {'id': route, 'mode': 'rail', 'serviceDate': '2026-10-09', 'patterns': [{'id': route, 'stops': [{'name': 'Celje'}], 'departures': [
+                {'tripId': trip, 'departure': f'2026-10-09T{at}:00+02:00'}]}]}
+        lines = {'IJPP:own': line('IJPP:own', 'IJPP:o1', '10:00'), 'IJPP:other': line('IJPP:other', 'IJPP:s1', '09:00')}
+        with mock.patch.object(trips, 'load_line', side_effect=lambda route, day=None: lines[route]), \
+                mock.patch.object(variants, 'siblings', return_value=[{'routeId': 'IJPP:other'}]), mock.patch.object(variants, 'of', return_value={}), \
+                mock.patch.object(views, '_dense', side_effect=lambda p: p), mock.patch.object(views, '_replaced_runs', return_value=None):
+            body = self.client.get('/api/v1/lines/IJPP:own').json()
+        self.assertEqual([d.get('observedDelaySeconds') for d in body['data']['patterns'][0]['departures']], [300, None])
+        self.assertNotIn('observedDelaySeconds', lines['IJPP:other']['patterns'][0]['departures'][0])
+
 
 class StoredRailShapeTests(TestCase):
     COORDS = [[14.5, 46.0], [14.6, 46.1]]
