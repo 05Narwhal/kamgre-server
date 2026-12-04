@@ -152,9 +152,18 @@ def bays_from(elements: list) -> dict:
                 pairs.append((off, ref, k, along))
     chosen: dict[str, tuple[int, float]] = {}
     taken: set[int] = set()
+    # A bay whose nearer driveways are all taken (fewer driveways than numbers: Ljubljana AP has 28 for bays 1-29, and
+    # bay 5 fell through to the entry road, standing crosswise to every bay) shares the nearest one instead of a road farther away.
+    shared: dict[str, tuple[int, float]] = {}
     for off, ref, k, along in sorted(pairs, key=lambda p: (p[0], _num(p[1]))):
         own = geometry.cumulative(roads[k])[-1] <= OWN_WAY
-        if ref in chosen or (own and k in taken):
+        if ref in chosen:
+            continue
+        if own and k in taken:
+            shared.setdefault(ref, (k, along))
+            continue
+        if not own and ref in shared:
+            chosen[ref] = shared[ref]
             continue
         chosen[ref] = (k, along)
         if own:

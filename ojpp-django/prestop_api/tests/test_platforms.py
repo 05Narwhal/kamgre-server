@@ -209,6 +209,17 @@ class BaysFromTests(SimpleTestCase):
         self.assertEqual(platform_bays.bays_from([self.ROAD, _way('1', line, railway='platform'), _way('2;3', line), _way('', line),
                                                   {'type': 'node', 'lat': 46.0, 'lon': 15.6005, 'tags': {'public_transport': 'platform', 'ref': '001'}}]), {})
 
+    def test_a_bay_with_no_driveway_left_shares_the_nearest_one_not_the_aisle_farther_off(self):
+        # 3 and 6 each take a short driveway; 5's platform lies between them and the aisle is farther (13 m) than both (7.7 m).
+        def node(ref, lon, lat):
+            return {'type': 'node', 'lat': lat, 'lon': lon, 'tags': {'public_transport': 'platform', 'local_ref': ref}}
+        def drive(lon):
+            return {'type': 'way', 'tags': {'highway': 'service'}, 'geometry': [{'lon': lon, 'lat': 46.0001}, {'lon': lon, 'lat': 46.0003}]}
+        bays = platform_bays.bays_from([self.ROAD, drive(15.6003), drive(15.6005), node('3', 15.6003, 46.0002), node('5', 15.6004, 46.00012), node('6', 15.6005, 46.0002)])
+        self.assertEqual(sorted(bays), ['3', '5', '6'])
+        self.assertIn(bays['5']['path'], (bays['3']['path'], bays['6']['path']))
+        self.assertEqual(bays['5']['heading'], 0.0)  # on a driveway, not along the east-west aisle
+
     def test_a_platform_way_is_no_road_for_a_numbered_node(self):
         node = {'type': 'node', 'lat': 46.0005, 'lon': 15.6005, 'tags': {'public_transport': 'platform', 'local_ref': '5'}}
         self.assertEqual(platform_bays.bays_from([node, _way('', [(15.6005, 46.0006), (15.6005, 46.0004)])]), {})
