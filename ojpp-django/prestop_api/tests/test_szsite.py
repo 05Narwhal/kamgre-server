@@ -557,6 +557,13 @@ class JobTests(SimpleTestCase):
         self.assertEqual(loop.step(), 'status')
         self.assertEqual(loop.blocks, 0)
 
+    def test_a_failed_first_try_after_a_start_holds_every_task(self):
+        loop, runs, now = self.paced_loop()
+        runs['live'].side_effect = SiteError('down', 'ConnectionError')  # the proxy is not up yet
+        self.assertEqual([loop.step(), loop.step()], ['live', None])
+        now[0] += 60
+        self.assertEqual(loop.step(), 'status')  # the next try is another task's turn, a minute later
+
     def test_a_block_and_its_hold_survive_a_restart(self):
         loop, runs, now = self.paced_loop()
         for run in runs.values():

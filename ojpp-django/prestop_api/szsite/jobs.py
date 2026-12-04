@@ -355,7 +355,9 @@ class Loop:
                     t.backoff.until = self.clock() + delay
                 self._save()
             else:
-                held = [task] if e.kind != 'challenge' else self.tasks  # a challenge is the site's, not one page's
+                # a challenge is the site's, not one page's; while probing (a start, after a block) one try at a time:
+                # 4 Dec, a start before WARP was up tried every job within 6 s
+                held = self.tasks if e.kind == 'challenge' or self.open == set() else [task]
                 delay = max(t.backoff.failed(e.kind, self.clock()) for t in held)
             logger.warning('SŽ site %s: %s; waiting %d s', task.name, e, delay)
         except Exception as e:  # noqa: BLE001 - a bug in one job must not stop the others
