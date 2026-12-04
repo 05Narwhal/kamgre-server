@@ -121,6 +121,8 @@ def look(city, status: dict, fetch: Callable, head: Callable, seen: dict) -> dic
         got = head(url)
         if got is None:
             continue
+        if city.rewritten:
+            got = ('', got[1])
         headers[url] = list(got)
         if url in seen and list(seen[url]) != list(got):
             detail.append(f'{url.rsplit("/", 1)[-1]} changed')

@@ -13,9 +13,11 @@ import tempfile
 import time
 import zipfile
 from dataclasses import dataclass, field
+from contextlib import contextmanager
 from datetime import date, timedelta
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Iterator, Optional
+from urllib.parse import urljoin
 
 import requests
 
@@ -79,12 +81,14 @@ def fetch(city: City) -> tuple[str, list[dict]]:
     With `files` set, only those are read, and one that vanished or a new one the pages link (not in `stale`) fails."""
     try:
         texts = []
-        for n, url in enumerate([city.page, *city.pages]):
+        urls = [city.page, *city.pages]
+        for n, url in enumerate(urls):
             if n:
                 time.sleep(FETCH_GAP)
             texts.append(_get(url).decode('utf-8', 'replace'))
         page = '\n'.join(texts)
-        links = list(dict.fromkeys(html.unescape(u) for u in re.findall(city.links, page)))
+        # a link may be relative to the page naming it (LPP's stop pages)
+        links = list(dict.fromkeys(urljoin(base, html.unescape(u)) for base, text in zip(urls, texts) for u in re.findall(city.links, text)))
         if not links:
             raise BuildError(f'no timetable links on {city.page}')
         if city.files:
@@ -479,18 +483,49 @@ def corrected(city: City, tables: list[dict]) -> tuple[list[dict], list[str]]:
     return out, problems
 
 
+def plain(page: str) -> str:
+    """A page's text without its markup, on one line (City.days is looked for in it)."""
+    return re.sub(r'\s+', ' ', html.unescape(re.sub(r'<[^>]+>', ' ', page)))
+
+
+@contextmanager
+def temp_file(data: bytes) -> Iterator[str]:
+    """A fetched timetable file on disk, for the readers."""
+    with tempfile.NamedTemporaryFile(suffix='.pdf') as tmp:
+        tmp.write(data)
+        tmp.flush()
+        yield tmp.name
+
+
+def stamp(city: City, files: dict[str, str], tables: list[dict], sources: list[dict], notes: list[str]) -> tuple[dict[str, str], dict]:
+    """Checked files with their feed_info.txt, and the folder's status. sources: the files read ({'name', 'url', 'data'})."""
+    hashes = [{'file': f['name'], 'url': f['url'], 'sha256': hashlib.sha256(f['data']).hexdigest()} for f in sources]
+    version = hashlib.sha256(''.join(files[k] for k in sorted(files)).encode()).hexdigest()[:12]
+    files['feed_info.txt'] = to_text([{'feed_publisher_name': 'KamGre', 'feed_publisher_url': 'https://kamgre.si', 'feed_lang': 'sl',
+                                       'feed_start_date': city.start.strftime('%Y%m%d'), 'feed_end_date': city.end.strftime('%Y%m%d'),
+                                       'feed_version': version}])
+    lines: dict[str, int] = {}
+    for t in sorted(tables, key=lambda t: t['line']):
+        lines[t['line']] = lines.get(t['line'], 0) + len(t['runs'])
+    status = {'status': 'ok', 'version': version, 'end': city.end.isoformat(), 'source': city.page, 'files': hashes, 'lines': lines}
+    if any('service' in t for t in tables):
+        status['services'] = {f'{t["line"]} {"out" if t["direction"] == 0 else "back"} {t["service"]}': len(t['runs'])
+                              for t in sorted(tables, key=lambda t: (t['line'], t['direction'], t['service'])) if t['runs']}
+    if notes:
+        status['notes'] = notes
+    return files, status
+
+
 def build(city: City, src: Sources, today: date, route=roads.route_window, length=road_length) -> tuple[dict[str, str], dict]:
     """The feed's files (name -> text) and its status; raises BuildError with every problem found."""
-    page = re.sub(r'\s+', ' ', html.unescape(re.sub(r'<[^>]+>', ' ', src.page)))
+    page = plain(src.page)
     problems = [] if city.days in page else [f'the page no longer says "{city.days}": the running days may have changed']
     reader = importlib.import_module(f'{__package__}.{city.reader}')
     tables = []
     for f in src.files:
-        with tempfile.NamedTemporaryFile(suffix='.pdf') as tmp:
-            tmp.write(f['data'])
-            tmp.flush()
+        with temp_file(f['data']) as path:
             try:
-                read = reader.parse(tmp.name)  # one table per file, or (the grid reader) one per line, direction and service
+                read = reader.parse(path)  # one table per file, or (the grid reader) one per line, direction and service
                 tables += [{**t, 'file': f['name']} for t in (read if isinstance(read, list) else [read])]
             except ValueError as e:
                 problems.append(f'{f["name"]}: {e}')
@@ -561,21 +596,7 @@ def build(city: City, src: Sources, today: date, route=roads.route_window, lengt
         problems += check(city, files, tables, today)
     if problems:
         raise BuildError('\n'.join(problems))
-    hashes = [{'file': f['name'], 'url': f['url'], 'sha256': hashlib.sha256(f['data']).hexdigest()} for f in src.files]
-    version = hashlib.sha256(''.join(files[k] for k in sorted(files)).encode()).hexdigest()[:12]
-    files['feed_info.txt'] = to_text([{'feed_publisher_name': 'KamGre', 'feed_publisher_url': 'https://kamgre.si', 'feed_lang': 'sl',
-                                       'feed_start_date': city.start.strftime('%Y%m%d'), 'feed_end_date': city.end.strftime('%Y%m%d'),
-                                       'feed_version': version}])
-    lines: dict[str, int] = {}
-    for t in sorted(tables, key=lambda t: t['line']):
-        lines[t['line']] = lines.get(t['line'], 0) + len(t['runs'])
-    status = {'status': 'ok', 'version': version, 'end': city.end.isoformat(), 'source': city.page, 'files': hashes, 'lines': lines}
-    if any('service' in t for t in tables):
-        status['services'] = {f'{t["line"]} {"out" if t["direction"] == 0 else "back"} {t["service"]}': len(t['runs'])
-                              for t in sorted(tables, key=lambda t: (t['line'], t['direction'], t['service'])) if t['runs']}
-    if notes:
-        status['notes'] = notes
-    return files, status
+    return stamp(city, files, tables, src.files, notes)
 
 
 def folder(city: City) -> Path:

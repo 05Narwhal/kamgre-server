@@ -1,0 +1,111 @@
+{
+ "status": "ok",
+ "version": "bc345ac7930f",
+ "end": "2026-12-24",
+ "source": "https://www.lpp.si/info-za-uporabnike/javni-prevoz/vozni-redi/",
+ "files": [
+  {
+   "file": "BRT_Z_603061.pdf",
+   "url": "https://www.lpp.si/sites/default/files/lpp_vozniredi/iskalnik/tmp/files/1910/BRT_Z_603061.pdf",
+   "sha256": "454e7e9327af2f347a483023684cd1b64dcf7370e39b2e576baff864ca3d93a6"
+  },
+  {
+   "file": "BRT_Z_602093.pdf",
+   "url": "https://www.lpp.si/sites/default/files/lpp_vozniredi/iskalnik/tmp/files/1910/BRT_Z_602093.pdf",
+   "sha256": "bb863c4dc9ed7fee61d64911c364dff1f64e2b74c52cfd6efd6517d3a2b6504c"
+  },
+  {
+   "file": "BRT_Z_602021.pdf",
+   "url": "https://www.lpp.si/sites/default/files/lpp_vozniredi/iskalnik/tmp/files/1910/BRT_Z_602021.pdf",
+   "sha256": "5c9634bdde85271be457e288a71ca389070fc295997ba6fbcb159cd9af47a98e"
+  },
+  {
+   "file": "BRT_Z_601011.pdf",
+   "url": "https://www.lpp.si/sites/default/files/lpp_vozniredi/iskalnik/tmp/files/1910/BRT_Z_601011.pdf",
+   "sha256": "3d893c6c76a0e2c3c98eb2b562086ca36f987611cc4d560d6952f25f3b95a5e1"
+  },
+  {
+   "file": "BRT_Z_600021.pdf",
+   "url": "https://www.lpp.si/sites/default/files/lpp_vozniredi/iskalnik/tmp/files/1910/BRT_Z_600021.pdf",
+   "sha256": "f274ae1cab54320beb4cc19e8692727a7061bdc51010c1d73cf4dab031f514d5"
+  },
+  {
+   "file": "BRT_Z_600011.pdf",
+   "url": "https://www.lpp.si/sites/default/files/lpp_vozniredi/iskalnik/tmp/files/1910/BRT_Z_600011.pdf",
+   "sha256": "f341c8b2be441367ac0ecf28d5c417c1dc576c0ae8c9888054742e6899c90cc3"
+  },
+  {
+   "file": "BRT_Z_100022.pdf",
+   "url": "https://www.lpp.si/sites/default/files/lpp_vozniredi/iskalnik/tmp/files/1910/BRT_Z_100022.pdf",
+   "sha256": "bc300accf90da9f2829aaec25f740fd327392d5a5cfd11a783bf34c0155ebd6b"
+  },
+  {
+   "file": "BRT_Z_101032.pdf",
+   "url": "https://www.lpp.si/sites/default/files/lpp_vozniredi/iskalnik/tmp/files/1910/BRT_Z_101032.pdf",
+   "sha256": "cd3f28f4da2f3f80f867d2f9a3284fc92eb86c0e8f9e0a77b16ec7f5962e1896"
+  },
+  {
+   "file": "BRT_Z_202022.pdf",
+   "url": "https://www.lpp.si/sites/default/files/lpp_vozniredi/iskalnik/tmp/files/1910/BRT_Z_202022.pdf",
+   "sha256": "a6957b609def5f2d963271868c64fb4bf0676d93198c1a57085451282e6f97b7"
+  },
+  {
+   "file": "BRT_B_202031.pdf",
+   "url": "https://www.lpp.si/sites/default/files/lpp_vozniredi/iskalnik/tmp/files/1910/BRT_B_202031.pdf",
+   "sha256": "134c5e71af9a4e9dfa72561d9f785e98a61981742678f0563ab0867ff576dd23"
+  },
+  {
+   "file": "BRT_B_202021.pdf",
+   "url": "https://www.lpp.si/sites/default/files/lpp_vozniredi/iskalnik/tmp/files/1910/BRT_B_202021.pdf",
+   "sha256": "d111e50b24f15bee8f2a2cba14b7563a9cc83b696fdb429dc277de314988e3ff"
+  },
+  {
+   "file": "BRT_B_101031.pdf",
+   "url": "https://www.lpp.si/sites/default/files/lpp_vozniredi/iskalnik/tmp/files/1910/BRT_B_101031.pdf",
+   "sha256": "8a3b3f98054b3d5a532c8c729d9502b789b5e68df9b20e3aba21c26f2e4b6ed2"
+  },
+  {
+   "file": "BRT_B_100021.pdf",
+   "url": "https://www.lpp.si/sites/default/files/lpp_vozniredi/iskalnik/tmp/files/1910/BRT_B_100021.pdf",
+   "sha256": "7e3604325a8a29751ad159fd426129bffa47eeec5d16ac94ec468bcc0ef2c233"
+  },
+  {
+   "file": "BRT_B_600012.pdf",
+   "url": "https://www.lpp.si/sites/default/files/lpp_vozniredi/iskalnik/tmp/files/1910/BRT_B_600012.pdf",
+   "sha256": "824bf4af38590198b03700335e0a300ffc1dd90638c325b43b58e5f6d6881497"
+  },
+  {
+   "file": "BRT_B_600022.pdf",
+   "url": "https://www.lpp.si/sites/default/files/lpp_vozniredi/iskalnik/tmp/files/1910/BRT_B_600022.pdf",
+   "sha256": "24e4991332059a8121df89edde818789cb956ec96db358fd18b7ca23601a115c"
+  },
+  {
+   "file": "BRT_B_601012.pdf",
+   "url": "https://www.lpp.si/sites/default/files/lpp_vozniredi/iskalnik/tmp/files/1910/BRT_B_601012.pdf",
+   "sha256": "98490e0963f5b33b2f1ecd7c0042ad71cc699bd5eeb928ffb56ecdb986234ec6"
+  },
+  {
+   "file": "BRT_B_602022.pdf",
+   "url": "https://www.lpp.si/sites/default/files/lpp_vozniredi/iskalnik/tmp/files/1910/BRT_B_602022.pdf",
+   "sha256": "b5bac4004794f9a44ddf12f9cc2c538d45ca0df03566d08eba050b539aa30131"
+  },
+  {
+   "file": "BRT_B_602092.pdf",
+   "url": "https://www.lpp.si/sites/default/files/lpp_vozniredi/iskalnik/tmp/files/1910/BRT_B_602092.pdf",
+   "sha256": "68f582daf85c398072d538fc050b557ac37a6ace8b0b99a172f425a49c37ed99"
+  },
+  {
+   "file": "BRT_B_603062.pdf",
+   "url": "https://www.lpp.si/sites/default/files/lpp_vozniredi/iskalnik/tmp/files/1910/BRT_B_603062.pdf",
+   "sha256": "2e37a12e207f13e5d2da686a688fba15e0f8b2f99a7f4d681b4a2b322cc14d84"
+  }
+ ],
+ "lines": {
+  "f551f4ae-10d8-4873-9082-efb727d71229": 6
+ },
+ "services": {
+  "f551f4ae-10d8-4873-9082-efb727d71229 out SO": 3,
+  "f551f4ae-10d8-4873-9082-efb727d71229 back SO": 3
+ },
+ "built": "2026-12-04"
+}

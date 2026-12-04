@@ -484,7 +484,7 @@ class FeedTests(SimpleTestCase):
 
     def test_jesenice_is_untouched(self):
         self.assertEqual([r['id'] for r in citytt.health(self.today)], ['city-timetables:Jesenice', 'city-timetables:Piran', 'city-timetables:Ptuj', 'city-timetables:MOKoper',
-                                                                                  'city-timetables:Postojna', 'city-timetables:Brezice', 'city-timetables:CELEBUS',
+                                                                                  'city-timetables:Postojna', 'city-timetables:Brezice', 'city-timetables:CELEBUS', 'city-timetables:LPP',
                                                                                   'city-timetables:MARPROM'])
 
 

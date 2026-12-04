@@ -503,7 +503,11 @@ def corrected_route(route: dict, day: date) -> dict:
     patterns = route.get('patterns') or []
     if replaced(rid, day):
         patterns = [{**p, 'tripsForDate': []} for p in patterns]
-    return {**route, 'patterns': patterns + _patterns(feed, rid, day)}
+    # A variant of the correction with no run that day whose stops OTP's own already draws would list it twice (LPP's
+    # BRT, whose Saturdays alone are the correction's: on a Sunday every direction stood there twice).
+    drawn = {tuple(s.get('gtfsId') for s in p.get('stops') or []) for p in patterns}
+    own = [p for p in _patterns(feed, rid, day) if p['tripsForDate'] or tuple(s['gtfsId'] for s in p['stops']) not in drawn]
+    return {**route, 'patterns': patterns + own}
 
 
 def added_route(route_id: str, day: date) -> Optional[dict]:

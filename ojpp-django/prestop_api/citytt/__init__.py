@@ -6,6 +6,8 @@ files into `data/gtfs/<feed>/`, which supplement.py reads like Sevnica's: boards
 that fails its checks leaves the last good folder in place and says why in its `status.json` (/health).
 
 Sources (docs/research/2026-10-23-city-bus-sources.md):
+- Ljubljana: the Saturdays of LPP's BRT test line, which LPP's own feed lacks: one PDF per stop and direction on
+  lpp.si (lpp_brt.py); stops and drawing are the feed's.
 - Jesenice: Arriva's city lines 1A, 1B, 2A, 2B, one Word-table PDF each (arriva.py). arriva.si answers only from
   Slovenia (403 from the Oracle server in Milan, Globalping 2026-10-23), so the command runs on a PC in Slovenia
   (`yarn city-timetables`) and the folder is committed; the server never fetches it.
@@ -60,6 +62,7 @@ class City:
     line_ids: tuple = ()
     unread: tuple = ()     # the reader's lines left out on purpose (they match OTP's)
     breaks: tuple = ()     # (service, ((first, last day), …)): days that service does not run (school holidays)
+    rewritten: bool = False  # the operator writes its files anew without changing them: watch.py compares their size only
 
 
 CITIES = {
@@ -254,6 +257,31 @@ CITIES = {
                   ('DS', (1, 1, 1, 1, 1, 0, 0), False, (9, 10, 11, 12, 1, 2, 3, 4, 5, 6))),
         breaks=(('DS', ((date(2026, 12, 25), date(2027, 1, 2)), (date(2027, 4, 27), date(2027, 5, 2)),
                         (date(2027, 6, 25), date(2027, 6, 30)))),),
+    ),
+    'LPP': City(
+        # LPP's BRT test line (Murgle – Savske stolpnice, with passengers since 2 Dec 2026): the feed has it on working
+        # days, with live positions; its Saturdays are only in the timetable PDFs (lpp_brt.py, Julian 2026-12-04).
+        feed='LPP', name='Ljubljana BRT', own_stops=True, rewritten=True,
+        page='https://www.lpp.si/info-za-uporabnike/javni-prevoz/vozni-redi/',
+        # One page per stop and direction (LPP's stop codes), in the order the buses pass them.
+        pages=tuple(f'https://www.lpp.si/sites/default/files/lpp_vozniredi/iskalnik/index.php?stop={s}&lref=BRT' for s in (
+            '603061-1', '602093-1', '602021-1', '601011-1', '600021-1', '600011-1', '100022-1', '101032-1', '202022-1',
+            '202031-2', '202021-2', '101031-2', '100021-2', '600012-2', '600022-2', '601012-2', '602022-2', '602092-2', '603062-2')),
+        links=r'tmp/files/\d+/BRT_[ZB]_\d+\.pdf',
+        files=tuple(f'BRT_{n}.pdf' for n in (
+            'Z_603061', 'Z_602093', 'Z_602021', 'Z_601011', 'Z_600021', 'Z_600011', 'Z_100022', 'Z_101032', 'Z_202022',
+            'B_202031', 'B_202021', 'B_101031', 'B_100021', 'B_600012', 'B_600022', 'B_601012', 'B_602022', 'B_602092', 'B_603062')),
+        reader='lpp_brt',
+        days='BRT Barje – Žale (testna linija)',
+        weekdays=(0, 0, 0, 0, 0, 1, 0), holidays_too=(),
+        # The PDFs are valid from 2 Dec and name no end ("only during the test period"); the feed's BRT calendar ends on
+        # 24 Dec, so these Saturdays do too. From 10 Dec /health calls this stale: check LPP's page and move the end.
+        start=date(2026, 12, 2), end=date(2026, 12, 24),
+        agency=('lpp', 'Ljubljanski Potniški Promet', 'https://www.lpp.si/'),
+        bbox=(46.03, 14.49, 46.07, 14.53),
+        line_ids=(('BRT', 'f551f4ae-10d8-4873-9082-efb727d71229', 'BRT'),),
+        replaces=(('f551f4ae-10d8-4873-9082-efb727d71229', 'replace'),),
+        services=(('SO', (0, 0, 0, 0, 0, 1, 0), False),),
     ),
     'MARPROM': City(
         feed='MARPROM', name='Maribor',

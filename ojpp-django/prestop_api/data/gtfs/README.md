@@ -89,3 +89,16 @@ A correction of OTP's Krško feed (`replaces.txt`: line `4`, mode `add`): only t
 - Days (`SOL`): Tuesdays and Fridays, 1 Sep 2026 – 24 Jun 2027, without the school holidays of the Posavska region
   (gov.si, "Podrobnejša navodila o šolskem koledarju za OŠ 2026/2027", 5 Feb 2026: autumn 26–30 Oct, New Year
   25 Dec – 2 Jan, winter **15–19 Feb** (first group), May Day 27 Apr – 2 May). Check the poster again for 2027/28.
+
+## LPP (Ljubljana, the Saturdays of the BRT test line)
+
+A correction of OTP's LPP feed (`replaces.txt`: the BRT route, mode `replace`), written by `manage.py city_timetables --city LPP`
+(prestop_api/citytt/lpp_brt.py). The feed carries the line on working days with live positions; only Saturdays are read here.
+
+- Source: lpp.si's timetable search, one PDF per stop and direction (`tmp/files/…/BRT_Z_<code>.pdf`, `BRT_B_<code>.pdf`),
+  linked from the stop's page (scraping allowed by Julian, 2026-12-04). Valid from 2026-12-02, no end printed ("only during
+  the test period").
+- Stops, ids, names and drawing are the feed's, matched by LPP's stop codes: no OSM and no Valhalla.
+- `end` is 24 Dec 2026, where the feed's BRT calendar ends: /health says stale from 10 Dec. Check LPP's page then and
+  move `start`/`end` in `CITIES`. A new validity date, a Sunday run or a vanished file fails the build.
+- Should OTP's feed gain Saturday runs, ours still stand in for them (no run twice): remove the folder and the city then.

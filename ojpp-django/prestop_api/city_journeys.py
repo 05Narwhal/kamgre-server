@@ -488,6 +488,14 @@ def _hubs() -> list[dict]:
     return found
 
 
+def _idle(day: date) -> set[str]:
+    """Corrections with no run on `day` or the day after: their few stops then make no town of a place. LPP's BRT
+    Saturdays would otherwise start a town search (and mark the pages' cursors) for every journey in central Ljubljana."""
+    days = (day, day + timedelta(days=1))
+    return {name for name, feed in _feeds().items() if feed.get('replaces')
+            and not any(supplement.runs(feed, service, d) for service in {t['serviceId'] for t in feed['trips'].values()} for d in days)}
+
+
 def _feeds_near(place: dict) -> set[str]:
     return {sid.split(':', 1)[0] for sid in _near(place['latitude'], place['longitude'], CITY_WALK)}
 
@@ -636,7 +644,8 @@ def add(data: dict, req: dict, anchor: Optional[int], query, budget: int) -> tup
     data = _without_stale(data)
     if 'bus' not in req['modes'] or req['via'] or not _feeds():
         return data, None
-    starts, ends = _feeds_near(req['origin']), _feeds_near(req['destination'])
+    idle = _idle(req['dateTime'].astimezone(LOCAL).date())
+    starts, ends = _feeds_near(req['origin']) - idle, _feeds_near(req['destination']) - idle
     if not starts and not ends:
         return data, None  # no city bus anywhere near: nothing to add
     edges = planner._edges(data)
