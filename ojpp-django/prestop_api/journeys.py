@@ -193,8 +193,10 @@ def _merged(stop_id: str) -> bool:
 
 def _location(place: dict) -> dict:
     # A merged station is several feed stops, a site both sides of a stop, a town two stations: start from its position
-    # so OTP may use any of them (build_journeys drops the walk to a site's or a town's stop).
-    if place.get('stopId') and not place.get('stopIds') and not _merged(place['stopId']) and not site_stops(place):
+    # so OTP may use any of them (build_journeys drops the walk to a site's or a town's stop). A stop abroad always goes
+    # by its id: the gateway has no streets there, so a coordinate abroad is LOCATION_NOT_FOUND (KG2 F1).
+    if place.get('stopId') and (abroad.is_abroad_stop(place.get('name'), place['stopId'])
+                                or (not place.get('stopIds') and not _merged(place['stopId']) and not site_stops(place))):
         return {'label': place['name'], 'location': {'stopLocation': {'stopLocationId': place['stopId']}}}
     return {'label': place['name'], 'location': {'coordinate': {'latitude': place['latitude'], 'longitude': place['longitude']}}}
 

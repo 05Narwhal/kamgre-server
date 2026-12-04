@@ -332,15 +332,19 @@ def stay_info(previous: dict, previous_meta: dict, leg: dict, meta: dict, walkin
 def _train_stay(previous: dict, leg: dict) -> Optional[tuple]:
     """'sure' or 'likely' when the train of `previous` goes on as the train of `leg` at the station where one ends and
     the other starts (train_stays.journey_level), else None."""
-    if not settings.PRESTOP_PREDICTIONS:
-        return None
-    from prestop_statistics import train_stays
-    from . import sz
+    from . import abroad, sz
     from .sources import stop_group
     end, begin = previous['destination'].get('stopId'), leg['origin'].get('stopId')
     if not end or (end != begin and begin not in stop_group(end)
                    and sz.station_key(previous['destination'].get('name') or '') != sz.station_key(leg['origin'].get('name') or '')):
         return None
+    # One train the feed splits at the border: known from the timetable, not learned (KG2 F3).
+    if previous.get('scheduledArrival') and leg.get('scheduledDeparture') \
+            and abroad.one_train_at_border(previous, leg, _ts(leg['scheduledDeparture']) - _ts(previous['scheduledArrival'])):
+        return 'sure', 'sure'
+    if not settings.PRESTOP_PREDICTIONS:
+        return None
+    from prestop_statistics import train_stays
     numbers = [sz.train_parts(x.get('routeName') or '')[1] for x in (previous, leg)]
     return train_stays.journey_stay(numbers[0], numbers[1], begin, _service_day(_ts(leg['scheduledDeparture'])))
 

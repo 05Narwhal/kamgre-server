@@ -6,7 +6,7 @@ from unittest import mock
 from django.test import SimpleTestCase, TestCase
 from django.utils import timezone
 
-from prestop_api import abroad, mapping, trips
+from prestop_api import abroad, journeys, mapping, predictions, trips
 from prestop_statistics.models import TripDelay, TripStops
 
 
@@ -563,3 +563,39 @@ class CarriedAbroadTests(SimpleTestCase):
     def test_after_slovenia_between_measured_stops(self):
         trip = self._trip([], [('Ljubljana', 0), ('Dobova', 420)], [('Savski Marof', {}), ('Zagreb', {'observedDelaySeconds': 540}), ('Dugo Selo', {})])
         self.assertEqual(self.carried(trip, 'stopsAfter'), [420, None, None])
+
+
+class PlannerAcrossTheBorderTests(SimpleTestCase):
+    """F3: the planner keeps a rider on a train the feed splits at the border, and asks the gateway for stops abroad by id."""
+
+    def legs(self, first='EC 115', second='EC 115', stand=900, end=('IJPP:INTL-7800020', 'Zagreb Glavni kolodvor')):
+        t0 = 1_800_000_000
+        prev = {'mode': 'rail', 'routeName': first, 'operatorId': 'IJPP:1161', 'scheduledArrival': mapping.iso(t0),
+                'origin': {'stopId': 'IJPP:1122804', 'name': 'Ljubljana'}, 'destination': {'stopId': 'IJPP:Dobova', 'name': 'Dobova'}}
+        leg = {'mode': 'rail', 'routeName': second, 'operatorId': 'IJPP:1161', 'scheduledDeparture': mapping.iso(t0 + stand),
+               'origin': {'stopId': 'IJPP:Dobova', 'name': 'Dobova'}, 'destination': {'stopId': end[0], 'name': end[1]}}
+        return prev, leg
+
+    def stay(self, *args, **kw):
+        prev, leg = self.legs(*args, **kw)
+        with mock.patch('prestop_api.sources.stop_group', return_value=[]):
+            return predictions.stay_level(prev, {}, leg, {}, 0)
+
+    def test_one_train_split_at_the_border_is_a_stay_on_the_train(self):
+        self.assertEqual(self.stay(), 'sure')
+        prev, leg = self.legs()
+        self.assertEqual(predictions.ticket_note(prev, leg, None), 'none')  # both SŽ: a ticket is for the relation
+        prev, leg = self.legs(second='RG 115')
+        self.assertTrue(abroad.one_train_at_border(prev, leg, 900))  # whatever category each leg's operator gives it
+
+    def test_other_numbers_a_long_stand_or_a_domestic_pair_are_changes(self):
+        self.assertIsNone(self.stay(second='EN 40465'))  # the map and boards do not pair different numbers either
+        self.assertIsNone(self.stay(stand=abroad.MAX_GAP + 60))
+        self.assertIsNone(self.stay(end=('IJPP:Brezice', 'Brežice')))  # no end abroad: only what the vehicles were seen to do counts
+
+    def test_a_stop_abroad_is_asked_for_by_id_never_by_coordinates(self):
+        place = {'name': 'Bleiburg Bahnhof (A)', 'stopId': 'IJPP:1168537', 'latitude': 46.58, 'longitude': 14.79}
+        with mock.patch.object(journeys, '_merged', return_value=True), mock.patch.object(journeys, 'site_stops', return_value={'IJPP:x'}):
+            self.assertEqual(journeys._location(place)['location'], {'stopLocation': {'stopLocationId': 'IJPP:1168537'}})
+            home = {**place, 'name': 'Kranj', 'stopId': 'IJPP:1121237'}
+            self.assertIn('coordinate', journeys._location(home)['location'])  # a merged stop at home still starts from its position

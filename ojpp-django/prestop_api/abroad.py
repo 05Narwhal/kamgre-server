@@ -333,6 +333,21 @@ def learn(trips: Sequence[dict]) -> None:
             _feed_ends[number] = (whole['comes'], whole['goes'])
 
 
+def one_train_at_border(previous: dict, leg: dict, stand: float) -> bool:
+    """Two rail legs of a journey, the second starting where the first ended, that are one train the feed split at the
+    border (EC 115 Ljubljana - Dobova, then Dobova - Zagreb): the same train number, one of the four ends abroad, and
+    a stand of `stand` seconds that is no longer than MAX_GAP. The planner's counterpart of the `stands` rule on the
+    map (scheduled.py) and of whole_run on the boards, so the rider stays on instead of changing. A train that changes
+    its number at the border (EN 414 / EN 40414) is not paired here, as the map and boards do not pair it either."""
+    if previous.get('mode') != 'rail' or leg.get('mode') != 'rail' or not 0 <= stand <= MAX_GAP:
+        return False
+    number = _number(previous.get('routeName'))
+    if not number or number != _number(leg.get('routeName')):
+        return False
+    ends = (previous.get('origin'), previous.get('destination'), leg.get('origin'), leg.get('destination'))
+    return any(is_abroad_stop(e.get('name'), e.get('stopId')) for e in ends if e)
+
+
 def crosses(route_name: Optional[str]) -> bool:
     """A train known to run abroad (learn); a domestic train needs no look at its legs."""
     return any(_feed_ends.get(_number(route_name), ()))
