@@ -17,6 +17,12 @@ from ojpp_core.settings import env, root, INSTALLED_APPS, DATABASES, CORS_ALLOWE
 
 DATABASES['default']['PORT'] = env('POSTGRES_PORT', default='5432')
 
+# Parallel lane worktrees (scripts/lanes, e.g. prestop-si-wt/kg1-t) share one local Postgres: each checkout other than the
+# main one gets its own test database, so one lane's test run never drops another's. The main checkout keeps Django's default.
+_checkout = os.path.basename(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))))
+if _checkout != 'prestop-si':
+    DATABASES['default']['TEST'] = {'NAME': 'test_%s_%s' % (DATABASES['default']['NAME'], ''.join(c if c.isalnum() else '_' for c in _checkout))}
+
 INSTALLED_APPS = ['prestop_data', 'prestop_api', 'prestop_statistics', 'prestop_push', *INSTALLED_APPS]
 
 # Load shedding for /api/v1 so a public server stays inside its free outbound allowance
