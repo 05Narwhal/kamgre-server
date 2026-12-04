@@ -30,6 +30,10 @@ out geom tags;'''
 NEAR = 15         # m: the bus stands on a road this close to the bay's platform
 OWN_WAY = 45      # m: a road piece shorter than this is the bay's own driveway
 BUS = 12          # m of road kept around a bay along an aisle
+# Bays that stand on another bay's driveway, by station: OSM has 28 driveways for Ljubljana AP's sawtooth bays 1-29, so the
+# one left over (5) took a 6 m piece of the entry road, crosswise to every bay (L3, 2026-12-04). Which neighbour is a guess
+# (its platform lies between the driveways of 4 and 6): check it at the station.
+SHARE = {'ljubljana-ap': {'5': '4'}}
 
 
 class Command(BaseCommand):
@@ -48,7 +52,7 @@ class Command(BaseCommand):
             if only and key != only:
                 continue
             data = self._overpass(QUERY.format(r=spec['radius'], lat=spec['lat'], lon=spec['lon']))
-            bays = bays_from(data['elements'])
+            bays = share_driveways(bays_from(data['elements']), SHARE.get(key, {}))
             on_file = len(out.get(key, {}).get('bays') or {})
             if len(bays) < on_file and not force:  # a server with old or partial data (seen: 1 of Kranj's 9)
                 self.stderr.write(f'{spec["name"]}: {len(bays)} bays in this answer, kept the {on_file} on file (--force to take it)')
@@ -66,6 +70,12 @@ class Command(BaseCommand):
             except (requests.RequestException, ValueError) as e:
                 self.stderr.write(f'{url}: {e}')
         raise CommandError('No Overpass server answered.')
+
+
+def share_driveways(bays: dict, share: dict) -> dict:
+    """`bays` with each bay in `share` ({bay: the bay whose stand it takes}) standing where that one does; a bay or a
+    neighbour the answer lacks is left alone."""
+    return {ref: {**bays[share[ref]], 'path': [p[:] for p in bays[share[ref]]['path']]} if share.get(ref) in bays else bay for ref, bay in bays.items()}
 
 
 def _num(ref: str):
@@ -152,18 +162,9 @@ def bays_from(elements: list) -> dict:
                 pairs.append((off, ref, k, along))
     chosen: dict[str, tuple[int, float]] = {}
     taken: set[int] = set()
-    # A bay whose nearer driveways are all taken (fewer driveways than numbers: Ljubljana AP has 28 for bays 1-29, and
-    # bay 5 fell through to the entry road, standing crosswise to every bay) shares the nearest one instead of a road farther away.
-    shared: dict[str, tuple[int, float]] = {}
     for off, ref, k, along in sorted(pairs, key=lambda p: (p[0], _num(p[1]))):
         own = geometry.cumulative(roads[k])[-1] <= OWN_WAY
-        if ref in chosen:
-            continue
-        if own and k in taken:
-            shared.setdefault(ref, (k, along))
-            continue
-        if not own and ref in shared:
-            chosen[ref] = shared[ref]
+        if ref in chosen or (own and k in taken):
             continue
         chosen[ref] = (k, along)
         if own:
