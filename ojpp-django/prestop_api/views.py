@@ -446,7 +446,7 @@ def places(request):
     # Stops whose name starts with the query come first; stops that only contain it
     # ("Boštanj - HOFER" for "hofer") go after the places themselves.
     needle = mapping.fold(q)
-    leading = [s for s in stations if mapping.fold(s['name']).startswith(needle)]
+    leading = [s for s in stations if sources.leads_with(s, needle)]
     others = [s for s in stations if s not in leading]
     take = max(math.ceil(limit * 0.6), limit - len(addresses))
     result = (leading[:take] + addresses + others)[:limit]

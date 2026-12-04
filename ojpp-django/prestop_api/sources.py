@@ -967,6 +967,15 @@ def _with_live_platforms(entries: Optional[list[dict]], stop_id: str, kind: str 
 
 # ---------------------------------------------------------------- places
 
+def leads_with(place: dict, needle: str) -> bool:
+    """Whether a stop result's name starts with the folded `needle`; a stop abroad also by the Slovenian name of its place
+    ("Dunaj" for Wien Hbf): the places view puts such stops ahead of the geocoder's addresses."""
+    names = [mapping.fold(place['name'])]
+    if place.get('stopId') in (stops.get().value.get('abroad') or {}):
+        names.append(mapping.fold(abroad.place(place['name'])))
+    return any(n.startswith(needle) for n in names)
+
+
 def search_stations(q: str, limit: int) -> list[dict]:
     """One result per place, best prefix matches first: a bus stop's site (stopgroups.sites, both sides of the road;
     found by any of its names), and namesake railway stations within stopgroups.MERGE_METERS. A railway station never

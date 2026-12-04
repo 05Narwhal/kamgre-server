@@ -75,3 +75,11 @@ class ViewTests(SimpleTestCase):
         with mock.patch.object(sources, 'search_stations', return_value=[]), \
                 mock.patch.object(sources, 'geocode_soon', return_value=([], True)):
             self.assertNotIn('partial', self.client.get('/api/v1/places', {'q': 'tivolska'}).json())
+
+    def test_a_station_abroad_found_by_its_slovenian_name_leads_the_addresses(self):
+        wien = {'id': 'IJPP:INTL-8103000', 'name': 'Wien Hbf', 'kind': 'station', 'stopId': 'IJPP:INTL-8103000', 'modes': ['rail'], 'latitude': 48.18, 'longitude': 16.38}
+        streets = [place(f'Dunajska cesta {n}', 'pelias') for n in range(10)]
+        value = {'abroad': {wien['stopId']: {'r'}}}
+        with mock.patch.object(sources, 'search_stations', return_value=[wien]),                 mock.patch.object(sources.stops, 'get', return_value=mock.Mock(value=value)),                 mock.patch.object(sources, 'geocode_soon', return_value=(streets, True)):
+            names = [p['name'] for p in self.client.get('/api/v1/places', {'q': 'Dunaj'}).json()['data']]
+        self.assertEqual(names[0], 'Wien Hbf')
