@@ -20,7 +20,7 @@ from zoneinfo import ZoneInfo
 from django.conf import settings
 from django.db import DatabaseError
 
-from . import abroad, coverage, mapping, stopfix, stopgroups, supplement
+from . import abroad, coverage, delay_estimate, mapping, stopfix, stopgroups, supplement
 from .upstream import Cached, Snapshot, UpstreamError, get_json, otp
 
 logger = logging.getLogger(__name__)
@@ -556,7 +556,9 @@ def _load_vehicles(drops: Optional[list] = None):
     if broken:
         logger.warning('Timetable vehicles left out, they break the contract: %s', ', '.join(str(v.get('id')) for v in broken[:5]))
         coverage.note(drops, 'failed contract', *broken)
-    return live + [v for v in trains if mapping.fits_contract(v)]
+    out = live + [v for v in trains if mapping.fits_contract(v)]
+    delay_estimate.apply(out, now)  # L5: delayStatus on every vehicle, an estimate where the feeds give no delay
+    return out
 
 
 vehicles = Cached(_load_vehicles, ttl=4, max_stale=120, revalidate=30)
