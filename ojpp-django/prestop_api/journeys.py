@@ -96,6 +96,16 @@ def town_stops(place: dict) -> set[str]:
     return {m for s in ids for m in stop_group(s)}
 
 
+def site_stops(place: dict) -> set[str]:
+    """Every feed stop of the site a picked stop is in (sources.site_poles: both sides of "Kranj Zlato polje P+R"); empty
+    for a stop on its own, a town or any other place."""
+    if not place.get('stopId') or place.get('stopIds'):
+        return set()
+    from .sources import site_poles, stop_group
+    poles = site_poles(place['stopId'])
+    return {m for p in poles for m in stop_group(p)} if len(poles) > 1 else set()
+
+
 def _price_profile(value) -> dict:
     """The rider's tickets and car from the request body (src/contracts/transit.ts priceProfileSchema). Used for this
     answer only: never stored or logged."""
@@ -182,9 +192,9 @@ def _merged(stop_id: str) -> bool:
 
 
 def _location(place: dict) -> dict:
-    # A merged station is several feed stops, a town two stations: start from its position so OTP may use any of
-    # them (build_journeys drops the walk to a town's station).
-    if place.get('stopId') and not place.get('stopIds') and not _merged(place['stopId']):
+    # A merged station is several feed stops, a site both sides of a stop, a town two stations: start from its position
+    # so OTP may use any of them (build_journeys drops the walk to a site's or a town's stop).
+    if place.get('stopId') and not place.get('stopIds') and not _merged(place['stopId']) and not site_stops(place):
         return {'label': place['name'], 'location': {'stopLocation': {'stopLocationId': place['stopId']}}}
     return {'label': place['name'], 'location': {'coordinate': {'latitude': place['latitude'], 'longitude': place['longitude']}}}
 
@@ -211,7 +221,7 @@ def otp_variables(req: dict) -> dict:
         visit = {'label': v['name'], 'minimumWaitTime': 'PT0S'}
         if v.get('stopId'):
             from .sources import stop_group
-            visit['stopLocationIds'] = sorted(town_stops(v)) or stop_group(v['stopId'])
+            visit['stopLocationIds'] = sorted(town_stops(v) or site_stops(v)) or stop_group(v['stopId'])
         else:
             visit['coordinate'] = {'latitude': v['latitude'], 'longitude': v['longitude']}
         via.append({'visit': visit})
@@ -1122,6 +1132,7 @@ def build_journeys(data: dict, req: dict, alerts: list[dict], plan_for=None) -> 
     deadline = time.monotonic() + ROAD_WAIT
     seen_bays: dict = {}  # station -> its PlatformSeen rows, read once per request
     from_town, to_town = town_stops(req['origin']), town_stops(req['destination'])
+    from_site, to_site = site_stops(req['origin']), site_stops(req['destination'])
     from . import trainlive
     updates = trainlive.trip_updates()
     for edge in (data.get('planConnection') or {}).get('edges') or []:
@@ -1129,13 +1140,13 @@ def build_journeys(data: dict, req: dict, alerts: list[dict], plan_for=None) -> 
         raw = node.get('legs') or []
         if not raw:
             continue
-        # A town (Kranj: railway and bus station) is planned from between its stations: the journey starts at the
-        # one it leaves from, and ends at the one it arrives at, without the walk from or to that middle.
+        # A town (Kranj: railway and bus station) or a site (a stop's two sides) is planned from between its stops: the
+        # journey starts at the one it leaves from, and ends at the one it arrives at, without the walk from or to that middle.
         trimmed = 0.0
-        if len(raw) > 1 and not raw[0].get('transitLeg') and (raw[0]['to'].get('stop') or {}).get('gtfsId') in from_town:
+        if len(raw) > 1 and not raw[0].get('transitLeg') and (raw[0]['to'].get('stop') or {}).get('gtfsId') in from_town | from_site:
             trimmed += raw[0].get('duration') or 0
             raw = raw[1:]
-        if len(raw) > 1 and not raw[-1].get('transitLeg') and (raw[-1]['from'].get('stop') or {}).get('gtfsId') in to_town:
+        if len(raw) > 1 and not raw[-1].get('transitLeg') and (raw[-1]['from'].get('stop') or {}).get('gtfsId') in to_town | to_site:
             trimmed += raw[-1].get('duration') or 0
             raw = raw[:-1]
         # Still a walk from or to the middle: the journey uses another stop ("Kranj Globus"), not the town's stations.

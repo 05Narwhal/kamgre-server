@@ -38,6 +38,10 @@ names; each member keeps its own (line views and board rows show which one it is
 city feed's pole (never between poles further apart than SAME_SPOT_METERS; then at the pole most members
 stand at), and `place_sides` puts the
 two sides of a stop on their own sides of the road.
+
+Search, the planner's From/To and station pages see a looser level, a stop's *site* (`sites`): namesake bus markers
+within SITE_METERS are one place there, both sides of the road together, never across a river or motorway; the map
+keeps their pins.
 """
 import math
 import re
@@ -479,12 +483,18 @@ def places(markers: list[dict]) -> dict[str, str]:
             if j > i and (d := meters(a, bus[j])) <= PLACE_METERS and \
                     (d <= PLACE_ANY_METERS or keys[i] == keys[j] or similar(a['name'], bus[j]['name'])):
                 pairs.append((d, i, j))
-    alike = {(i, j) for _, i, j in pairs}
-    of = list(range(len(bus)))
-    groups: dict[int, list[int]] = {i: [i] for i in range(len(bus))}
+    return _complete_link(bus, pairs)
+
+
+def _complete_link(markers: list[dict], pairs: list[tuple[float, int, int]]) -> dict[str, str]:
+    """Marker id -> its group's key (the smallest marker id), for groups of two or more. `pairs`: (metres, i, j), i < j,
+    of the markers that may share a group; closest first, a join is refused unless every pair across it may."""
+    allowed = {(i, j) for _, i, j in pairs}
+    of = list(range(len(markers)))
+    groups: dict[int, list[int]] = {i: [i] for i in range(len(markers))}
     for _, i, j in sorted(pairs):
         a, b = of[i], of[j]
-        if a == b or not all((min(x, y), max(x, y)) in alike for x in groups[a] for y in groups[b]):
+        if a == b or not all((min(x, y), max(x, y)) in allowed for x in groups[a] for y in groups[b]):
             continue
         for k in groups[b]:
             of[k] = a
@@ -492,9 +502,73 @@ def places(markers: list[dict]) -> dict[str, str]:
     out: dict[str, str] = {}
     for group in groups.values():
         if len(group) > 1:
-            key = min(bus[k]['id'] for k in group)
-            out.update({bus[k]['id']: key for k in group})
+            key = min(markers[k]['id'] for k in group)
+            out.update({markers[k]['id']: key for k in group})
     return out
+
+
+# ---------------------------------------------------------------- one place in search and on station pages (spec 2026-12-04 D1)
+
+SITE_METERS = 300        # namesake bus markers this close are one place in search, From/To and on the station page
+SITE_ALIKE_METERS = 100  # the same when their names are only alike (`similar`: "Podpeč/Lj." and "Podpeč")
+
+
+def barrier_index(lines: Iterable[list]) -> dict[tuple[int, int], list[tuple]]:
+    """Segments of rivers and motorways by map cell, for `crosses`; `lines`: polylines of (lat, lon)."""
+    index: dict[tuple[int, int], list[tuple]] = {}
+    for line in lines:
+        for p, q in zip(line, line[1:]):
+            for cell in _cells_between(p, q):
+                index.setdefault(cell, []).append((p, q))
+    return index
+
+
+def _cells_between(p, q):
+    ys, xs = sorted((int(p[0] / _CELL[0]), int(q[0] / _CELL[0]))), sorted((int(p[1] / _CELL[1]), int(q[1] / _CELL[1])))
+    return ((y, x) for y in range(ys[0], ys[1] + 1) for x in range(xs[0], xs[1] + 1))
+
+
+def _turn(p, q, r) -> float:
+    return (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+
+
+def crosses(a: dict, b: dict, barriers: dict) -> bool:
+    """Whether the straight way between two stops crosses a segment of `barriers` (barrier_index)."""
+    p, q = (a['latitude'], a['longitude']), (b['latitude'], b['longitude'])
+    return any(_turn(p, q, r) * _turn(p, q, s) <= 0 and _turn(r, s, p) * _turn(r, s, q) < 0
+               for cell in _cells_between(p, q) for r, s in barriers.get(cell, ()))
+
+
+def sites(markers: list[dict], barriers: Optional[dict] = None) -> dict[str, str]:
+    """Marker id -> its site's key, for bus markers sharing a site with another (alone: not listed).
+
+    A site is one place to search for, plan from and open: the poles of a stop on both sides of the road or round a
+    junction ("Kranj Zlato polje P+R", 175 m apart). Every two of its markers have the same name (`name_key`: "Tržišče"
+    and "Tržišče ŽP", the station's own stop, differ) and lie within SITE_METERS, or alike names (`similar`) within
+    SITE_ALIKE_METERS. Name alone does not join stops across a river or motorway (`barriers`, barrier_index): namesakes beyond MERGE_METERS and alike names. Closer namesakes
+    join anyway, they are mostly the two ends of one stop on or by a bridge ("Ljubljana Zmajski most"). Railway stations
+    are never in a site (they and a far bus stop are a town result, sources.search_stations). Merging, ids and the map
+    are untouched (`merge`, `places`)."""
+    barriers = barriers or {}
+    bus = [m for m in markers if 'rail' not in m['modes']]
+    keys = [name_key(m['name']) for m in bus]
+    cells: dict[tuple[int, int], list[int]] = {}
+    for i, m in enumerate(bus):
+        cells.setdefault(_cell(m), []).append(i)
+    span = math.ceil(SITE_METERS / MERGE_METERS)
+    reach = range(-span, span + 1)
+    pairs = []
+    for i, a in enumerate(bus):
+        cy, cx = _cell(a)
+        for j in (j for dy in reach for dx in reach for j in cells.get((cy + dy, cx + dx), ())):
+            if j <= i or (d := meters(a, bus[j])) > SITE_METERS:
+                continue
+            same = keys[i] == keys[j]
+            if same and d <= MERGE_METERS:
+                pairs.append((d, i, j))
+            elif (same or d <= SITE_ALIKE_METERS and similar(a['name'], bus[j]['name'])) and not crosses(a, bus[j], barriers):
+                pairs.append((d, i, j))
+    return _complete_link(bus, pairs)
 
 
 def place_names(place_of: dict[str, str], names: dict[str, str], busy: dict[str, int]) -> dict[str, str]:

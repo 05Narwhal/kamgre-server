@@ -105,9 +105,15 @@ def _load_stops():
     for marker, key in place_of.items():
         places.setdefault(key, []).append(marker)
     names ={s['id']: s['name'] for s in merged}
-    pole_towards = stopgroups.towards(sequences, marker_of, names, set(place_of))
+    # The looser place search, From/To and station pages show (stopgroups.sites); the map keeps its pins.
+    site_of = stopgroups.sites(merged, stopfix.barriers())
+    sites: dict[str, list[str]] = {}
+    for marker, key in sorted(site_of.items(), key=lambda m: (m[0] != m[1], m[0])):
+        sites.setdefault(key, []).append(marker)
+    pole_towards = stopgroups.towards(sequences, marker_of, names, set(place_of) | set(site_of))
     return {'list': merged, 'all': built, 'groups': groups, 'routes': routes, 'directions': ways, 'bayStations': platforms.resolve(built),
-            'places': places, 'towards': pole_towards}
+            'places': places, 'siteOf': site_of, 'sites': sites, 'siteNames': stopgroups.place_names(site_of, names, busy),
+            'towards': pole_towards}
 
 
 def _stop_directions(built: list[dict]) -> tuple[dict[str, list], set[str], list[list[str]]]:
@@ -783,25 +789,48 @@ def place_poles(stop_id: str) -> list[str]:
     return sorted(poles, key=lambda p: (p != key, p))
 
 
+def site_poles(stop_id: str) -> list[str]:
+    """The markers of the site `stop_id` is in (stopgroups.sites: both sides of a stop, as search and its station page
+    show it), key first; just `stop_id` when it is in none. Any member of a merged stop finds its site, so saved
+    stations and old links open it."""
+    snap = stops.peek()
+    if snap is None:
+        try:
+            snap = stops.get()
+        except UpstreamError as e:
+            logger.warning('Stop sites unavailable: %r', e)
+            return [stop_id]
+    marker = (snap.value.get('groups') or {}).get(stop_id, [stop_id])[0]
+    key = (snap.value.get('siteOf') or {}).get(marker)
+    return list(snap.value['sites'][key]) if key else [stop_id]
+
+
+def board_poles(stop_id: str, place: bool = False) -> list[str]:
+    """The stops whose departures `stop_id`'s board lists: its site's poles; with `place` (a merged map marker) those of
+    every pole of its map place (place_poles) too."""
+    return list(dict.fromkeys(p for pole in (place_poles(stop_id) if place else [stop_id]) for p in site_poles(pole)))
+
+
 def board(stop_id: str, kind: str, start: int, language: str, place: bool = False) -> Optional[list[dict]]:
-    """Departures or arrivals; a merged stop lists every member's, in time order. `place`: every pole of its place
-    (place_poles), each row saying where its pole's runs go next (`towards`). A board built in the last
-    BOARD_TTL seconds from up to BOARD_REUSE seconds earlier is served again (callers copy before changing it)."""
+    """Departures or arrivals; a merged stop lists every member's, in time order, and a stop of a site (board_poles:
+    the other side of the road) every pole's, each row saying where its pole's runs go next (`towards`). `place`: the
+    same for every pole of its map place. A board built in the last BOARD_TTL seconds from up to BOARD_REUSE seconds
+    earlier is served again (callers copy before changing it)."""
     if not settings.PRESTOP_SHORT_CACHE:
-        return _place_board(stop_id, kind, start, language) if place else _board(stop_id, kind, start, language)
+        return _place_board(stop_id, kind, start, language, place)
     key = (stop_id, kind, language, place)
     hit = _boards.get(key)
     if hit and time.time() - hit[0] < BOARD_TTL and 0 <= start - hit[1] < BOARD_REUSE:
         return hit[2]
-    items = _place_board(stop_id, kind, start, language) if place else _board(stop_id, kind, start, language)
+    items = _place_board(stop_id, kind, start, language, place)
     if len(_boards) > 5000:
         _boards.clear()
     _boards[key] = (time.time(), start, items)
     return items
 
 
-def _place_board(stop_id: str, kind: str, start: int, language: str) -> Optional[list[dict]]:
-    poles = place_poles(stop_id)
+def _place_board(stop_id: str, kind: str, start: int, language: str, place: bool) -> Optional[list[dict]]:
+    poles = board_poles(stop_id, place)
     if len(poles) == 1:
         return _board(stop_id, kind, start, language)
     members = list(dict.fromkeys(m for pole in poles for m in stop_group(pole, wait=True)))
@@ -919,41 +948,57 @@ def _with_live_platforms(entries: Optional[list[dict]], stop_id: str, kind: str 
 # ---------------------------------------------------------------- places
 
 def search_stations(q: str, limit: int) -> list[dict]:
-    """Stops grouped by name within stopgroups.MERGE_METERS (the poles of one stop on both sides of the road), best
-    prefix matches first. A railway station never takes a namesake bus stop here: those in range are one stop already
-    (stopgroups.merge), and one further off is another place (Radovljica's bus stop is 340 m from its station)."""
+    """One result per place, best prefix matches first: a bus stop's site (stopgroups.sites, both sides of the road;
+    found by any of its names), and namesake railway stations within stopgroups.MERGE_METERS. A railway station never
+    takes a namesake bus stop here: those in range are one stop already (stopgroups.merge), and one further off is
+    another place (Radovljica's bus stop is 340 m from its station)."""
     needle = mapping.fold(q.strip())
     if not needle:
         return []
-    groups: dict[str, list[dict]] = {}
-    railway = set()  # every railway station's name, so a town's district ("Celje Lava") is not a town of its own
     from . import stopservice
-    for s in stopservice.markers():  # without stops that have no trip in the next days
+    markers = stopservice.markers()  # without stops that have no trip in the next days
+    value = stops.get().value  # the snapshot markers() read
+    site_of, site_names = value.get('siteOf') or {}, value.get('siteNames') or {}
+    groups: dict[str, list[dict]] = {}  # railway stations by name
+    sites: dict[str, list[dict]] = {}   # bus markers by site (alone: their own)
+    found: dict[str, None] = {}         # the sites with a matching name, in marker order
+    railway = set()  # every railway station's name, so a town's district ("Celje Lava") is not a town of its own
+    for s in markers:
         name = mapping.fold(s['name'])
         if 'rail' in s['modes']:
             railway.add(name)
+            if needle in name:
+                groups.setdefault(name, []).append(s)
+            continue
+        key = site_of.get(s['id'], s['id'])
+        sites.setdefault(key, []).append(s)
         if needle in name:
-            groups.setdefault(name, []).append(s)
-    places = []
+            found[key] = None
+    clusters: list[list[dict]] = []
     for members in groups.values():
-        clusters: list[list[dict]] = []
-        for s in sorted(members, key=lambda s: ('rail' not in s['modes'], s['id'])):
-            for c in clusters:
-                if ('rail' in c[0]['modes']) == ('rail' in s['modes']) and all(stopgroups.meters(m, s) <= stopgroups.MERGE_METERS for m in c):
+        near: list[list[dict]] = []
+        for s in sorted(members, key=lambda s: s['id']):
+            for c in near:
+                if all(stopgroups.meters(m, s) <= stopgroups.MERGE_METERS for m in c):
                     c.append(s)
                     break
             else:
-                clusters.append([s])
-        for c in clusters:
-            head = c[0]
-            places.append({
-                'id': head['id'], 'name': head['name'], 'kind': 'station', 'stopId': head['id'],
-                'modes': sorted({m for s in c for m in s.get('modes', [])}),
-                'latitude': round(sum(s['latitude'] for s in c) / len(c), 6),
-                'longitude': round(sum(s['longitude'] for s in c) / len(c), 6),
-                '_rank': (mapping.fold(head['name']) != needle, not mapping.fold(head['name']).startswith(needle), 'rail' not in head['modes'], -len(c), len(head['name'])),
-                '_rail': 'rail' in head['modes'], '_members': [s['id'] for s in c],
-            })
+                near.append([s])
+        clusters += near
+    clusters += [sorted(sites[key], key=lambda s: s['id']) for key in found]
+    places = []
+    for c in clusters:
+        head = c[0]
+        name = (site_names.get(site_of.get(head['id'])) if len(c) > 1 else None) or head['name']
+        folded = [mapping.fold(n) for n in (name, *(s['name'] for s in c))]
+        places.append({
+            'id': head['id'], 'name': name, 'kind': 'station', 'stopId': head['id'],
+            'modes': sorted({m for s in c for m in s.get('modes', [])}),
+            'latitude': round(sum(s['latitude'] for s in c) / len(c), 6),
+            'longitude': round(sum(s['longitude'] for s in c) / len(c), 6),
+            '_rank': (needle not in folded, not any(n.startswith(needle) for n in folded), 'rail' not in head['modes'], -len(c), len(name)),
+            '_rail': 'rail' in head['modes'], '_members': [s['id'] for s in c],
+        })
     places.sort(key=lambda p: p.pop('_rank'))
     return _with_towns(places, railway)[:limit]
 

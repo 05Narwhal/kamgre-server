@@ -4,7 +4,7 @@ from unittest import mock
 
 from django.test import SimpleTestCase
 
-from prestop_api import sources, stopgroups, trips
+from prestop_api import journeys, sources, stopgroups, trips
 from prestop_api.tests.test_kamgre import stop
 from prestop_api.tests.test_lines import LINE_PAYLOAD
 from prestop_api.tests.test_stopfix import EAST, NORTH, WEST
@@ -228,6 +228,11 @@ class MemberNameTests(SimpleTestCase):
             self.assertEqual(sources.stop_group('IJPP:1', wait=True), ['IJPP:1'])
 
 
+def indexed(listed: list[dict]):
+    """A stop index snapshot of `listed` as sources._load_stops builds it, as far as search reads it."""
+    return mock.Mock(value={'list': listed, 'siteOf': stopgroups.sites(listed)})
+
+
 class SearchTests(SimpleTestCase):
     """Search shows one result per place: namesakes far apart (Radovljica's bus stop, 340 m from its station) are two."""
 
@@ -236,7 +241,7 @@ class SearchTests(SimpleTestCase):
                   stop('IJPP:1129160', 'Radovljica', 46.343418, 14.17281),
                   stop('IJPP:1', 'Kovor', 46.30, 14.30), stop('IJPP:2', 'Kovor', north_of(46.30, 30), 14.30),  # both sides of the road
                   stop('IJPP:3', 'Kovor', north_of(46.30, 400), 14.30)]
-        with mock.patch.object(sources.stops, 'get', return_value=mock.Mock(value={'list': listed})):
+        with mock.patch.object(sources.stops, 'get', return_value=indexed(listed)):
             found = sources.search_stations('Radovljica', 10)
             # The town first (both stations), then each of them on its own.
             self.assertEqual([(p['id'], p['modes']) for p in found], [('town:IJPP:1122815', ['bus', 'rail']), ('IJPP:1122815', ['rail']), ('IJPP:1129160', ['bus'])])
@@ -251,21 +256,56 @@ class SearchTests(SimpleTestCase):
                   stop('IJPP:1121237', 'Kranj AP', 46.24589, 14.354703),  # the bus station, 940 m
                   stop('IJPP:1121238', 'Kranj AP', 46.24582, 14.35453),  # its other side
                   stop('IJPP:9', 'Kranjska Gora', 46.4847, 13.7856)]
-        with mock.patch.object(sources.stops, 'get', return_value=mock.Mock(value={'list': listed})):
+        with mock.patch.object(sources.stops, 'get', return_value=indexed(listed)):
             found = sources.search_stations('kranj', 10)
             self.assertEqual([p['id'] for p in found][:3], ['town:IJPP:1122811', 'IJPP:1122811', 'IJPP:1121237'])
             self.assertEqual(found[0]['stopIds'], ['IJPP:1122811', 'IJPP:1121237', 'IJPP:1121238'])  # every pole of both
             self.assertEqual({p['id'] for p in found[3:]}, {'IJPP:1121309', 'IJPP:1121246', 'IJPP:9'})
             # Stations stop being one town some way apart, and a bus stop that only shares the start of the name is not one.
             far = [stop('IJPP:1', 'Kranj', 46.0, 14.0, modes=('rail',)), stop('IJPP:2', 'Kranj AP', north_of(46.0, 3500), 14.0)]
-            with mock.patch.object(sources.stops, 'get', return_value=mock.Mock(value={'list': far})):
+            with mock.patch.object(sources.stops, 'get', return_value=indexed(far)):
                 self.assertEqual([p['id'] for p in sources.search_stations('Kranj', 10)], ['IJPP:1', 'IJPP:2'])
             self.assertEqual([p['id'] for p in sources.search_stations('Kranjska', 10)], ['IJPP:9'])
         # A part of a town with its own halt and bus stop is not a town.
         district = [stop('IJPP:1', 'Celje', 46.0, 14.0, modes=('rail',)), stop('IJPP:2', 'Celje Lava', 46.01, 14.0, modes=('rail',)),
                     stop('IJPP:3', 'Celje Lava', north_of(46.01, 200), 14.0)]
-        with mock.patch.object(sources.stops, 'get', return_value=mock.Mock(value={'list': district})):
+        with mock.patch.object(sources.stops, 'get', return_value=indexed(district)):
             self.assertEqual([p['id'] for p in sources.search_stations('Celje Lava', 10)], ['IJPP:2', 'IJPP:3'])
+
+
+class SiteTests(SimpleTestCase):
+    """Spec 2026-12-04 D1: search, From/To and the station page see a stop's two sides as one place (stopgroups.sites)."""
+
+    # "Kranj Zlato polje P+R": two poles 175 m apart that search listed twice.
+    ZLATO = [stop('IJPP:1168869', 'Kranj Zlato polje P+R', 46.2493, 14.34755), stop('IJPP:1168870', 'Kranj Zlato polje P+R', 46.25052, 14.34611)]
+
+    def test_namesakes_beyond_the_merge_range_join_but_not_across_a_river(self):
+        self.assertEqual(stopgroups.sites(self.ZLATO), {'IJPP:1168869': 'IJPP:1168869', 'IJPP:1168870': 'IJPP:1168869'})
+        river = stopgroups.barrier_index([[(46.2499, 14.340), (46.2499, 14.355)]])
+        self.assertEqual(stopgroups.sites(self.ZLATO, river), {})
+        bridge = [stop('IJPP:1', 'Zmajski most', 46.2495, 14.347), stop('IJPP:2', 'Zmajski most', 46.2503, 14.347)]  # 89 m
+        self.assertEqual(len(stopgroups.sites(bridge, river)), 2)  # that close, the two ends of one stop
+
+    def test_alike_names_join_only_nearer_and_rail_never_and_namesakes_never_chain(self):
+        stops = [stop('A:1', 'Ljubljana Središka', 46.0, 14.0), stop('A:2', 'Središka', north_of(46.0, 80), 14.0),
+                 stop('B:1', 'Podpeč', 46.1, 14.0), stop('B:2', 'Podpeč/Lj.', north_of(46.1, 150), 14.0),
+                 stop('C:1', 'Trg', 46.2, 14.0, modes=('rail',)), stop('C:2', 'Trg', north_of(46.2, 200), 14.0),
+                 stop('D:1', 'Gaj', 46.3, 14.0), stop('D:2', 'Gaj', north_of(46.3, 270), 14.0), stop('D:3', 'Gaj', north_of(46.3, 560), 14.0)]
+        self.assertEqual(stopgroups.sites(stops), {'A:1': 'A:1', 'A:2': 'A:1', 'D:1': 'D:1', 'D:2': 'D:1'})
+
+    def test_a_site_is_one_search_result_and_any_of_its_stop_ids_opens_and_plans_both_sides(self):
+        groups = {i: ['IJPP:1168869', 'MOKranj:1147'] for i in ('IJPP:1168869', 'MOKranj:1147')}
+        value = {'list': self.ZLATO, 'groups': groups, 'siteOf': stopgroups.sites(self.ZLATO),
+                 'sites': {'IJPP:1168869': ['IJPP:1168869', 'IJPP:1168870']}, 'siteNames': {'IJPP:1168869': 'Kranj Zlato polje P+R'}}
+        snap = mock.Mock(value=value)
+        with mock.patch.object(sources.stops, 'get', return_value=snap), mock.patch.object(sources.stops, 'peek', return_value=snap):
+            self.assertEqual([(p['stopId'], p['latitude']) for p in sources.search_stations('Zlato polje', 10)], [('IJPP:1168869', 46.24991)])
+            for saved in ('IJPP:1168870', 'MOKranj:1147'):  # a saved station or old link: the other pole, a merged-away id
+                self.assertEqual(sources.board_poles(saved), ['IJPP:1168869', 'IJPP:1168870'])
+            self.assertEqual(sources.board_poles('IJPP:9'), ['IJPP:9'])
+            picked = {'name': 'Kranj Zlato polje P+R', 'stopId': 'IJPP:1168870', 'latitude': 46.25052, 'longitude': 14.34611}
+            self.assertEqual(journeys.site_stops(picked), {'IJPP:1168869', 'IJPP:1168870', 'MOKranj:1147'})
+            self.assertIn('coordinate', journeys._location(picked)['location'])  # OTP may use either side
 
 
 def way(*degrees: float) -> list[tuple[float, float]]:

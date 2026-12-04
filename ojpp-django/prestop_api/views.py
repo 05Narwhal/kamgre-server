@@ -617,8 +617,10 @@ def alerts(request):
     horizon = time.time() + (ALERT_HORIZON if stop_id or route_id else ALERT_LIST_HORIZON)
     items = [a for a in sources.alerts(language(request)) if a['_from'] <= horizon]
     if stop_id:
-        serving = sources.stops.get().value['routes'].get(stop_id, set())
-        members = set(sources.stop_group(stop_id))
+        poles = sources.site_poles(stop_id)  # the station page is the whole site, both sides of the road
+        routes = sources.stops.get().value['routes']
+        serving = set().union(*(routes.get(p, set()) for p in poles), routes.get(stop_id, set()))
+        members = {m for p in poles for m in sources.stop_group(p)} | {stop_id}
         items = [a for a in items if members & set(a['stopIds']) or serving & set(a['routeIds'])]
     if route_id:
         items = [a for a in items if route_id in a['routeIds']]

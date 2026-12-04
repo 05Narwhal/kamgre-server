@@ -28,7 +28,7 @@ import time
 from pathlib import Path
 from typing import Iterable, Optional
 
-from . import geometry
+from . import geometry, stopgroups
 
 logger = logging.getLogger(__name__)
 
@@ -193,6 +193,21 @@ def osm_poles() -> list[tuple[float, float]]:
         except (OSError, ValueError, KeyError):
             _osm['poles'] = []
     return _osm['poles']
+
+
+BARRIERS = DATA / 'stop_barriers.json'
+_barriers: dict = {'index': None}
+
+
+def barriers() -> dict:
+    """Rivers and motorways between stops (scripts/build-stop-barriers.py), indexed for stopgroups.crosses, read once;
+    none when the file is missing."""
+    if _barriers['index'] is None:
+        try:
+            _barriers['index'] = stopgroups.barrier_index(json.loads(BARRIERS.read_text(encoding='utf-8'))['lines'])
+        except (OSError, ValueError, KeyError):
+            _barriers['index'] = {}
+    return _barriers['index']
 
 
 def replacement_stops(station_ids: Iterable[str]) -> list[dict]:
