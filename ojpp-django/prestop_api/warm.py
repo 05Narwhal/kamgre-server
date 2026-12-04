@@ -9,7 +9,8 @@ request arrived in the last `ACTIVE` seconds: an idle server leaves the public O
 import logging
 import threading
 import time
-from datetime import timedelta
+from datetime import datetime, timedelta
+from typing import Optional
 
 logger = logging.getLogger(__name__)
 
@@ -20,10 +21,21 @@ _started = threading.Lock()
 _last_request = 0.0
 
 
-def touch():
-    """Called on every API request: notes the activity and starts the thread once per process."""
+PROBE_FROM = 5  # local hour: a health check keeps the caches warm from 05:00 to midnight only (Julian, 4 Dec 2026)
+
+
+def probe_counts(now: Optional[datetime] = None) -> bool:
+    """Whether a health check (the watchdog's, every 2 min) counts as use now. Real requests always do."""
+    from .supplement import LOCAL
+    return (now or datetime.now(LOCAL)).hour >= PROBE_FROM
+
+
+def touch(probe: bool = False):
+    """Called on every API request: notes the activity and starts the thread once per process.
+    `probe`: a health check, which notes activity only from 05:00 local (else the night's warming would never stop)."""
     global _last_request
-    _last_request = time.time()
+    if not probe or probe_counts():
+        _last_request = time.time()
     if _started.acquire(blocking=False):
         threading.Thread(target=_run, daemon=True, name='prestop-warm').start()
 

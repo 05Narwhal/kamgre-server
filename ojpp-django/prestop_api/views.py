@@ -71,7 +71,7 @@ def api(view):
     @wraps(view)
     def wrapper(request, *args, **kwargs):
         if settings.PRESTOP_WARM:
-            warm.touch()
+            warm.touch(probe=request.path.rstrip('/').endswith('/health'))
         try:
             return view(request, *args, **kwargs)
         except ApiError as e:

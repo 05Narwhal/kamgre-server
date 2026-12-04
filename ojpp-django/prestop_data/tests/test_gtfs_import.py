@@ -3,6 +3,7 @@ import zipfile
 from datetime import date, time
 
 from django.contrib.gis.geos import Point
+from django.db import connection
 from django.test import TestCase
 from django.utils import timezone
 
@@ -86,6 +87,31 @@ class GtfsImportTest(TestCase):
         self.assertEqual(Schedule.objects.count(), 1)
         self.assertEqual(Operator.objects.count(), 1)
         self.assertEqual(VehicleLocation.objects.get().trip_id, trip.id)
+
+    def row_versions(self):
+        """Every imported row's Postgres row version: it changes when the row is rewritten, even with the same value."""
+        out = {}
+        with connection.cursor() as c:
+            for table in ('ojpp_common_trip', 'ojpp_common_route', 'ojpp_common_stop', 'ojpp_common_stoplocation', 'ojpp_common_schedule'):
+                c.execute(f'SELECT id, xmin::text FROM {table}')
+                out[table] = dict(c.fetchall())
+        return out
+
+    def test_a_reimport_writes_only_the_rows_that_changed(self):
+        run_import(BASE)
+        before = self.row_versions()
+        counts = run_import(BASE)
+        self.assertEqual(self.row_versions(), before)  # no row was rewritten: trips, routes, stops, schedules
+        self.assertEqual((counts['trip_updated'], counts['trip_unchanged']), (0, 2))
+        self.assertEqual(counts['stop_updated'], 0)
+        headsign = dict(BASE, **{'trips.txt': BASE['trips.txt'].replace('700,10,9001,Ljubljana,s1', '700,10,9001,Ljubljana AP,s1')})
+        counts = run_import(headsign)
+        self.assertEqual((counts['trip_updated'], counts['trip_unchanged']), (1, 1))
+        self.assertEqual(Trip.objects.get(ijpp_id=9001).headsign, 'Ljubljana AP')
+        moved = dict(BASE, **{'shapes.txt': BASE['shapes.txt'].replace('46.0569,14.5103,2', '46.0570,14.5103,2')})
+        counts = run_import(moved)
+        self.assertEqual(counts['trip_updated'], 1)  # only the trip that has the shape
+        self.assertEqual(Trip.objects.get(ijpp_id=9001).geometry.coords[-1], (14.5103, 46.057))
 
     def test_trips_leaving_the_feed_are_deactivated_not_deleted(self):
         run_import(BASE)

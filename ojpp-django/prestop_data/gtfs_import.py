@@ -17,7 +17,10 @@ from datetime import date, datetime, time, timedelta
 from typing import Dict, Iterable, Iterator, List, Optional
 
 from django.contrib.gis.geos import LineString, Point
+from django.contrib.gis.db.models import GeometryField
 from django.db import connection, transaction
+from django.db.models import BinaryField, CharField, F, Func
+from hashlib import md5
 
 from ojpp_common.models import (
     Operator, Route, RouteGroup, Schedule, Stop, StopLocation, StopTime, TimetableException, Trip,
@@ -71,6 +74,30 @@ def _int_or_none(value: str) -> Optional[int]:
 def _chunks(items: list, size: int = BATCH) -> Iterator[list]:
     for i in range(0, len(items), size):
         yield items[i:i + size]
+
+
+def _stored_equal(model, objs: list, fields: List[str]) -> set:
+    """pks of `objs` (with pk set) whose stored `fields` already equal the object's, so a re-import of an unchanged
+    feed writes nothing: `ojpp_common_trip` took 10.7 M updates for 0.26 M rows, geometries included, each time a
+    feed's hash changed. Geometries are compared by an md5 of their EWKB worked out in the database (nothing big
+    comes back); a pair that does not compare equal is simply written, as before."""
+    meta = model._meta
+    plain = [meta.get_field(f) for f in fields if not isinstance(meta.get_field(f), GeometryField)]
+    geo = [meta.get_field(f) for f in fields if isinstance(meta.get_field(f), GeometryField)]
+    same = set()
+    for chunk in _chunks(objs, 2000):
+        by_pk = {o.pk: o for o in chunk}
+        qs = model._default_manager.filter(pk__in=list(by_pk))
+        for g in geo:
+            qs = qs.annotate(**{f'_h_{g.name}': Func(Func(F(g.name), function='ST_AsEWKB', output_field=BinaryField()),
+                                                      function='md5', output_field=CharField())})
+        for row in qs.values_list('pk', *[f.attname for f in plain], *[f'_h_{g.name}' for g in geo]):
+            obj = by_pk[row[0]]
+            if all(getattr(obj, f.attname) == v for f, v in zip(plain, row[1:1 + len(plain)])) and all(
+                    (None if getattr(obj, g.attname) is None else md5(bytes(getattr(obj, g.attname).ewkb)).hexdigest()) == h
+                    for g, h in zip(geo, row[1 + len(plain):])):
+                same.add(row[0])
+    return same
 
 
 class GtfsArchive:
@@ -139,6 +166,8 @@ class GtfsImporter:
                 to_update.append(obj)
             else:
                 to_create.append((gid, obj))
+        unchanged = _stored_equal(model, to_update, fields)
+        to_update = [obj for obj in to_update if obj.pk not in unchanged]
         for chunk in _chunks(to_update):
             model.objects.bulk_update(chunk, fields)
         created = model.objects.bulk_create([obj for _, obj in to_create], batch_size=BATCH)
@@ -147,6 +176,7 @@ class GtfsImporter:
         self._save_refs(kind, result)
         self.counts[f'{kind}_created'] += len(to_create)
         self.counts[f'{kind}_updated'] += len(to_update)
+        self.counts[f'{kind}_unchanged'] += len(unchanged)
         return result
 
     # -- tables -------------------------------------------------------------
@@ -365,7 +395,8 @@ class GtfsImporter:
         self.counts['stop_times_written'] = len(new_rows)
 
     def refresh_computed_fields(self):
-        """Fill the computed columns bulk writes bypass (trip name, route ends, stop location count)."""
+        """Fill the computed columns bulk writes bypass (trip name, route ends, stop location count). Each UPDATE touches
+        only rows whose value differs: Postgres writes a new row version for an identical value too."""
         trip_tbl, st_tbl, sl_tbl, stop_tbl, route_tbl, ref_tbl = (
             m._meta.db_table for m in (Trip, StopTime, StopLocation, Stop, Route, GtfsRef))
         with connection.cursor() as c:
@@ -382,6 +413,7 @@ class GtfsImporter:
                 )
                 UPDATE {trip_tbl} t SET name = left(ends.first_name || ' - ' || ends.last_name, 300)
                 FROM ends WHERE t.id = ends.trip_id
+                  AND t.name IS DISTINCT FROM left(ends.first_name || ' - ' || ends.last_name, 300)
             ''', [self.feed.name])
             c.execute(f'''
                 WITH first_trip AS (
@@ -399,6 +431,7 @@ class GtfsImporter:
                 )
                 UPDATE {route_tbl} rt SET first_stop_id = ends.first_stop, last_stop_id = ends.last_stop
                 FROM ends WHERE rt.id = ends.route_id
+                  AND (rt.first_stop_id IS DISTINCT FROM ends.first_stop OR rt.last_stop_id IS DISTINCT FROM ends.last_stop)
             ''', [self.feed.name])
             c.execute(f'''
                 UPDATE {stop_tbl} s SET location_count = sub.n

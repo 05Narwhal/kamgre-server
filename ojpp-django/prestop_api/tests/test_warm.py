@@ -1,10 +1,11 @@
 import threading
 import time
+from datetime import datetime
 from unittest import mock
 
 from django.test import SimpleTestCase
 
-from prestop_api import mapping, scheduled, sources, stopservice, warm
+from prestop_api import mapping, scheduled, sources, stopservice, supplement, warm
 from prestop_api.upstream import Cached, Snapshot
 
 
@@ -83,3 +84,24 @@ class BoardTests(SimpleTestCase):
             t = time.time()
             self.assertEqual(sources.board('LPP:1', 'departure', int(t), 'sl'), [entry])
             self.assertLess(time.time() - t, 0.5)
+
+
+class HealthCheckWarmingTests(SimpleTestCase):
+    def test_a_health_check_keeps_the_caches_warm_only_from_five_local(self):
+        def at(hour, minute=0):
+            return datetime(2026, 12, 4, hour, minute, tzinfo=supplement.LOCAL)
+        self.assertFalse(warm.probe_counts(at(4, 59)))
+        self.assertTrue(warm.probe_counts(at(5)))
+        self.assertTrue(warm.probe_counts(at(23, 59)))
+        self.assertFalse(warm.probe_counts(at(0)))
+        with mock.patch.object(warm, '_started', mock.Mock(acquire=lambda blocking: False)):
+            warm._last_request = 0.0
+            with mock.patch.object(warm, 'probe_counts', return_value=False):
+                warm.touch(probe=True)
+                self.assertEqual(warm._last_request, 0.0)  # asleep: the check does not count
+                warm.touch()
+                self.assertGreater(warm._last_request, 0.0)  # a real request always does
+            warm._last_request = 0.0
+            with mock.patch.object(warm, 'probe_counts', return_value=True):
+                warm.touch(probe=True)
+                self.assertGreater(warm._last_request, 0.0)
