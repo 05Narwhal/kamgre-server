@@ -12,6 +12,9 @@
 - One job at a time, each task with its own Backoff; a challenge or an IP block holds every task back (the site is
   refusing us, not one page). A failed task goes to the back of the queue, so the one retry after a hold is another
   task's turn: no job's state stays as an old failure while one refused job takes every try.
+- An IP block paces itself (Loop): one probe per hold (the hold grows 1 h, 2 h, 4 h, 6 h with each refusal in a row),
+  and after a good probe the other tasks come back one by one, RETURN_GAP s apart, the boards last; a refusal on the
+  way back starts the holds again, longer.
 
 The board's station is told to the API as its IJPP stop ids: the board names it ("Ljubljana"), `StationIds` finds the
 railway stops of the feed with the same name (sz.station_key), once, from one OTP stops query kept for six hours.
@@ -44,6 +47,8 @@ SET_PAIRS = [(a, b) for x, y in (('42300', '43400'), ('42300', '42400'), ('42300
              for a, b in ((x, y), (y, x))]
 PAIRS_KEEP = 14  # days a train's ends seen in the live list stay searched (weekend-only trains come back within this)
 SETS_EVERY, SETS_FROM = 60, 1  # s between searches; local hour the night's run starts
+HOLDS = (3600, 2 * 3600, 4 * 3600, 6 * 3600)  # s an IP block holds every task: longer with each refusal in a row
+RETURN_GAP = 900  # s between one task coming back after a block and the next
 STATIONS_TTL = 6 * 3600
 STATIONS_RETRY = 300
 RAIL_STOPS_Q = '{ stops { gtfsId name lat lon routes { gtfsId mode agency { gtfsId } } } }'
@@ -268,6 +273,19 @@ class Loop:
                       Task('status', STATUS_EVERY, fetch_status, JOBS['status'], night=STATUS_EVERY),
                       Task('boards', BOARD_EVERY, self.boards, (), night=NIGHT_BOARD_EVERY, when=self._boards_wanted),
                       Task('sets', SETS_EVERY, self.sets, JOBS['sets'], night=SETS_EVERY, when=lambda wall: self.sets.wanted(self.store, wall))]
+        self.comeback = ['live', 'status', 'sets', 'boards']  # the order tasks return in after a block (the most requests last)
+        self.blocks = 0  # IP blocks in a row since the last full return
+        self.open: Optional[set] = None  # None: no block; else the tasks allowed to run (empty until a probe succeeds)
+        self.admit_at = 0.0
+
+    def _admit(self, now: float) -> None:
+        """After a block, one more task per RETURN_GAP; when every task is back and one has run well, the block is over."""
+        if self.open is None or not self.open or now < self.admit_at:
+            return
+        waiting = [name for name in self.comeback if name not in self.open]
+        if waiting:
+            self.open.add(waiting[0])
+            self.admit_at = now + RETURN_GAP
 
     def _boards_wanted(self, wall: float) -> bool:
         """Boards in service hours; at night only while the last live list had trains."""
@@ -276,7 +294,8 @@ class Loop:
     def step(self) -> Optional[str]:
         """Run the one task that is due first, if any; its name, or None."""
         now = self.clock()
-        due = [t for t in self.tasks if t.due(now, self.wall())]
+        self._admit(now)
+        due = [t for t in self.tasks if (self.open is None or not self.open or t.name in self.open) and t.due(now, self.wall())]
         if not due:
             return None
         task = min(due, key=lambda t: t.next_at)
@@ -287,8 +306,15 @@ class Loop:
             task.next_at = started  # behind every task that has waited longer
             for job in task.jobs or (self.boards.job,):
                 self.store.fail(job, e.kind)
-            held = [task] if e.kind not in ('challenge', 'blocked') else self.tasks  # the site refuses us, not one page
-            delay = max(t.backoff.failed(e.kind, self.clock()) for t in held)
+            if e.kind == 'blocked':  # the site refuses us: every task waits, then one probe, then the return one by one
+                self.blocks += 1
+                delay = HOLDS[min(self.blocks - 1, len(HOLDS) - 1)]
+                self.open = set()
+                for t in self.tasks:
+                    t.backoff.until = self.clock() + delay
+            else:
+                held = [task] if e.kind != 'challenge' else self.tasks  # a challenge is the site's, not one page's
+                delay = max(t.backoff.failed(e.kind, self.clock()) for t in held)
             logger.warning('SŽ site %s: %s; waiting %d s', task.name, e, delay)
         except Exception as e:  # noqa: BLE001 - a bug in one job must not stop the others
             logger.exception('SŽ site %s failed: %r', task.name, e)
@@ -299,6 +325,12 @@ class Loop:
         else:
             task.backoff.ok()
             task.next_at = started + task.interval(self.wall())
+            if self.open is not None:
+                if not self.open:  # the probe was let in: its task is back, the others follow one by one
+                    self.open.add(task.name)
+                    self.admit_at = self.clock() + RETURN_GAP
+                elif all(name in self.open for name in self.comeback):
+                    self.open, self.blocks = None, 0  # everyone is back and one has run well since: the block is over
             logger.debug('SŽ site %s: %s in %.1f s', task.name, summary, self.clock() - started)
         return task.name
 

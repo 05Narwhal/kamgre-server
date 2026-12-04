@@ -222,7 +222,9 @@ keep zamudil's, and with no list of today zamudil's alone count; `PRESTOP_SZSITE
 At night (00:30–04:30) live trains are read every 2 minutes and the boards only while trains run.
 
 **When SŽ refuses.** A 403 with no check to pass (Cloudflare's block page, 1020/1015, 429) holds every job for an hour; then
-one job gets one try, each in its turn. We do not work around a block. The fallbacks carry the data (delays: the combined
+one job gets one try, each in its turn (a refusal doubles the next hold: 1, 2, 4, then 6 hours at most). After a good try
+the other jobs come back one by one, 15 minutes apart, the station boards last; a refusal on the way back starts the
+holds again, longer. We do not work around a block. The fallbacks carry the data (delays: the combined
 GTFS-RT trip updates; notices: SŽ's news feed; works, train sets: zamudil.si, the sets only while it lists any for today;
 tracks: each train's usual track), and `server:top` shows such
 a row as a warning, "on fallback: …"; it is red only when the fallback is down too. Seen from 2 Dec 2026 on the VM through

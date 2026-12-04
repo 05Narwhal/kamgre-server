@@ -29,14 +29,30 @@ from datetime import datetime, time, timedelta
 from ojpp_common.models import *
 
 
-async def lpp_request(path, params=None):
-    resp = requests.get(f'https://lpp.ojpp.derp.si/api/{path}', params=params)
+def _get(path, params):
+    resp = requests.get(f'https://lpp.ojpp.derp.si/api/{path}', params=params, timeout=(5, 30))
     resp.raise_for_status()
     return resp.json()
 
 
+async def lpp_request(path, params=None):
+    # In a thread with a timeout: a plain requests.get here stopped the whole scheduler's loop while it waited.
+    return await asyncio.to_thread(_get, path, params)
+
+
 def guess_trip_id(bus):
     return None
+
+
+_vehicle_ids: dict[str, int] = {}  # lpp_id -> Vehicle.id, so a bus is looked up once per process, not every 10 s
+_written: dict[int, tuple] = {}  # Vehicle.id -> (time, x, y, bearing) of the report last stored
+
+
+def unwritten(rows: list[tuple[tuple, dict]]) -> list[dict]:
+    """The location rows whose report is not the one already stored for their vehicle. A bus reports every 15-54 s and
+    this job reads every 10 s, so most reads repeated the stored row: the upsert rewrote it unchanged (4 updates per
+    insert in the table's statistics, 4 Dec 2026)."""
+    return [row for key, row in rows if _written.get(row['vehicle_id']) != key]
 
 
 async def lpp_update_locations():
@@ -46,32 +62,40 @@ async def lpp_update_locations():
 
     buses = await lpp_request('bus/bus-details?trip-info=1')
 
-    locations = []
+    rows = []
     for bus in buses['data']:
         # TODO: skip inactive buses
-        vehicle, _ = await Vehicle.objects.aget_or_create(
-            lpp_id=bus['bus_unit_id'],
-            defaults=dict(
-                operator=operator,
-                plate=bus['name'],
-                vin=bus['vin'],
+        vehicle_id = _vehicle_ids.get(bus['bus_unit_id'])
+        if vehicle_id is None:
+            vehicle, _ = await Vehicle.objects.aget_or_create(
+                lpp_id=bus['bus_unit_id'],
+                defaults=dict(
+                    operator=operator,
+                    plate=bus['name'],
+                    vin=bus['vin'],
+                )
             )
-        )
+            vehicle_id = _vehicle_ids[bus['bus_unit_id']] = vehicle.id
         #trip, _ = await Trip.objects.aget_or_create(
         #    lpp_id=bus['trip_id'],
         #    operator=operator,
         #)
-        locations.append(dict(
-            vehicle_id=vehicle.id,
+        when = isoparse(bus['timestamp'])
+        rows.append(((when, bus['coordinate_x'], bus['coordinate_y'], bus['cardinal_direction']), dict(
+            vehicle_id=vehicle_id,
             trip_id=guess_trip_id(bus),
             bearing=bus['cardinal_direction'],
             location=Point(
                 bus['coordinate_x'],
                 bus['coordinate_y'],
             ),
-            time=isoparse(bus['timestamp']),
-        ))
-    await sync_to_async(VehicleLocation.objects.on_conflict(['vehicle_id', 'time'], ConflictAction.UPDATE).bulk_insert)(locations)
+            time=when,
+        )))
+    locations = unwritten(rows)
+    if locations:
+        await sync_to_async(VehicleLocation.objects.on_conflict(['vehicle_id', 'time'], ConflictAction.UPDATE).bulk_insert)(locations)
+    for key, row in rows:  # only after the write went through: a failed one is tried again on the next read
+        _written[row['vehicle_id']] = key
 
     pass
 

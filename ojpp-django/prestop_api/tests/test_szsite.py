@@ -435,17 +435,68 @@ class JobTests(SimpleTestCase):
         self.assertTrue(all(not t.backoff.due(now[0] + 59) for t in loop.tasks))
         self.assertIsNone(loop.step())
 
+    def paced_loop(self):
+        """A loop whose tasks are mocks: `runs[name]` is called when the task runs, `now[0]` is the clock."""
+        now = [1000.0]
+        loop = jobs.Loop(mock.Mock(), self.store, self.ids(), clock=lambda: now[0], wall=lambda: T0)
+        runs = {}
+        for t in loop.tasks:
+            t.when = None
+            runs[t.name] = t.run = mock.Mock(return_value={})
+        return loop, runs, now
+
     def test_the_try_after_a_hold_goes_to_the_next_task(self):
         # 4 Dec: one refused job took the only try of every hour, so notices stayed "down" from a restart for 8 hours.
-        fake = mock.Mock()
-        fake.ajax.side_effect = fake.get.side_effect = SiteError('blocked', 'HTTP 403')
-        now = [1000.0]
-        loop = jobs.Loop(fake, self.store, self.ids(), clock=lambda: now[0], wall=lambda: T0)
+        loop, runs, now = self.paced_loop()
+        for run in runs.values():
+            run.side_effect = SiteError('blocked', 'HTTP 403')
         tried = []
-        for _ in range(4):
+        for hold in jobs.HOLDS:
             tried.append(loop.step())
-            now[0] += 3601
+            now[0] += hold + 1
         self.assertEqual(tried, ['live', 'status', 'boards', 'sets'])
+
+    def test_a_block_holds_longer_each_time_up_to_six_hours_with_one_probe_per_hold(self):
+        loop, runs, now = self.paced_loop()
+        for run in runs.values():
+            run.side_effect = SiteError('blocked', 'HTTP 403')
+        held = []
+        for _ in range(6):
+            self.assertIsNotNone(loop.step())
+            held.append(max(t.backoff.until for t in loop.tasks) - now[0])
+            now[0] += held[-1] - 1
+            self.assertIsNone(loop.step())  # one second short of the hold: nothing runs
+            now[0] += 1
+        self.assertEqual(held, [3600, 7200, 14400, 21600, 21600, 21600])
+        self.assertEqual(sum(r.call_count for r in runs.values()), 6)
+
+    def test_after_a_good_probe_the_tasks_come_back_one_by_one_the_boards_last(self):
+        loop, runs, now = self.paced_loop()
+        runs['live'].side_effect = SiteError('blocked', 'HTTP 403')
+        self.assertEqual(loop.step(), 'live')
+        now[0] += 3601
+        runs['live'].side_effect = None
+        order = [loop.step()]  # the probe: live went to the back of the queue, so status is the next task's turn
+        for _ in range(8):  # live runs again every 30 s; each other task joins when RETURN_GAP has passed
+            now[0] += jobs.RETURN_GAP
+            order += [loop.step() for _ in range(6)]
+        self.assertEqual(order[0], 'status')
+        first_run = [n for n in dict.fromkeys(o for o in order if o)]
+        self.assertEqual(first_run, ['status', 'live', 'sets', 'boards'])
+        self.assertIsNone(loop.open)  # all back and well: the block is over
+        self.assertEqual(loop.blocks, 0)
+
+    def test_a_refusal_on_the_way_back_starts_the_holds_again_longer(self):
+        loop, runs, now = self.paced_loop()
+        runs['live'].side_effect = SiteError('blocked', 'HTTP 403')
+        loop.step()
+        now[0] += 3601
+        self.assertEqual(loop.step(), 'status')  # the probe is let in
+        now[0] += jobs.RETURN_GAP
+        self.assertEqual([loop.step(), loop.step()], ['live', None])  # live is next to come back, and is refused again
+        self.assertEqual(loop.blocks, 2)
+        self.assertEqual(loop.open, set())
+        self.assertAlmostEqual(max(t.backoff.until for t in loop.tasks) - now[0], 7200)
 
     def test_a_failed_once_run_is_recorded_under_its_jobs(self):
         # /status and /health read the job names (active_trains, notices, ...), as the loop records them, not the task names.
