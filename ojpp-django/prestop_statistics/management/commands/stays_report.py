@@ -47,6 +47,24 @@ def why(write) -> None:
                             else 'seen under 2 days' if st.days < stays.LIKELY_DAYS else 'same previous trip under 70 %'] += 1
         elif o.origin == stays.CONTINUES:
             reasons[o.feed]['shown ' + shown] += 1
+    across: dict[str, list] = defaultdict(list)  # (days, share, hit, continued-but-not-shown): the record across stop patterns
+    for hist in groups.values():
+        for i, o in enumerate(hist):
+            opened = opens.get(o.feed)
+            prior = [p for p in hist[:i] if p.day < o.day]
+            if o.origin is None or not opened or o.day < opened or not prior:
+                continue
+            exact = stays.stats(prior)
+            lvl = stays.level(exact, min_days.get(o.feed, stays.SURE_DAYS))
+            known = [p.prev[:2] if p.origin == stays.CONTINUES else p.origin for p in prior if p.origin]
+            if not known:
+                continue
+            top, n = Counter(known).most_common(1)[0]
+            if top == stays.DEPOT or len(known) < stays.LIKELY_DAYS or n / len(known) < stays.LIKELY_SHARE:
+                continue
+            if (lvl and (top != exact.top[:2] or exact.pattern == o.key[2])) or (not lvl and exact.days >= stays.LIKELY_DAYS):
+                continue
+            across[o.feed].append((len(known), n / len(known), (o.prev[:2] if o.origin == stays.CONTINUES else o.origin) == top, not lvl))
     write(f'Today {today}. Departures that continued after the gate opened, and what the record before them said.')
     for feed in sorted(days):
         write(f'\n{feed}: min_days for sure {min_days.get(feed)}; capped at likely by a live-check miss: {feed in capped}')
@@ -60,6 +78,14 @@ def why(write) -> None:
                 hit = [x for st, x in rows if st.days >= d and st.share >= sh]
                 if hit:
                     write(f'  probably if days>={d:<2} share>={sh}: predicted {len(hit):>6}, right {sum(hit):>6}, Wilson lower bound {wilson(sum(hit), len(hit)):.3f}')
+
+        rows = across[feed]
+        write('  across stop patterns (what a changed or varying pattern leaves; days it would serve: pattern differs or nothing under the current one):')
+        for d in (2, 4, 8):
+            for sh in (0.7, 0.9):
+                hit = [x for dd, ss, x, _ in rows if dd >= d and ss >= sh]
+                if hit:
+                    write(f'    days>={d:<2} share>={sh}: predicted {len(hit):>6}, right {sum(hit):>6}, Wilson lower bound {wilson(sum(hit), len(hit)):.3f}, of them with nothing under the current pattern {sum(1 for dd, ss, x, nothing in rows if dd >= d and ss >= sh and nothing):>6}')
 
 
 def sample_sure(n: int, seed: int = 1) -> list[dict]:

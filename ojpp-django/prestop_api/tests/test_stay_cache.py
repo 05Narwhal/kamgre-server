@@ -70,6 +70,11 @@ class ColdStayTests(SimpleTestCase):
         self.assertIsNone(second['stayLevel'])
         self.assertEqual(dict(predictions.rejections), {'pattern-changed': 1})
 
+    def test_a_changed_pattern_with_the_record_across_patterns_shows_probably_never_sure(self):
+        second, _ = self.build(table(learned_row(across=True)), stops=(STOPS_1, ['IJPP:b', 'IJPP:x', 'IJPP:c']))
+        self.assertEqual((second['stayLevel'], second['stayCertainty']), ('likely', 'probably'))
+        self.assertEqual(dict(predictions.rejections), {})
+
     def test_another_previous_trip_is_refused_and_counted(self):
         second, _ = self.build(table(learned_row(prev_start=8 * 3600)))
         self.assertIsNone(second['stayLevel'])

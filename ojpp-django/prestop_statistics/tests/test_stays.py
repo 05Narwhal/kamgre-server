@@ -230,6 +230,37 @@ class ProbablyTests(TestCase):
         self.assertEqual(stays.model(hist, None, None)['certainty'], '')  # no setting yet
         self.assertEqual(stays.model(hist, 4, bars['IJPP'])['certainty'], 'sure')
 
+    def changed(self, starts, before, after):
+        obs = []
+        for i in range(starts):
+            for k, day in enumerate(workdays(before + after)):
+                obs.append(stays.Obs(day, 'IJPP', ('IJPP:B', 1000 + i, 'p1' if k < before else 'p2'), stays.CONTINUES, ('IJPP:A', 500 + i, 'p0'), prev_end=1000))
+        return stays.histories(obs)
+
+    def test_a_new_stop_pattern_keeps_the_stay_at_probably_across_patterns(self):
+        groups = self.changed(25, 8, 4)
+        opens = {'IJPP': TODAY - timedelta(days=40)}
+        loose = stays.tune_loose(groups, opens, {'IJPP': None})
+        self.assertEqual(loose, {'IJPP': (2, 0.7)})
+        hist = next(iter(groups.values()))[:9]  # eight days under p1, the first under p2
+        m = stays.model(hist, None, None, loose['IJPP'])
+        self.assertEqual((m['level'], m['certainty'], m['across'], m['prev_route_id'], m['prev_pattern']), ('likely', 'probably', True, 'IJPP:A', 'p0'))
+        self.assertFalse(stays.model(hist, None, None, None)['across'])  # no setting yet: nothing across patterns
+        self.assertEqual(stays.model(hist, None, None, None)['level'], '')  # and the new pattern's one day gives nothing
+
+    def test_fresh_evidence_from_the_depot_under_the_new_pattern_is_not_overruled(self):
+        hist = next(iter(self.changed(1, 8, 3).values()))
+        for o in hist[8:]:
+            o.origin, o.prev = stays.DEPOT, None  # the new pattern's days start from the depot
+        m = stays.model(hist, None, None, (2, 0.7))
+        self.assertEqual((m['across'], m['origin'], m['level']), (False, 'depot', ''))
+
+    def test_across_patterns_never_names_another_previous_departure(self):
+        hist = next(iter(self.changed(1, 8, 1).values()))
+        other = stays.Obs(hist[-1].day, 'IJPP', ('IJPP:B', hist[-1].key[1], 'p2'), stays.CONTINUES, ('IJPP:C', 700, 'p0'), prev_end=1000)
+        m = stays.model(hist[:-1] + [other], None, None, (2, 0.7))
+        self.assertEqual(m['prev_route_id'], 'IJPP:A')  # the 8-of-9 record still names A, not today's C
+
     def test_too_little_evidence_gives_no_setting(self):
         self.assertEqual(stays.tune_probably(self.history(2, 6), {'IJPP': TODAY - timedelta(days=40)}, {'IJPP': None}), {'IJPP': None})
 

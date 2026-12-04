@@ -310,7 +310,8 @@ def stay_info(previous: dict, previous_meta: dict, leg: dict, meta: dict, walkin
     if None in patterns.values():
         _refuse('pattern-missing', leg)
         return None
-    if patterns[leg['tripId']] != d['pattern'] or patterns[previous['tripId']] != d['prev_pattern']:
+    across = patterns[leg['tripId']] != d['pattern'] or patterns[previous['tripId']] != d['prev_pattern']
+    if across and not d.get('across'):
         _refuse('pattern-changed', leg)
         return None  # another timetable: not what was learned
     if day == _service_day(time.time()):
@@ -323,7 +324,9 @@ def stay_info(previous: dict, previous_meta: dict, leg: dict, meta: dict, walkin
         if before and after and before != after:
             _refuse('vehicle-today', leg)
             return None  # today another vehicle runs it
-    return d['level'], d.get('certainty', '')
+    # Another stop pattern than the one learned, but the record across patterns names the same previous departure
+    # (stays.across_patterns): shown at `probably`, never `sure`.
+    return ('likely', 'probably') if across else (d['level'], d.get('certainty', ''))
 
 
 def _train_stay(previous: dict, leg: dict) -> Optional[tuple]:

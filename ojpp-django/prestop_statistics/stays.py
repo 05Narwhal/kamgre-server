@@ -82,6 +82,11 @@ class Obs:
     def outcome(self):
         return self.prev if self.origin == CONTINUES else self.origin
 
+    @property
+    def loose(self):
+        """The outcome without the previous trip's stop pattern."""
+        return self.prev[:2] if self.origin == CONTINUES else self.origin
+
 
 def _feed(trip_id: str) -> str:
     return trip_id.split(':', 1)[0]
@@ -227,12 +232,13 @@ class Stats:
     streak: int = 0      # the latest observations agreeing with `top`
 
 
-def stats(history: list[Obs]) -> Optional[Stats]:
-    """The departure's record under its current pattern (the latest observation's)."""
+def stats(history: list[Obs], loose: bool = False) -> Optional[Stats]:
+    """The departure's record under its current pattern (the latest observation's); `loose`: across every pattern, the
+    previous departure told by route and start only (what a changed or alternating stop pattern leaves of the record)."""
     if not history:
         return None
-    pattern = history[-1].key[2]
-    known = [o.outcome for o in history if o.key[2] == pattern and o.origin]
+    pattern = '' if loose else history[-1].key[2]
+    known = [o.loose if loose else o.outcome for o in history if (loose or o.key[2] == pattern) and o.origin]
     s = Stats(pattern, len(known))
     if known:
         s.top, n = Counter(known).most_common(1)[0]
@@ -276,18 +282,36 @@ def certainty(lvl: str, s: Optional[Stats], bar: Optional[tuple]) -> str:
     return 'sure' if lvl == 'sure' else 'probably' if lvl == 'likely' and meets(s, bar) else ''
 
 
-def model(history: list[Obs], min_days: Optional[int], bar: Optional[tuple] = None) -> dict:
+def across_patterns(history: list[Obs], s: Stats, lvl: str, loose_bar: Optional[tuple]) -> Optional[Stats]:
+    """The record across stop patterns when it names the departure's previous departure (route and start) with
+    "probably"'s certainty for the feed (tune_loose): the stay then also holds on a day the stop pattern differs from
+    the one learned (a timetable change, a trip whose stops vary), at `probably`. Without a row of its own (the record
+    under the current pattern is thin, under LIKELY_DAYS days) it makes the row; with one, it must name the same
+    previous departure. Fresh evidence under the current pattern that is not `likely` (say, from the depot) is not overruled."""
+    sl = stats(history, loose=True)
+    if not loose_bar or level(sl, None) != 'likely' or not meets(sl, loose_bar):
+        return None
+    return sl if (lvl and sl.top == s.top[:2]) or (not lvl and s.days < LIKELY_DAYS) else None
+
+
+def model(history: list[Obs], min_days: Optional[int], bar: Optional[tuple] = None, loose_bar: Optional[tuple] = None) -> dict:
     """What StayDeparture stores for one departure."""
     s = stats(history)
     lvl = level(s, min_days)
-    current = [o for o in history if o.key[2] == s.pattern]
-    origin = CONTINUES if lvl else DEPOT if s.top == DEPOT and s.days >= LIKELY_DAYS and s.share >= LIKELY_SHARE else 'unknown'
-    out = {'pattern': s.pattern, 'origin': origin, 'level': lvl, 'certainty': certainty(lvl, s, bar), 'days': s.days, 'share': round(s.share, 3),
+    across = across_patterns(history, s, lvl, loose_bar)
+    used = s if lvl else across or s
+    current = history if used is across else [o for o in history if o.key[2] == s.pattern]
+    origin = CONTINUES if lvl or across else DEPOT if s.top == DEPOT and s.days >= LIKELY_DAYS and s.share >= LIKELY_SHARE else 'unknown'
+    out = {'pattern': s.pattern, 'origin': origin, 'level': lvl or ('likely' if across else ''),
+           'certainty': certainty(lvl, s, bar) if lvl else ('probably' if across else ''), 'across': bool(across),
+           'days': used.days, 'share': round(used.share, 3),
            'prev_route_id': '', 'prev_start': None, 'prev_pattern': '', 'prev_end': None, 'absorb': None,
            'depot_delay': _median([o.start_delay for o in current if o.origin == DEPOT and o.start_delay is not None])}
-    if lvl:
-        same = [o for o in current if o.outcome == s.top]
-        out.update(prev_route_id=s.top[0], prev_start=s.top[1], prev_pattern=s.top[2], prev_end=round(statistics.median(o.prev_end for o in same)))
+    if lvl or across:
+        top = used.top if lvl else across.top + (None,)
+        same = [o for o in current if (o.outcome == used.top if lvl else o.loose == across.top)]
+        out.update(prev_route_id=top[0], prev_start=top[1], prev_pattern=top[2] if lvl else same[-1].prev[2],
+                   prev_end=round(statistics.median(o.prev_end for o in same)))
         # How much of a late arrival the layover takes up: the previous trip's end delay minus this one's start delay.
         absorbed = _median([o.prev_delay - o.start_delay for o in same if o.prev_delay is not None and o.prev_delay >= 60 and o.start_delay is not None])
         out['absorb'] = max(0, absorbed) if absorbed is not None else None
@@ -321,6 +345,18 @@ def tune(groups: dict[tuple, list[Obs]]) -> dict[str, Optional[int]]:
     return out
 
 
+def _best_setting(rows: list) -> Optional[tuple]:
+    """The (days, share) of the grid that covers the most of `rows` [(Stats, hit)] with a Wilson lower bound of
+    precision of at least PROBABLY_BOUND, None when none does."""
+    best, best_n = None, 0
+    for days in PROBABLY_DAYS:
+        for share in PROBABLY_SHARES:
+            hits = [hit for s, hit in rows if meets(s, (days, share))]
+            if len(hits) > best_n and wilson_lower(sum(hits), len(hits)) >= PROBABLY_BOUND:
+                best, best_n = (days, share), len(hits)
+    return best
+
+
 def tune_probably(groups: dict[tuple, list[Obs]], opens: dict[str, Optional[date]], min_days: dict[str, Optional[int]]) -> dict[str, Optional[tuple]]:
     """feed -> the (days, share) setting that makes the most `likely` departures "probably" while the Wilson lower bound
     of their backtest precision stays at PROBABLY_BOUND, None when no setting does. Each day is predicted only from the
@@ -333,16 +369,30 @@ def tune_probably(groups: dict[tuple, list[Obs]], opens: dict[str, Optional[date
             continue
         if level(s, min_days.get(o.feed, SURE_DAYS)) == 'likely':
             cases[o.feed].append((s, o.outcome == s.top))
-    out: dict[str, Optional[tuple]] = {}
-    for feed, rows in cases.items():
-        best, best_n = None, 0
-        for days in PROBABLY_DAYS:
-            for share in PROBABLY_SHARES:
-                hits = [hit for s, hit in rows if meets(s, (days, share))]
-                if len(hits) > best_n and wilson_lower(sum(hits), len(hits)) >= PROBABLY_BOUND:
-                    best, best_n = (days, share), len(hits)
-        out[feed] = best
-    return out
+    return {feed: _best_setting(rows) for feed, rows in cases.items()}
+
+
+def tune_loose(groups: dict[tuple, list[Obs]], opens: dict[str, Optional[date]], min_days: dict[str, Optional[int]]) -> dict[str, Optional[tuple]]:
+    """Like tune_probably, for the record across stop patterns (across_patterns). The cases are the days it would
+    serve: the day's stop pattern differs from the one learned before it, or the record under the current pattern gave
+    thin (under LIKELY_DAYS days); and, when it gave something, the record across patterns names the same previous
+    departure."""
+    cases: dict[str, list] = defaultdict(list)
+    for hist in groups.values():
+        for i, o in enumerate(hist):
+            opened = opens.get(o.feed)
+            if o.origin is None or not opened or o.day < opened:
+                continue
+            prior = [p for p in hist[:i] if p.day < o.day]
+            if not prior:
+                continue
+            exact = stats(prior)
+            lvl = level(exact, min_days.get(o.feed, SURE_DAYS))
+            sl = stats(prior, loose=True)
+            if level(sl, None) != 'likely' or (lvl and (sl.top != exact.top[:2] or exact.pattern == o.key[2])) or (not lvl and exact.days >= LIKELY_DAYS):
+                continue
+            cases[o.feed].append((sl, o.loose == sl.top))
+    return {feed: _best_setting(rows) for feed, rows in cases.items()}
 
 
 def _precision(hits: list[bool]) -> float:
@@ -396,6 +446,7 @@ def learn(day: date) -> dict:
     open_feeds = {f for f, d in opens.items() if d and d <= day}
     min_days = tune(groups)
     bars = tune_probably(groups, opens, min_days)
+    loose_bars = tune_loose(groups, opens, min_days)
     capped = demoted(day)
     for feed in capped & open_feeds:
         logger.warning('stays: %s had a wrong "sure" in the last %s days, so it is at most "likely"', feed, DEMOTE_DAYS)
@@ -404,7 +455,7 @@ def learn(day: date) -> dict:
         feed = hist[-1].feed
         if feed not in open_feeds:
             continue
-        m = model(hist, None if feed in capped else min_days.get(feed, SURE_DAYS), bars.get(feed))
+        m = model(hist, None if feed in capped else min_days.get(feed, SURE_DAYS), bars.get(feed), loose_bars.get(feed))
         if m['origin'] == 'unknown' and m['depot_delay'] is None:
             continue
         rows.append(StayDeparture(kind=kind, feed=feed, route_id=route_id, start=start, learned_on=day, **m))
@@ -412,7 +463,7 @@ def learn(day: date) -> dict:
         StayDeparture.objects.all().delete()
         StayDeparture.objects.bulk_create(rows, batch_size=2000)
     levels = Counter(r.level or r.origin for r in rows)
-    return {'feeds': sorted(open_feeds), 'departures': len(rows), **levels, 'probably': sum(r.certainty == 'probably' for r in rows), 'minDays': min_days, 'bars': bars,
+    return {'feeds': sorted(open_feeds), 'departures': len(rows), **levels, 'probably': sum(r.certainty == 'probably' for r in rows), 'minDays': min_days, 'bars': bars, 'looseBars': loose_bars, 'acrossPatterns': sum(r.across for r in rows),
             'gate': {f: d.isoformat() if d else None for f, d in opens.items()}}
 
 
@@ -426,11 +477,12 @@ def check(day: date) -> dict:
     tally: dict[tuple, list] = defaultdict(lambda: [0, 0])
     for o in observations({f: {day} for f in feeds}, learn_depots(since, until), feeds_seen_between(since, until)):
         r = stored.get(o.key[:2])
-        if not r or r.pattern != o.key[2] or o.origin is None:
+        if not r or (r.pattern != o.key[2] and not r.across) or o.origin is None:
             continue
-        hit = o.outcome == (r.prev_route_id, r.prev_start, r.prev_pattern)
-        tally[(o.feed, r.level)][0 if hit else 1] += 1
-        if not hit and r.level == 'sure':
+        hit = o.outcome == (r.prev_route_id, r.prev_start, r.prev_pattern) if r.pattern == o.key[2] else o.loose == (r.prev_route_id, r.prev_start)
+        shown = r.level if r.pattern == o.key[2] else 'likely'  # on another stop pattern a stay is shown at probably, never sure
+        tally[(o.feed, shown)][0 if hit else 1] += 1
+        if not hit and shown == 'sure':
             logger.warning('stays: "sure" missed on %s: %s %s after %s %s, the vehicle did %s', day, r.route_id, r.start, r.prev_route_id, r.prev_start, o.outcome)
     for (feed, lvl), (hits, misses) in tally.items():
         StayCheck.objects.update_or_create(day=day, feed=feed, level=lvl, defaults={'hits': hits, 'misses': misses})
@@ -461,7 +513,7 @@ def learned_version() -> tuple:
     return got['day'], got['rows']
 
 
-FIELDS = ('route_id', 'kind', 'start', 'pattern', 'origin', 'level', 'certainty', 'prev_route_id', 'prev_start', 'prev_pattern', 'prev_end',
+FIELDS = ('route_id', 'kind', 'start', 'pattern', 'origin', 'level', 'certainty', 'across', 'prev_route_id', 'prev_start', 'prev_pattern', 'prev_end',
           'absorb', 'depot_delay')
 
 

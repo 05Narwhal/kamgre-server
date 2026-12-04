@@ -113,6 +113,7 @@ class StayDeparture(models.Model):
     origin = models.CharField(max_length=10)
     level = models.CharField(max_length=6, blank=True, default='')  # 'sure', 'likely' or ''
     certainty = models.CharField(max_length=8, blank=True, default='')  # 'sure', 'probably' (stays.tune_probably) or ''
+    across = models.BooleanField(default=False)  # the record across stop patterns names the same previous departure: holds under another pattern too, at probably
     prev_route_id = models.CharField(max_length=200, blank=True, default='')
     prev_start = models.IntegerField(null=True)
     prev_pattern = models.CharField(max_length=16, blank=True, default='')
