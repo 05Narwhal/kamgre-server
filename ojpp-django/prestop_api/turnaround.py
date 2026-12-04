@@ -52,10 +52,34 @@ def buses_into(route_id: str, name: str, day, now: float, live: dict[str, dict])
         # the vehicle must be on that very trip now (a vehicle already past it, or on another trip, is not turning around)
         if not row or not v or v.get('tripId') != run['trip_id'] or v['routeId'] == route_id:
             continue
+        certainty = _same_stops(route_id, day, row, run['trip_id'])
+        if not certainty:
+            continue
         slack = row['absorb'] if row['absorb'] is not None else row['start'] - (row['prev_end'] or row['start'])
         delay = None if v.get('delaySeconds') is None else max(0, v['delaySeconds'] - max(0, slack or 0))
-        out.append(_copy(v, route_id, name, _midnight(day) + row['start'], _counts(row), delay))
+        out.append(_copy(v, route_id, name, _midnight(day) + row['start'], certainty, delay))
     return out
+
+
+def _same_stops(route_id: str, day, row: dict, previous_trip_id: str) -> Optional[str]:
+    """The certainty to show for a learned bus stay, or None when the boards would refuse it (predictions.stay_info): both
+    trips must still have the stops they were learned with, unless the row also holds across patterns (then 'probably').
+    The next trip is found in the line's own day (the page asking has just loaded it); a trip or pattern not known
+    counts as a refusal."""
+    from . import trips
+    line = trips.load_line(route_id, day) or {}
+    midnight = _midnight(day)
+    next_trip = next((d['tripId'] for p in line.get('patterns') or [] for d in p.get('departures') or []
+                      if round(datetime.fromisoformat(d['departure']).timestamp() - midnight) == row['start']), None)
+    if not next_trip:
+        return None
+    patterns = predictions.trip_patterns([next_trip, previous_trip_id])
+    if None in patterns.values():
+        return None
+    across = patterns[next_trip] != row['pattern'] or patterns[previous_trip_id] != row['prev_pattern']
+    if across and not row.get('across'):
+        return None
+    return 'probably' if across else _counts(row)
 
 
 def trains_into(route_id: str, name: str, day, live: dict[str, dict]) -> list[dict]:

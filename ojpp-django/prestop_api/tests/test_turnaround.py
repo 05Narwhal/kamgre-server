@@ -16,7 +16,7 @@ NOW = MIDNIGHT + 9 * 3600 + 55 * 60
 
 def stay(**overrides):
     return {'route_id': 'IJPP:r2', 'kind': day_kind(DAY), 'start': START_2, 'origin': 'continues', 'level': 'likely', 'certainty': 'probably',
-            'prev_route_id': 'IJPP:r', 'prev_start': START_1, 'prev_end': 10 * 3600 + 20 * 60, 'absorb': 120, **overrides}
+            'prev_route_id': 'IJPP:r', 'prev_start': START_1, 'prev_end': 10 * 3600 + 20 * 60, 'absorb': 120, 'pattern': 'P2', 'prev_pattern': 'P1', 'across': False, **overrides}
 
 
 def bus(**overrides):
@@ -30,8 +30,9 @@ class BusTurnaroundTests(TestCase):
         VehicleTrip.objects.create(service_date=DAY, trip_id='IJPP:t1', vehicle_id='IJPP:v1', route_id='IJPP:r', start=START_1, end=10 * 3600 + 20 * 60,
                                    first_seen=seen, last_seen=seen)
 
-    def found(self, row, live=None):
-        with mock.patch.object(predictions, 'learned_table', return_value={('IJPP:r2', day_kind(DAY)): {START_2: row}}):
+    def found(self, row, live=None, patterns=None):
+        line = {'patterns': [{'departures': [{'tripId': 'IJPP:t2', 'departure': '2026-12-07T10:22:00+01:00'}]}]}
+        with mock.patch.object(predictions, 'learned_table', return_value={('IJPP:r2', day_kind(DAY)): {START_2: row}}),                 mock.patch('prestop_api.trips.load_line', return_value=line),                 mock.patch.object(predictions, 'trip_patterns', return_value=patterns or {'IJPP:t2': 'P2', 'IJPP:t1': 'P1'}):
             return turnaround.buses_into('IJPP:r2', '2', DAY, NOW, live or {'IJPP:v1': bus()})
 
     def test_a_bus_on_the_previous_trip_is_listed_with_the_delay_it_would_carry(self):
@@ -42,6 +43,21 @@ class BusTurnaroundTests(TestCase):
 
     def test_a_bus_that_is_not_on_that_trip_now_is_left_out(self):
         self.assertEqual(self.found(stay(), {'IJPP:v1': bus(tripId='IJPP:t0')}), [])
+
+    def test_a_stay_the_boards_would_refuse_on_a_changed_stop_pattern_is_left_out_unless_it_holds_across_patterns(self):
+        changed = {'IJPP:t2': 'P9', 'IJPP:t1': 'P1'}
+        self.assertEqual(self.found(stay(), patterns=changed), [])
+        self.assertEqual(self.found(stay(across=True), patterns=changed)[0]['continuesInto']['certainty'], 'probably')
+        self.assertEqual(self.found(stay(), patterns={'IJPP:t2': None, 'IJPP:t1': 'P1'}), [])  # not known (yet): not shown
+
+    def test_the_list_through_vehicles_into_sorts_by_departure_and_asks_buses_for_a_bus_line(self):
+        turnaround._memo.clear()
+        route = {'mode': 'BUS', 'shortName': '2'}
+        with mock.patch('prestop_api.sources.routes') as routes, mock.patch.object(turnaround, '_live', return_value={}),                 mock.patch.object(turnaround, 'buses_into', return_value=[bus(continuesInto={'departure': 'b'}), bus(id='IJPP:v2', continuesInto={'departure': 'a'})]) as buses,                 mock.patch.object(turnaround, 'trains_into') as trains:
+            routes.get.return_value.value = {'IJPP:r2': route}
+            out = turnaround.vehicles_into('IJPP:r2', NOW)
+        self.assertEqual([v['id'] for v in out], ['IJPP:v2', 'IJPP:v1'])
+        self.assertTrue(buses.called and not trains.called)
 
     def test_an_uncalibrated_likely_stay_is_left_out_and_a_sure_one_kept(self):
         self.assertEqual(self.found(stay(certainty='')), [])
