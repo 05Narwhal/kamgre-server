@@ -76,3 +76,19 @@ class BayEnds(TestCase):
         self.assertEqual(pattern['geometry'][0], [placed[0]['lon'], placed[0]['lat']])
         self.assertEqual(pattern['stops'][0]['latitude'], round(bay['lat'], 6))
         self.assertNotIn('platform', pattern['stops'][0])  # a line page names no bay
+
+
+class BayFiveAtLjubljana(TestCase):
+    """L3: bay 5 shares bay 4's driveway (platform_bays.json), and a trip naming it starts on that point."""
+    def test_a_departure_for_bay_5_starts_on_the_driveway_of_bay_4(self):
+        real = platforms.read_bays()['ljubljana-ap']['bays']
+        row = {'time': '12:00', 'station': 'ljubljana-ap', 'destination': 'Kranj AP', 'bay': '5'}
+        with patch.object(platforms, 'overrides', lambda: [row]), patch.object(platforms, 'station_seen', lambda s: []):
+            departure = platforms.datetime(2026, 12, 7, 12, 0, tzinfo=platforms.LOCAL).timestamp()
+            stops, bay = platforms.place([stop('IJPP:1168813', 'Ljubljana AP', 46.058, 14.514), stop(OTHER, 'Kranj AP', 46.24, 14.35)], departure, 'Kranj AP')
+        self.assertEqual((bay['ref'], bay['lat'], bay['lon']), ('5', real['4']['lat'], real['4']['lon']))
+        self.assertEqual(real['5']['heading'], real['4']['heading'])  # facing the way the bays face, not along the entry road
+        road = [[14.5, 46.05], [14.35, 46.24]]  # the router stops on a street beside the bay
+        with patch.object(trips.roads, 'repair', return_value=(road, True)):
+            line, _ = trips.road_shape([], stops, 'bus', None, from_bay=True)
+        self.assertEqual(line[0], [real['4']['lon'], real['4']['lat']])
