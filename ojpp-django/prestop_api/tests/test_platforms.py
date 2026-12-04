@@ -209,6 +209,17 @@ class BaysFromTests(SimpleTestCase):
         self.assertEqual(platform_bays.bays_from([self.ROAD, _way('1', line, railway='platform'), _way('2;3', line), _way('', line),
                                                   {'type': 'node', 'lat': 46.0, 'lon': 15.6005, 'tags': {'public_transport': 'platform', 'ref': '001'}}]), {})
 
+    def test_two_neighbours_crossed_by_closest_first_trade_driveways(self):
+        # Metres east of 15.6: driveways at 0 and 5.3; platform 8 at 2.7 (2.7 m from the first, 2.6 from the second), 9 at 8.0 (2.7 from the second, 8.0 from the first).
+        x = lambda m: 15.6 + m / 77330
+        def node(ref, m):
+            return {'type': 'node', 'lat': 46.0002, 'lon': x(m), 'tags': {'public_transport': 'platform', 'local_ref': ref}}
+        def drive(m):
+            return {'type': 'way', 'tags': {'highway': 'service'}, 'geometry': [{'lon': x(m), 'lat': 46.0001}, {'lon': x(m), 'lat': 46.0003}]}
+        bays = platform_bays.bays_from([drive(0), drive(5.3), node('8', 2.7), node('9', 8.0)])
+        self.assertAlmostEqual(bays['8']['lon'], x(0), places=6)  # closest-first alone gave 8 the east driveway and 9 the west one
+        self.assertAlmostEqual(bays['9']['lon'], x(5.3), places=6)
+
     def test_a_bay_with_no_driveway_of_its_own_takes_the_one_it_is_set_to_share(self):
         a, b = {'lat': 1.0, 'lon': 2.0, 'heading': 30.0, 'path': [[2.0, 1.0], [2.1, 1.1]]}, {'lat': 9.0, 'lon': 9.0, 'heading': 89.0, 'path': [[9.0, 9.0], [9.1, 9.0]]}
         shared = platform_bays.share_driveways({'4': a, '5': b, '6': a}, {'5': '4', '7': '4'})

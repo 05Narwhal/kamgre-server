@@ -11,6 +11,7 @@ a bay along an aisle has the bus on the aisle beside it. Each bay keeps the poin
 road, so a departing bus's line starts in the bay. The file is checked in: re-run when the station
 changes in OSM, and correct a bay by hand there if OSM is wrong.
 """
+import itertools
 import json
 import math
 
@@ -30,6 +31,7 @@ out geom tags;'''
 NEAR = 15         # m: the bus stands on a road this close to the bay's platform
 OWN_WAY = 45      # m: a road piece shorter than this is the bay's own driveway
 BUS = 12          # m of road kept around a bay along an aisle
+SWAP_GAIN = 0.5   # m two bays must gain together to trade driveways
 # Bays that stand on another bay's driveway, by station: OSM has 28 driveways for Ljubljana AP's sawtooth bays 1-29, so the
 # one left over (5) took a 6 m piece of the entry road, crosswise to every bay (L3, 2026-12-04). Which neighbour is a guess
 # (its platform lies between the driveways of 4 and 6): check it at the station.
@@ -169,6 +171,15 @@ def bays_from(elements: list) -> dict:
         chosen[ref] = (k, along)
         if own:
             taken.add(k)
+    # Closest-first can leave two neighbours crossed when one platform is nearly as near both driveways (Ljubljana AP's 8/9
+    # and 18/19: 2.6 + 8.1 m against 2.7 + 2.7 m): two bays swap driveways when that shortens their two distances by SWAP_GAIN.
+    reach = {(ref, k): (off, along) for off, ref, k, along in pairs}
+    own_roads = {k for _, _, k, _ in pairs if geometry.cumulative(roads[k])[-1] <= OWN_WAY}
+    movable = sorted((r for r, (k, _) in chosen.items() if k in own_roads), key=_num)
+    for a, b in itertools.combinations(movable, 2):
+        (ka, _), (kb, _) = chosen[a], chosen[b]
+        if (a, kb) in reach and (b, ka) in reach and reach[(a, kb)][0] + reach[(b, ka)][0] + SWAP_GAIN < reach[(a, ka)][0] + reach[(b, kb)][0]:
+            chosen[a], chosen[b] = (kb, reach[(a, kb)][1]), (ka, reach[(b, ka)][1])
     out = {}
     for ref, (k, along) in chosen.items():
         line = roads[k]
