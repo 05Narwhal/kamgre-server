@@ -329,8 +329,9 @@ class Loop:
                 if not self.open:  # the probe was let in: its task is back, the others follow one by one
                     self.open.add(task.name)
                     self.admit_at = self.clock() + RETURN_GAP
-                elif all(name in self.open for name in self.comeback):
-                    self.open, self.blocks = None, 0  # everyone is back and one has run well since: the block is over
+                elif all(name in self.open for name in self.comeback) and self.clock() >= self.admit_at:
+                    # everyone is back, and the last one (the boards) has had a whole RETURN_GAP without a refusal
+                    self.open, self.blocks = None, 0
             logger.debug('SŽ site %s: %s in %.1f s', task.name, summary, self.clock() - started)
         return task.name
 

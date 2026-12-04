@@ -498,6 +498,27 @@ class JobTests(SimpleTestCase):
         self.assertEqual(loop.open, set())
         self.assertAlmostEqual(max(t.backoff.until for t in loop.tasks) - now[0], 7200)
 
+    def test_the_block_is_not_over_until_the_boards_have_had_a_whole_gap_without_a_refusal(self):
+        # 4 Dec: the boards were refused first while other pages passed; ending the block when the boards are admitted
+        # would reset the holds to one hour every cycle.
+        loop, runs, now = self.paced_loop()
+        runs['live'].side_effect = SiteError('blocked', 'HTTP 403')
+        loop.step()
+        now[0] += 3601
+        runs['live'].side_effect = None
+        for _ in range(3):  # the probe, then the tasks come back one by one until only the boards are waiting
+            loop.step()
+            now[0] += jobs.RETURN_GAP
+            loop.step()
+        runs['boards'].side_effect = SiteError('blocked', 'HTTP 403')
+        for _ in range(40):
+            now[0] += 30
+            loop.step()
+            if loop.blocks == 2:
+                break
+        self.assertEqual(loop.blocks, 2)
+        self.assertAlmostEqual(max(t.backoff.until for t in loop.tasks) - now[0], 7200)
+
     def test_a_failed_once_run_is_recorded_under_its_jobs(self):
         # /status and /health read the job names (active_trains, notices, ...), as the loop records them, not the task names.
         fake = mock.Mock()

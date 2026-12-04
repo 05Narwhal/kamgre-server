@@ -93,7 +93,11 @@ async def lpp_update_locations():
         )))
     locations = unwritten(rows)
     if locations:
-        await sync_to_async(VehicleLocation.objects.on_conflict(['vehicle_id', 'time'], ConflictAction.UPDATE).bulk_insert)(locations)
+        try:
+            await sync_to_async(VehicleLocation.objects.on_conflict(['vehicle_id', 'time'], ConflictAction.UPDATE).bulk_insert)(locations)
+        except Exception:
+            _vehicle_ids.clear()  # a vehicle id gone stale must not fail every tick until a restart
+            raise
     for key, row in rows:  # only after the write went through: a failed one is tried again on the next read
         _written[row['vehicle_id']] = key
 
