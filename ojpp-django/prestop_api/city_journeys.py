@@ -606,8 +606,9 @@ def _hub_time(req: dict, end: str, hub: dict, asked: float, arriving: bool) -> t
     speed, slack = _speed(req), _slack(req)
     place = req[end]
     hub_stops, near = _near(hub['latitude'], hub['longitude'], CHANGE_WALK), _near(place['latitude'], place['longitude'], CITY_WALK)
-    # Arriving: back over the whole day (a page of the day before asks from its end, 04:00); leaving: the next few hours.
-    lo, hi = (asked - DAY, asked) if arriving else (asked, asked + LONGEST)
+    # Arriving: back over the whole day (a page of the day before asks from its end, 04:00); leaving the town: on over
+    # the day (a few hours between buses); to it: the next few hours (the rider reaches the station after the asked time).
+    lo, hi = (asked - DAY, asked) if arriving else (asked, asked + (DAY if end == 'origin' else LONGEST))
     net = _network(lo - LONGEST, hi + 2 * LONGEST, req.get('operators') or [])
     found = [x for x in _options(*net, *((hub_stops, near) if end == 'destination' else (near, hub_stops)), lo, hi, 0, speed, rides=1)
              if not arriving or x['arrive'] <= asked]
@@ -645,7 +646,7 @@ def _hub_page(req: dict, data: dict) -> dict:
         return req
     if data.get('fresh') and data.get('span'):
         return planner._fresh(req, *data['span'])
-    return {**req, 'dateTime': req['dateTime'].replace(year=2100 if req['timeMode'] == 'arriveBy' else 2000)}
+    return {**req, 'dateTime': req['dateTime'] + timedelta(days=36500 if req['timeMode'] == 'arriveBy' else -36500)}
 
 
 def _hub_joined(edges: list[dict], req: dict, end: str, net: tuple) -> list[dict]:

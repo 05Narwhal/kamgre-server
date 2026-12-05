@@ -1,7 +1,7 @@
 """City buses OTP does not know, in journeys (city_journeys.py): inside a town, joined to OTP's trains, via a station."""
 import io
 import zipfile
-from datetime import datetime
+from datetime import datetime, timedelta
 from unittest import mock
 
 from django.test import SimpleTestCase
@@ -289,7 +289,7 @@ class CityJourneyTests(SimpleTestCase):
         day = city_journeys._hub_page(req, {'span': (1, 'd'), 'fresh': True})
         self.assertEqual((day['timeMode'], day['dateTime'].astimezone(LOCAL).date().isoformat(), day['pageCursor']), ('departAt', '2026-10-27', None))
         kept = city_journeys._hub_page(req, {'span': (1, 'd'), 'fresh': False})  # OTP's own cursor: no asked time to keep to
-        self.assertEqual((kept['timeMode'], kept['dateTime'].year, kept['pageCursor']), ('arriveBy', 2100, '~1d:'))
+        self.assertEqual((kept['timeMode'], kept['dateTime'] > req['dateTime'] + timedelta(days=3000), kept['pageCursor']), ('arriveBy', True, '~1d:'))
 
     def test_nothing_near_a_city_bus_costs_nothing(self):
         req = request({'name': 'Ljubljana', 'latitude': 46.058, 'longitude': 14.51}, {'name': 'Kranj', 'latitude': 46.24, 'longitude': 14.35})
