@@ -90,6 +90,21 @@ def inside(section: dict, stop_index: int) -> bool:
     return ia is not None and ib is not None and (ia < stop_index <= ib or ia == stop_index == 0)
 
 
+WAIT = 120  # s a train that goes on after a replaced stretch stands at that station before it leaves (like a first station)
+
+
+def waits(plan: Optional[dict], run: dict, stop_index: int, stopped: bool, leaves: float, now: float) -> Optional[bool]:
+    """Where a train is on the day's replaced stretches (KG2 D3). The stretch is the plan's, not the bus's clock: the
+    train does not run it that day, so it is not drawn on it, however late or early it is and whether or not the
+    bus is on the road. None: the train is not on a replaced stretch (draw it as it is). False: it is (leave it out).
+    True: it stands at the station where it goes on after the stretch and `leaves` (its departure there) is at most
+    WAIT away: draw it there, standing and marked, until it leaves."""
+    for a, b, section in crossed(plan, run):
+        if inside(section, stop_index):
+            return stopped and stop_index == b and b < len(run['stops']) - 1 and now >= leaves - WAIT
+    return None
+
+
 def replaced_at(trip_sections: Optional[list[dict]], station_key: str, keys: list[str], when: float) -> bool:
     """Whether the train leaving `station_key` at `when` runs a replaced stretch from there (its board row
     says "replaced by bus")."""

@@ -531,9 +531,14 @@ def vehicles(now: Optional[float] = None, skip_trips: frozenset = frozenset(), l
         at = locate(timed, shape, now)
         if held:
             at = _held(names, shape, held, at)
-        if not at or any(replaced_by.inside(s, at['stop']) for s in sections):
+        # D3: a train on a stretch the day's plan runs by bus is not drawn there (whatever the bus's own clock says); it
+        # stands, marked, at the station where it goes on, shortly before it leaves.
+        awaits = None if not at or replacement else replaced_by.waits(derived, trip, at['stop'], at['stopped'], timed['departures'][at['stop']], now)
+        if not at or awaits is False or (awaits is None and any(replaced_by.inside(s, at['stop']) for s in sections)):
             coverage.note(drops, 'not on its way by its times' if not at else 'a bus runs this stretch', trip)
             continue
+        if awaits:
+            held = None  # it stands at the station: never at a reported position
         # Abroad (KG2, abroad.py): a train on its way to, from or between stations abroad is drawn at its timetable
         # position, "scheduled", with the last delay known in Slovenia as an estimate. A live 0 there is no measurement
         # (the feed marks stops abroad live in bulk), and the live layer leaves such vehicles out (mapping.vehicles).
@@ -585,6 +590,8 @@ def vehicles(now: Optional[float] = None, skip_trips: frozenset = frozenset(), l
             'speed': round(at['speed'], 2) if at['speed'] is not None and at['speed'] < 70 else None,
             'stopped': at['stopped'],
         })
+        if awaits:
+            out[-1]['waitsForBus'] = True  # D3: standing where it goes on, its riders come by the replacement bus
         if delay is not None:
             out[-1]['delaySource'] = own['source']
             if beyond or own.get('kind') == 'predicted':

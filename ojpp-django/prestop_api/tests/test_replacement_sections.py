@@ -106,6 +106,40 @@ class SuppressionTests(SimpleTestCase):
         self.assertEqual([d['reason'] for d in drops], ['a bus runs this stretch'] * 2)
         self.assertEqual(len(later), 1)
 
+    def test_the_stretch_is_the_days_plan_not_the_bus_clock(self):
+        # LPV 2256, 5 Dec 2026: the notice's bus takes OTP's realtime times (17 min late), so its window opened 17 min after
+        # the train, placed by its timetable, was on the stretch (and a window can as well be over). The train does not run
+        # the stretch Brezovica -> Postojna that day: never drawn on it, whatever the bus's window says.
+        names = ['Ljubljana', 'Brezovica', 'Borovnica', 'Logatec', 'Postojna']
+        train = trip('train', 'LPV 2256', names, T0)
+        bus = {**trip('sub-1-train-1', 'BUS 2256', names[1:], T0 + 600, mode='BUS'), 'synthetic': True, 'trainTripId': 'IJPP:train',
+               'fromIndex': 1, 'toIndex': 4}
+        shapes = {train['pattern']: shape_for(train)}
+        for start, end in ((T0 + 1700, T0 + 2400), (T0 + 600, T0 + 700)):  # opens late; already over
+            derived = {'sections': {'IJPP:train': [{'start': start, 'end': end, 'fromIndex': 1, 'toIndex': 4, 'busTripId': bus['id']}]},
+                       'synthetic': [bus], 'by_id': {bus['id']: bus}, 'trips': {train['id']: [train]}, 'suppressed': {}, 'decided': {}}
+            with mock.patch.object(scheduled, '_derive', return_value=derived), \
+                    mock.patch.object(scheduled.timetable, 'get', return_value=mock.Mock(value=[train])), \
+                    mock.patch.object(scheduled.shapes, 'get', return_value=mock.Mock(value=shapes)), \
+                    mock.patch.object(scheduled, '_road_shape', side_effect=lambda stops: shape_for({'stops': stops})):
+                on_the_stretch = scheduled.vehicles(T0 + 800, live={})
+                before = scheduled.vehicles(T0 + 400, live={})  # still on its own stretch, towards Brezovica
+            self.assertEqual([v['tripId'] for v in on_the_stretch if not v.get('replacement')], [], (start, end))
+            self.assertEqual([v['tripId'] for v in before], ['IJPP:train'])
+
+    def test_a_train_stands_at_the_station_it_continues_from_shortly_before_it_leaves(self):
+        # Replaced Brezovica -> Borovnica (bus T0 + 600 .. T0 + 1200); the train leaves Borovnica at T0 + 1260.
+        bus = trip('bus', 'BUS 27521', NAMES[1:3], T0 + 600, step=600, mode='BUS')
+        train = trip('train', 'IC 2752', NAMES, T0)
+        early = self.run_at([bus, train], T0 + 1100)  # the bus is still on the road
+        parked = self.run_at([bus, train], T0 + 1130)  # the bus is in, the train does not board yet
+        waiting = self.run_at([bus, train], T0 + 1230)  # 30 s before it leaves Borovnica
+        gone = self.run_at([bus, train], T0 + 1300)  # on towards Logatec
+        trains = lambda shown: [v for v in shown if not v.get('replacement')]  # noqa: E731
+        self.assertEqual([trains(early), trains(parked)], [[], []])
+        self.assertEqual([(v['nextStop'], v['stopped'], v.get('waitsForBus')) for v in trains(waiting)], [('Borovnica', True, True)])
+        self.assertEqual([(v['nextStop'], v.get('waitsForBus')) for v in trains(gone)], [('Logatec', None)])
+
     def test_every_replacement_trip_of_the_day_is_drawn_while_it_runs(self):
         buses = [trip(f'b{i}', f'BUS 1000{i}', ['Ljubljana', 'Logatec'], T0 + i * 3600, mode='BUS') for i in range(5)]
         seen = set()
