@@ -58,6 +58,12 @@ class ClassOf(SimpleTestCase):
             got = usual_sets.class_of('7352', DAY)
         self.assertEqual((got['series'], got['usual'], got['planned']), ('7122', True, False))
 
+    def test_hand_entries_name_the_117_bzmot_for_the_hodos_zalaegerszeg_trains(self):
+        for number in ('9550', '9557', '9561', '9568'):
+            with mock.patch.object(zamudil, 'classes', return_value={}), mock.patch.object(zamudil, 'class_of', return_value=None):
+                got = usual_sets.class_of(number, DAY)
+            self.assertEqual((got['series'], got['usual'], got['planned'], got['source']), ('mav-117', True, False, 'MÁV, usual unit'))
+
     def test_a_number_nobody_learned_falls_back_to_the_last_copy_then_nothing(self):
         with mock.patch.object(zamudil, 'classes', return_value={}), mock.patch.object(zamudil, 'class_of', return_value=listed(KISS)):
             self.assertTrue(usual_sets.class_of('9999', DAY)['usual'])
