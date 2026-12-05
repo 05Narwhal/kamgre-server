@@ -711,7 +711,7 @@ def _paged(req: dict, query) -> dict:
         if not _day_allowed(req, days):
             data = {'planConnection': {'edges': [], 'pageInfo': {}}}  # no stale cursors from a day left behind
             break
-    return {**data, 'span': (days, mode), **({'wider': True} if wide else {})}
+    return {**data, 'span': (days, mode), 'fresh': not cursor, **({'wider': True} if wide else {})}
 
 
 def _raw_page(data: dict) -> dict:

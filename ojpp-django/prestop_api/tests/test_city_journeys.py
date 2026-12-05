@@ -234,6 +234,63 @@ class CityJourneyTests(SimpleTestCase):
         self.assertEqual([j['legs'][0]['tripId'] for j in later['data']], ['Jesenice:1-0900'])
         self.assertEqual(otp_api.query.call_args_list[0][0][1]['after'], 'e')  # OTP gets its own cursor back
 
+    # ---- a stop abroad only a hand-kept feed has (Trieste, KG2 F3): planned to the town's station on every page
+
+    def abroad_request(self, at='07:00', mode='departAt', **extra):
+        self.hubs.return_value = [{'id': 'IJPP:9000', 'name': 'Jesenice ŽP', 'latitude': 46.4381, 'longitude': 14.0101, 'modes': ['rail']}]
+        dest = {**place('F', name='Planina (I)'), 'stopId': 'Jesenice:F'}
+        return request({'name': 'Ljubljana', 'latitude': 46.058, 'longitude': 14.51}, dest, at=at, mode=mode, **extra)
+
+    def test_a_stop_abroad_is_planned_to_the_station_and_a_place_in_the_same_town_is_not(self):
+        req = self.abroad_request()
+        end, hub = city_journeys.hub_only(req)
+        self.assertEqual((end, hub['stopId']), ('destination', 'IJPP:9000'))
+        self.assertIsNone(city_journeys.hub_only({**req, 'destination': {**req['destination'], 'name': 'Planina', 'stopId': 'IJPP:1'}}))
+        self.assertIsNone(city_journeys.hub_only({**req, 'origin': place('A')}))  # the same town: the town search answers
+        self.assertIsNone(city_journeys.hub_only({**req, 'modes': {'walk', 'rail'}}))
+
+    def test_a_fresh_search_moves_to_the_bus_and_a_page_of_otp_s_cursor_does_not(self):
+        req = self.abroad_request()
+        end, hub = city_journeys.hub_only(req)
+        seen = []
+        run = city_journeys.hub_query(lambda q, v: seen.append(v) or otp(), req, end, hub)
+        fresh = {'dateTime': {'earliestDeparture': stamp('07:00')}, 'first': 5}
+        run('q', fresh)
+        self.assertEqual(seen[-1], fresh)  # leaving the big town: as asked
+        run('q', {**fresh, 'after': 'abc'})
+        self.assertEqual(seen[-1]['after'], 'abc')
+        late = {'dateTime': {'earliestDeparture': stamp('18:00')}, 'first': 5}  # no bus after 08:14: nothing, no OTP query
+        seen.clear()
+        self.assertEqual(run('q', late)['planConnection']['edges'], [])
+        self.assertEqual(seen, [])
+        # a page of the day before searches arriving by its end whatever the request asked: the search's own mode counts
+        run = city_journeys.hub_query(lambda q, v: seen.append(v) or otp(), req, end, hub)
+        run('q', {'dateTime': {'latestArrival': stamp('23:00')}, 'first': 5})
+        self.assertTrue(datetime.fromisoformat(stamp('08:05')) < datetime.fromisoformat(seen[-1]['dateTime']['latestArrival']) < datetime.fromisoformat(stamp('08:14')))
+        arriving = self.abroad_request(at='09:00', mode='arriveBy')
+        run = city_journeys.hub_query(lambda q, v: seen.append(v) or otp(), arriving, end, hub)
+        run('q', {'dateTime': {'latestArrival': stamp('09:00')}, 'first': 5})
+        moved = datetime.fromisoformat(seen[-1]['dateTime']['latestArrival'])
+        self.assertTrue(datetime.fromisoformat(stamp('08:05')) < moved < datetime.fromisoformat(stamp('08:14')))  # the 08:14 bus less the transfer slack
+
+    def test_the_bus_is_joined_to_every_page_and_a_connection_with_no_bus_goes(self):
+        req = self.abroad_request()
+        end, hub = city_journeys.hub_only(req)
+        main = otp([train('07:55')], [train('08:40', start='08:00')])
+        data, anchors = city_journeys.add(main, req, None, None, 0, hub=(end, hub))
+        self.assertIsNone(anchors)
+        self.assertEqual(self.rides(data), [['LP 2404 Ljubljana 07:20-Jesenice ŽP 07:55', '2 Postaja 08:14-Planina 08:22']])
+        # a train arriving after the last bus: no connection, and no error
+        empty, _ = city_journeys.add(otp([train('09:30', start='08:50')]), req, None, None, 0, hub=(end, hub))
+        self.assertEqual(journeys._edges(empty), [])
+
+    def test_a_page_is_judged_against_its_own_day_not_the_asked_time(self):
+        req = {**self.abroad_request(at='15:00', mode='arriveBy'), 'pageCursor': '~1d:', 'pageDirection': 'later'}
+        day = city_journeys._hub_page(req, {'span': (1, 'd'), 'fresh': True})
+        self.assertEqual((day['timeMode'], day['dateTime'].astimezone(LOCAL).date().isoformat(), day['pageCursor']), ('departAt', '2026-10-27', None))
+        kept = city_journeys._hub_page(req, {'span': (1, 'd'), 'fresh': False})  # OTP's own cursor: no asked time to keep to
+        self.assertEqual((kept['timeMode'], kept['dateTime'].year, kept['pageCursor']), ('arriveBy', 2100, '~1d:'))
+
     def test_nothing_near_a_city_bus_costs_nothing(self):
         req = request({'name': 'Ljubljana', 'latitude': 46.058, 'longitude': 14.51}, {'name': 'Kranj', 'latitude': 46.24, 'longitude': 14.35})
         data = otp([train('07:55')])

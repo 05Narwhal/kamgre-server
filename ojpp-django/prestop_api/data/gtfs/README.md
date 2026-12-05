@@ -127,5 +127,6 @@ Kept by hand, written once by a throw-away script from the table below. Julian's
   = way 36418545 and Rabuiese MP = way 36418409 (approximate: the table gives three stops a minute apart there, OSM no
   separate points). The two in Italy carry "(I)": the app takes them for stops abroad, statistics skip them.
 - No shapes: the roads are routed between the stops (`roads.py`).
-- Planner: the gateway does not know Trieste, so a journey to or from it goes to Koper through the usual town-station
-  search (`city_journeys.hub_search`) and the bus is added there.
+- Planner: the gateway does not know Trieste, so a journey to or from it is planned to (from) Koper's station on every
+  page, first or later, and each connection is joined to the bus there (`city_journeys.hub_only` / `hub_query` /
+  `add(hub=...)`): OTP's own cursors page it, a day with no bus is an empty answer with cursors on to the next day.

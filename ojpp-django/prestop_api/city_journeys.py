@@ -45,6 +45,7 @@ OPTIONS = 5              # town options per page, as many as OTP gives
 WINDOW = 90 * 60         # s a page's town options reach past its time (or OTP's last connection on the page)
 REACH = 24 * 3600        # s a page of earlier or later connections looks for one town option when its window has none
 LONGEST = 4 * 3600       # s a town journey may take (how far before or after the window runs are read)
+DAY = 24 * 3600          # s a page of the day before looks back over (hub_query)
 HUB_TTL = 300            # s a station search's answer is reused
 ANCHOR = re.compile(r'city:(\d{9,11}):')
 
@@ -579,6 +580,80 @@ def hub_search(edges: list[dict], req: dict, net: tuple, query, budget: int) -> 
     return out
 
 
+# ---------------------------------------------------------------- a stop abroad only a hand-kept feed has
+
+def hub_only(req: dict) -> Optional[tuple[str, dict]]:
+    """('destination' | 'origin', the town's station) when that end is a stop abroad of a feed read here (Trieste's
+    Autostazione, KG2 F3): the gateway has no such stop, so every page of the journey is planned to (from) the
+    station and joined to the city bus there (`hub_query`, `add(hub=...)`). None for any other request, and when the
+    other end is in the same town (the town search answers)."""
+    from . import abroad
+    if 'bus' not in req['modes'] or req['via'] or not _feeds():
+        return None
+    for end, other in (('destination', 'origin'), ('origin', 'destination')):
+        place = req[end]
+        if place.get('stopId') and abroad.is_abroad_stop(place.get('name'), place['stopId']):
+            if hub := _hub_for(place, req[other]):
+                return end, hub
+    return None
+
+
+def _hub_time(req: dict, end: str, hub: dict, asked: float, arriving: bool) -> tuple[bool, float]:
+    """(is there a city bus to take, when OTP is asked) for a fresh search at `asked`: arriving at the town, the last
+    bus from the station that arrives in time (OTP brings the rider there before it); leaving the town, the first bus
+    to the station (OTP goes on from there after it); otherwise as asked. `arriving`: the search's own mode (a page
+    of the day before arrives by that day's end whatever the request asked)."""
+    speed, slack = _speed(req), _slack(req)
+    place = req[end]
+    hub_stops, near = _near(hub['latitude'], hub['longitude'], CHANGE_WALK), _near(place['latitude'], place['longitude'], CITY_WALK)
+    # Arriving: back over the whole day (a page of the day before asks from its end, 04:00); leaving: the next few hours.
+    lo, hi = (asked - DAY, asked) if arriving else (asked, asked + LONGEST)
+    net = _network(lo - LONGEST, hi + 2 * LONGEST, req.get('operators') or [])
+    found = [x for x in _options(*net, *((hub_stops, near) if end == 'destination' else (near, hub_stops)), lo, hi, 0, speed, rides=1)
+             if not arriving or x['arrive'] <= asked]
+    if not found:
+        return False, asked
+    if end == 'destination' and arriving:
+        return True, max(x['leave'] for x in found) - slack
+    if end == 'origin' and not arriving:
+        return True, min(x['arrive'] for x in found) + slack
+    return True, asked
+
+
+def hub_query(query, req: dict, end: str, hub: dict):
+    """`query` for a journey planned to (from) a town's station instead of the stop abroad: a fresh search is moved to
+    the city buses' times (`_hub_time`) and, with no bus in reach, answers nothing (so a page goes on to the next
+    day at once and costs no OTP query). A page of OTP's own cursor keeps its time."""
+    def run(q, variables):
+        if 'after' in variables or 'before' in variables or not variables.get('dateTime'):
+            return query(q, variables)
+        key = next(iter(variables['dateTime']))
+        when = datetime.fromisoformat(variables['dateTime'][key])
+        ok, at = _hub_time(req, end, hub, when.timestamp(), key == 'latestArrival')
+        if not ok:
+            return {'planConnection': {'edges': [], 'pageInfo': {}, 'routingErrors': []}}
+        if at != when.timestamp():
+            variables = {**variables, 'dateTime': {key: datetime.fromtimestamp(at, when.tzinfo).isoformat()}}
+        return query(q, variables)
+    return run
+
+
+def _hub_page(req: dict, data: dict) -> dict:
+    """The request as the page `data` answers it, for the bus's times to be judged against: a day's fresh search is that
+    day (planner._fresh); a page of OTP's own cursor has no asked time to keep to."""
+    if not req.get('pageCursor'):
+        return req
+    if data.get('fresh') and data.get('span'):
+        return planner._fresh(req, *data['span'])
+    return {**req, 'dateTime': req['dateTime'].replace(year=2100 if req['timeMode'] == 'arriveBy' else 2000)}
+
+
+def _hub_joined(edges: list[dict], req: dict, end: str, net: tuple) -> list[dict]:
+    """OTP's connections to (from) the station, each with the city bus on to (from) the place; those with no bus go."""
+    join = _onward if end == 'destination' else _feeder
+    return [_edge(legs) for e in edges if (legs := join(e['node'].get('legs') or [], req, net))]
+
+
 # ---------------------------------------------------------------- the request
 
 def take_anchor(req: dict) -> tuple[dict, Optional[int]]:
@@ -638,10 +713,27 @@ def _without_stale(data: dict) -> dict:
     return data if len(kept) == len(edges) else {**data, 'planConnection': {**data['planConnection'], 'edges': kept}}
 
 
-def add(data: dict, req: dict, anchor: Optional[int], query, budget: int) -> tuple[dict, Optional[dict]]:
+def add(data: dict, req: dict, anchor: Optional[int], query, budget: int, hub: Optional[tuple[str, dict]] = None) -> tuple[dict, Optional[dict]]:
     """`data` with the city bus connections after OTP's, and where the town search's pages go on from (None: there is
-    no town search, cursors stay OTP's). `query`: the request's counted OTP query; `budget`: OTP queries left."""
+    no town search, cursors stay OTP's). `query`: the request's counted OTP query; `budget`: OTP queries left.
+    `hub` (`hub_only`): OTP's connections went to the town's station; only those joined to its city bus stay."""
     data = _without_stale(data)
+    if hub:
+        req = _hub_page(req, data)
+        edges = planner._edges(data)
+        times = _times(edges, req)
+        try:
+            net = _network(times[0] - LONGEST, times[1] + 2 * LONGEST, req.get('operators') or []) if times else None
+            found = _hub_joined(edges, req, hub[0], net) if net else []
+        except (KeyError, IndexError, ValueError, TypeError) as e:
+            logger.warning('City bus search failed: %r', e)
+            found = []
+        seen, added = set(), []
+        for e in found:
+            if (sig := _signature(e['node'])) not in seen:
+                seen.add(sig)
+                added.append(e)
+        return {**data, 'planConnection': {**(data.get('planConnection') or {}), 'edges': added}}, None
     if 'bus' not in req['modes'] or req['via'] or not _feeds():
         return data, None
     idle = _idle(req['dateTime'].astimezone(LOCAL).date())

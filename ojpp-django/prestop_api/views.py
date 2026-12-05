@@ -526,26 +526,31 @@ def journeys(request):
     # OTP's time moves for the trains whose replacement bus has its own times (journey_legs.search_gain).
     from . import journey_legs
     day_plan = scheduled.plan_at(req['dateTime'].timestamp(), wait=6, cold=True)
-    if not req['pageCursor'] and (shift := journey_legs.search_gain(day_plan, req)):
+    # A stop abroad only a hand-kept feed has (Trieste): the gateway plans to (from) the town's station, the city bus
+    # there is joined below, on every page (KG2 F3).
+    hub = city_journeys.hub_only(req)
+    plan_req = {**req, hub[0]: hub[1]} if hub else req
+    if not req['pageCursor'] and (shift := journey_legs.search_gain(day_plan, plan_req)):
         req = {**req, 'searchShift': shift}
+        plan_req = {**plan_req, 'searchShift': shift}
     asked = [0]  # OTP queries this request (shared rules: at most planner.MAX_OTP_QUERIES with the extra searches)
 
-    def counted(timeout):
+    def counted(timeout, moved=True):
         def query(q, v):
             if asked[0] >= planner.MAX_OTP_QUERIES:
                 return {'planConnection': {'edges': [], 'pageInfo': {}, 'routingErrors': []}}  # budget spent: nothing more
             asked[0] += 1
             return otp().query(q, v, timeout=timeout)
-        return query
-    data = planner.plan(req, counted((5, 45)))
-    page = planner.page_info(data, req)
-    data = planner.bet_on_delays(data, req, counted((5, 20)))
+        return city_journeys.hub_query(query, req, *hub) if hub and moved else query
+    data = planner.plan(plan_req, counted((5, 45)))
+    page = planner.page_info(data, plan_req)
+    data = planner.bet_on_delays(data, plan_req, counted((5, 20)))
     # Searches OTP cannot fold into one (driving, drive + park + ride, scooters next to bikes, the rider's own bike
     # networks): with what is left of the budget, and cached.
-    data = planner.with_extras(data, req, counted((5, 20)), budget=planner.MAX_OTP_QUERIES - asked[0])
+    data = planner.with_extras(data, plan_req, counted((5, 20)), budget=planner.MAX_OTP_QUERIES - asked[0])
     # City buses OTP does not know (Kranj's full timetable, Sevnica, Jesenice): inside a town, and at either end of
     # OTP's connections, with one more search via a town's station when none comes near (within the budget).
-    data, city_anchors = city_journeys.add(data, req, city_anchor, counted((5, 20)), budget=planner.MAX_OTP_QUERIES - asked[0])
+    data, city_anchors = city_journeys.add(data, req, city_anchor, counted((5, 20), moved=False), budget=planner.MAX_OTP_QUERIES - asked[0], hub=hub)
     page = city_journeys.mark(page, city_anchors)
     errors = (data.get('planConnection') or {}).get('routingErrors') or []
     try:
