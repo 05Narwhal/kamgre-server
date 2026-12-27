@@ -37,6 +37,7 @@ ROWS = [
     row('Ljubljanska cesta', 6, settlement='Koper', post=('6000', 'Koper'), at=(401000, 46000),
         ULICA_NAZIV_DJ='Strada di Lubiana', NASELJE_NAZIV_DJ='Capodistria'),
     row('Večna pot', 113), row('Večna pot', 113),  # a row per flat
+    row('Cesta 4. julija', 4), row('Trg 1. maja', 1), row('Trg 1. maja', 2), row('Slovenska cesta', 10),
 ]
 
 
@@ -109,6 +110,21 @@ class SearchTests(IndexCase):
         self.assertEqual(self.names('Cesta 4. julija')[0], ['Cesta 4. julija'])
         self.assertEqual(self.names('Ulica 25. maja 3')[0], ['Ulica 25. maja 3'])
 
+    def test_a_date_typed_without_its_dot_still_finds_the_street(self):
+        sure, _ = self.names('Cesta 4 julija')
+        self.assertEqual(sure, ['Cesta 4. julija', 'Cesta 4. julija 4'])
+        self.assertEqual(self.names('Trg 1 maja')[0][0], 'Trg 1. maja')
+        self.assertEqual(self.names('Trg 1 maja 2')[0], ['Trg 1. maja 2'])
+        self.assertEqual(self.names('Slovenska cesta 10 Ljubljana')[0], ['Slovenska cesta 10'])
+
+    def test_a_name_over_many_doors_is_no_sure_answer_without_a_town(self):
+        offices = [[f'N{i}', 46.0 + i / 100, 14.5, 'office', 'insurance', 'Triglav', '', '', '', '', '1000', 'Ljubljana'] for i in range(10, 45)]
+        self.build(institutions=institutions_file(self.folder, offices))
+        sure, other = searchindex.search('Triglav')
+        self.assertEqual((sure, len(other)), ([], searchindex.MAX_OTHER))
+        sure, _ = searchindex.search('Triglav Ljubljana')
+        self.assertEqual(len(sure), searchindex.MAX_SURE)
+
     def test_villages_short_forms_and_the_second_language(self):
         self.assertEqual(self.names('zgornje jezersko 12')[0], ['Zgornje Jezersko 12'])
         self.assertEqual(self.names('Zgornje Jezersko'), ([], []))  # the village itself is not the index's to find
@@ -142,7 +158,7 @@ class SearchTests(IndexCase):
         self.assertEqual(self.names('Nova ulica 5')[0], [])
         self.build([*ROWS, row('Nova ulica', 5)])
         self.assertEqual(self.names('Nova ulica 5')[0], ['Nova ulica 5'])
-        self.assertEqual(searchindex.status(), {'state': 'ok', 'date': '2026-12-26', 'addresses': 11, 'institutions': 3})
+        self.assertEqual(searchindex.status(), {'state': 'ok', 'date': '2026-12-26', 'addresses': 15, 'institutions': 3})
         searchindex.close()
         self.target.write_bytes(b'not a database at all' * 100)
         self.assertEqual(searchindex.search('Nova ulica 5'), ([], []))

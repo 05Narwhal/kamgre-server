@@ -187,5 +187,8 @@
 {"q": "Koper, Ljubljanska cesta 6a", "group": "address", "want": {"name": "^ljubljanska cesta 6a", "detail": "koper"}, "top": 1},
 {"q": "Celovška cesta 99", "group": "address", "want": {"name": "^celovska cesta 99$", "detail": "ljubljana"}, "top": 1},
 {"q": "Fakulteta za elektrotehniko", "group": "institution", "want": {"name": "^fakulteta za elektrotehniko \\(fe\\)", "detail": "ljubljana"}},
-{"q": "Okrožno sodišče v Mariboru", "group": "institution", "want": {"name": "^okrozno sodisce v mariboru", "detail": "maribor"}, "top": 1}
+{"q": "Okrožno sodišče v Mariboru", "group": "institution", "want": {"name": "^okrozno sodisce v mariboru", "detail": "maribor"}, "top": 1},
+{"q": "Triglav", "group": "town", "want": {"name": "^triglav$", "category": "mountain"}},
+{"q": "Triglav Ljubljana", "group": "institution", "want": {"name": "triglav", "detail": "ljubljana"}},
+{"q": "Cesta 4 julija Krško", "group": "address", "want": {"name": "^cesta 4. julija$", "detail": "krsko"}, "top": 1}
 ]

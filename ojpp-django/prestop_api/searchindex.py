@@ -11,6 +11,7 @@ import os
 import re
 import sqlite3
 import threading
+from collections import Counter
 from functools import lru_cache
 from pathlib import Path
 from typing import NamedTuple, Optional
@@ -38,6 +39,7 @@ _warned: set = set()
 class Asked(NamedTuple):
     words: tuple[str, ...]  # folded, in the order typed, without the house number
     number: Optional[tuple[int, str]]
+    name_only: bool = False  # the only number read as part of a name ("Cesta 4 julija"): a street's whole name or nothing
 
 
 def parse(q: str) -> list[Asked]:
@@ -49,11 +51,14 @@ def parse(q: str) -> list[Asked]:
         if _NUMBER.fullmatch(typed[i]):
             at = i
             break
-    number = None
+    number, dated = None, False
     # The first numbers of a query with a dotted one are a name's ("Ulica 25. maja" has no house number).
     if at is not None and (not ordinals or sum(1 for w in typed[:at] if w.isdigit()) >= ordinals):
         match = _NUMBER.fullmatch(typed[at])
         number = int(match[1]), match[2]
+        # "Cesta 4 julija" and "Trg 1 maja", typed without the dot: the number may be the name's own.
+        dated = at + 1 < len(typed) and typed[at + 1].isalpha() and sum(1 for w in typed if w[0].isdigit()) == 1
+        named = tuple(typed)
         typed = typed[:at] + typed[at + 1:]
     variants = [tuple(typed)]
     for short, long in names._PHRASES:
@@ -61,7 +66,8 @@ def parse(q: str) -> list[Asked]:
             for i in range(len(typed) - len(old) + 1):
                 if tuple(typed[i:i + len(old)]) == old:
                     variants.append((*typed[:i], *new, *typed[i + len(old):]))
-    return [Asked(v, number) for v in variants if any(len(w) >= 2 and not w.isdigit() for w in v)]
+    asked = [Asked(v, number) for v in variants] + ([Asked(named, None, True)] if dated else [])
+    return [a for a in asked if any(len(w) >= 2 and not w.isdigit() for w in a.words)]
 
 
 def _match(word: str, own: set[str], last: bool) -> Optional[int]:
@@ -157,16 +163,16 @@ def _streets(db: sqlite3.Connection, asked: Asked, near) -> list[tuple[bool, tup
         if village and not asked.number:
             continue  # a village itself is the geocoders' and the stations' to find
         found = fit(asked, named, place, region)
-        if not found or not asked.number and (name, settlement) in streets:
+        if not found or not asked.number and (name, settlement) in streets or asked.name_only and not found.full:
             continue
         streets.add((name, settlement))
         latitude, longitude = lat / 1e6, lon / 1e6
         shown = f'{name} {asked.number[0]}{letter}' if asked.number else name
         within = settlement if names.fold(settlement) != names.fold(post) and settlement != name else ''
         sure = found.sure and (bool(asked.number) or found.full)
-        rank = (0 if asked.number else 1, not found.full, found.untyped, found.town, closeness, _distance(near, latitude, longitude), -size, shown)
+        rank = (-1 if asked.name_only else 0 if asked.number else 1, not found.full, found.untyped, found.town, closeness, _distance(near, latitude, longitude), -size, shown)
         out.append((sure, rank, {
-            'id': f'gurs:{latitude:.6f},{longitude:.6f}', 'name': shown, 'detail': ', '.join(p for p in (within, f'{post_code} {post}') if p),
+            'id': f'gurs:{latitude:.6f},{longitude:.6f}' + ('' if asked.number else ':street'), 'name': shown, 'detail': ', '.join(p for p in (within, f'{post_code} {post}') if p),
             'category': 'address' if asked.number else 'street', 'kind': 'address', 'latitude': latitude, 'longitude': longitude,
             '_town': f'{settlement} {post}'}))
     return out
@@ -177,14 +183,15 @@ def _institutions(db: sqlite3.Connection, asked: Asked, near) -> list[tuple[bool
     asked = Asked(words, asked.number)
     rows = db.execute('SELECT i.osm, i.name, i.category, i.detail, i.town, i.lat, i.lon, i.weight, i.named, i.place '
                       'FROM inst_words w JOIN inst i ON i.id = w.rowid WHERE inst_words MATCH ?', (_fts(words),))
+    matched = [(row, found) for row in rows if (found := fit(asked, row[8], row[9]))]
+    # One name over many doors (every office of an insurer is "Triglav") says nothing about which is meant.
+    alike = Counter(names.fold(row[1]) for row, _ in matched)
     out = []
-    for osm, name, category, detail, town, latitude, longitude, weight, named, place in rows:
-        found = fit(asked, named, place)
-        if not found:
-            continue
+    for (osm, name, category, detail, town, latitude, longitude, weight, named, place), found in matched:
         rank = (1 if asked.number else 0, not found.full, found.town if found.town < 3 else 1, -weight, found.untyped,
                 _distance(near, latitude, longitude), len(name), name)
-        out.append((found.sure and found.full, rank, {
+        sure = found.sure and found.full and (alike[names.fold(name)] == 1 or found.town <= 1)
+        out.append((sure, rank, {
             'id': f'osm:{osm}', 'name': name, 'detail': detail or None, 'category': category, 'kind': 'poi',
             'latitude': latitude, 'longitude': longitude, '_town': town, '_names': set(named.split('\n'))}))
     return out
