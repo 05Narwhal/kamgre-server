@@ -189,10 +189,12 @@ POSTS = {'Kranj': ('4000', 'Kranj'), 'Ljubljana': ('1000', 'Ljubljana'), 'Center
 @st.composite
 def indexes(draw):
     """(institutions, street rows) of a small search index."""
+    # Institutions named by words, and some after a street ("Vrtec Koroška cesta"): a name that only holds the street's.
+    word = st.lists(st.sampled_from(WORDS), min_size=1, max_size=3).map(' '.join)
+    after = st.tuples(st.sampled_from(WORDS), st.sampled_from(STREETS)).map(' '.join)
     institutions = [searchbuild.Institution(f'N{i}', 46.05 + i / 1000, 14.5, draw(st.sampled_from(['school', 'library', 'hospital', 'place'])),
                                             name, '', (), '', '', '', draw(st.sampled_from(sorted(POSTS))))
-                    for i, name in enumerate(draw(st.lists(st.lists(st.sampled_from(WORDS), min_size=1, max_size=3).map(' '.join),
-                                                           min_size=1, max_size=6, unique=True)))]
+                    for i, name in enumerate(draw(st.lists(st.one_of(word, after), min_size=1, max_size=6, unique=True)))]
     rows = []
     for i, (name, town) in enumerate(draw(st.lists(st.tuples(st.sampled_from(STREETS), st.sampled_from(sorted(POSTS))), max_size=5, unique=True))):
         for number in range(1, draw(st.integers(1, 4)) + 1):
@@ -205,23 +207,24 @@ def indexes(draw):
 
 class IndexRankingRules(SimpleTestCase):
     # An institution or a street named exactly as typed is the first the index answers with.
-    @cases(150)
-    @given(indexes(), st.data())
-    def test_an_exact_name_comes_first(self, index, data):
+    @cases(100)
+    @given(indexes())
+    def test_an_exact_name_comes_first(self, index):
         institutions, rows = index
         streets = searchbuild.streets_of(rows)
-        wanted = data.draw(st.sampled_from([i.name for i in institutions] + [s.name for s in streets]))
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
             target = Path(folder) / 'search.sqlite'
             searchbuild._write(target, streets, institutions, {})
             with override_settings(PRESTOP_SEARCH_INDEX=str(target)):
                 try:
-                    sure, other = searchindex.search(data.draw(st.sampled_from([wanted, plain(wanted).lower()])))
+                    for wanted in {i.name for i in institutions} | {s.name for s in streets}:
+                        for typed in (wanted, plain(wanted).lower()):
+                            sure, other = searchindex.search(typed)
+                            results = [*sure, *other]
+                            self.assertTrue(results, typed)
+                            self.assertEqual(names.fold(results[0]['name']), names.fold(wanted), [(r['name'], r['detail']) for r in results])
                 finally:
                     searchindex.close()
-        results = [*sure, *other]
-        self.assertTrue(results, wanted)
-        self.assertEqual(names.fold(results[0]['name']), names.fold(wanted), [(r['name'], r['detail']) for r in results])
 
 
 class MergeRankingRules(SimpleTestCase):

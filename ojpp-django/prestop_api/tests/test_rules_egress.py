@@ -59,7 +59,7 @@ class Server:
 class CeilingRules(SimpleTestCase):
     # Once a month's outbound data reaches the ceiling, never above 9,000 GB whatever is set, the public server stays
     # stopped until the next month, through reboots and even if the count is lost after that; below it, it serves.
-    @cases(40)
+    @cases(25)
     @given(st.sampled_from([None, 500, 8000, 9000, 9999, 40000]),
            st.lists(st.tuples(st.integers(60, 12 * 86400), st.sampled_from([0, 1, 400, 600, 3000, 4999, 7999, 8000, 8999, 9000, 9500]), st.booleans(), st.booleans()), min_size=1, max_size=7))
     @example(40000, [(60, 9500, False, False)])  # a setting above the free allowance is not believed

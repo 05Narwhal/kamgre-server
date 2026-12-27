@@ -171,8 +171,10 @@ def _streets(db: sqlite3.Connection, asked: Asked, near) -> list[tuple[bool, tup
         shown = f'{name} {asked.number[0]}{letter}' if asked.number else name
         within = settlement if names.fold(settlement) != names.fold(post) and settlement != name else ''
         sure = found.sure and (bool(asked.number) or found.full)
-        # A street named exactly as typed first, whatever else holds all its words.
-        rank = (-1 if asked.name_only else 0 if asked.number else 1, typed not in named.split('\n'), not found.full, found.untyped,
+        # A street named exactly as typed first, whatever else holds all its words: without a number the order is an
+        # institution of that name (0), a street of it (1), other institutions (2), other streets (3).
+        exact = typed in named.split('\n')
+        rank = (-1 if asked.name_only else 0 if asked.number else 1 if exact else 3, not exact, not found.full, found.untyped,
                 found.town, closeness, _distance(near, latitude, longitude), -size, shown)
         out.append((sure, rank, {
             'id': f'gurs:{latitude:.6f},{longitude:.6f}' + ('' if asked.number else ':street'), 'name': shown, 'detail': ', '.join(p for p in (within, f'{post_code} {post}') if p),
@@ -192,7 +194,8 @@ def _institutions(db: sqlite3.Connection, asked: Asked, near) -> list[tuple[bool
     out = []
     for (osm, name, category, detail, town, latitude, longitude, weight, named, place), found in matched:
         # One named exactly as typed first: "Gimnazija Kranj" before the "Gimnazija" in Kranj.
-        rank = (1 if asked.number else 0, ' '.join(asked.words) not in named.split('\n'), not found.full,
+        exact = ' '.join(asked.words) in named.split('\n')
+        rank = (1 if asked.number else 0 if exact else 2, not exact, not found.full,
                 found.town if found.town < 3 else 1, -weight, found.untyped, _distance(near, latitude, longitude), len(name), name)
         sure = found.sure and found.full and (alike[names.fold(name)] == 1 or found.town <= 1)
         out.append((sure, rank, {
