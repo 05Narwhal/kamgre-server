@@ -1,5 +1,6 @@
-"""Address and place search: Photon (OpenStreetMap, with categories) and Pelias
-(OpenAddresses house numbers, localities) queried together and merged.
+"""Address and place search: our own index of addresses and institutions (searchindex.py), Photon (OpenStreetMap,
+with categories) and Pelias (OpenAddresses house numbers, localities) queried together and merged. The geocoders are
+what answers for shops and other places the index lacks, for abroad, and for all of it while there is no index.
 
 Every result carries a short `name`, a `detail` line (street and town) and a
 `category` from a small fixed vocabulary that the app maps to icons. Transit stops
@@ -17,7 +18,7 @@ from typing import Optional
 from django.conf import settings
 from django.core.cache import cache
 
-from . import names
+from . import names, searchindex
 from .mapping import fold
 from .upstream import UpstreamError, get_json
 
@@ -226,12 +227,14 @@ def _addresses_of(places: list[dict], asked: tuple[str, str], words: list[str]) 
     return out
 
 
-def merge(q: str, photon: list[dict], pelias: list[dict], near: Optional[tuple[float, float]], limit: int) -> list[dict]:
+def merge(q: str, photon: list[dict], pelias: list[dict], near: Optional[tuple[float, float]], limit: int,
+          others: tuple = ()) -> list[dict]:
     """One list without duplicates (same name within 150 m), best matches first.
 
     Ranking: names that start with the query, names containing it, results having all its words, the rest;
     then those in a town the query names (half typed will do); then the asked house number, then the same
-    number with another letter or none; then nearer to `near`; then each service's own order, taken in turns.
+    number with another letter or none; then nearer to `near`; then each service's own order, taken in turns, and
+    `others` (the index's less certain rows) after them.
     """
     needle = fold(tidy(q)).strip(' ,.')
     words = _words(needle)
@@ -240,17 +243,25 @@ def merge(q: str, photon: list[dict], pelias: list[dict], near: Optional[tuple[f
     found = [(2 * i, p) for i, p in enumerate(photon)] + [(2 * i + 1, p) for i, p in enumerate(pelias)]
     if asked:
         found += [(2 * len(found) + i, p) for i, p in enumerate(_addresses_of([p for _, p in found], asked, words))]
+    found += [(4 * (len(photon) + len(pelias)) + i, p) for i, p in enumerate(others)]
     out: list[dict] = []
     for order, source in found:
         place = {**source}  # answers are shared by the requests waiting on one lookup
         place.pop('_address', None)
         town = _words(place.pop('_town', ''))
+        own_names = place.pop('_names', None)  # only the index's rows carry their other names
 
-        # Same name close by is the same place; a town and its municipality (or another source's centre) can lie km apart.
-        same = next((other for other in out if fold(place['name']) == fold(other['name'])
-                     and _meters(place, other) < (15000 if place['category'] == other['category'] == 'town' else 150)), None)
+        # Same name close by (or the same OpenStreetMap object) is the same place; a town and its municipality (or another
+        # source's centre) can lie km apart, and so can the middles two sources give one street of one town.
+        same = next((other for other in out if other['id'] == place['id']
+                     or (fold(place['name']) == fold(other['name'])
+                         and (_meters(place, other) < (15000 if place['category'] == other['category'] == 'town' else 150)
+                              or place['category'] == other['category'] == 'street' and set(town) & set(other['_in'])))
+                     or own_names and fold(other['name']) in own_names and _meters(place, other) < 150), None)
         if same:
             same['_rank'] = min(same['_rank'], (*same['_rank'][:-1], order))
+            if own_names:  # the index's row says more: the full name, the post code
+                same.update(place)
             continue
         name = fold(place['name'])
         full = fold(_join(place['name'], place.get('detail')))
@@ -262,8 +273,11 @@ def merge(q: str, photon: list[dict], pelias: list[dict], near: Optional[tuple[f
         house = 2 if not number or number[0] != asked[0] or place['category'] != 'address' else 0 if number == asked else 1
         distance = _meters(place, {'latitude': near[0], 'longitude': near[1]}) if near else 0
         place['_rank'] = (tier, -named, house, round(math.log1p(distance / 500), 1), order)
+        place['_in'] = town
         out.append(place)
     out.sort(key=lambda p: p.pop('_rank'))
+    for place in out:
+        del place['_in']
     return out[:limit]
 
 
@@ -302,6 +316,10 @@ def _same(a: dict, b: dict) -> bool:
     return a['id'] == b['id'] or fold(a['name']) == fold(b['name']) and _meters(a, b) < 150
 
 
+class Sure(dict):
+    """A result of the index that has every word typed, short forms included ("zd" for "Zdravstveni dom")."""
+
+
 def ordered(q: str, stations: list[tuple[int, dict]], found: list[dict], limit: int) -> list[dict]:
     """One list of the stations (sources.ranked_stations, with how well each answers) and the geocoders' places:
     stations that have every word typed, places that have them, stations found despite a typing error, other places,
@@ -319,7 +337,7 @@ def ordered(q: str, stations: list[tuple[int, dict]], found: list[dict], limit: 
     take = max(math.ceil(limit * 0.6), limit - len(found))  # places keep their share of a long list
     first = first[:take]
     typos = typos[:take - len(first)]
-    whole = [p for p in found if _whole(words, p)]
+    whole = [p for p in found if isinstance(p, Sure) or _whole(words, p)]
     rest = [p for p in found if p not in whole]
     middle = [*rest, *typos] if _house_number(words) else [*typos, *rest]
     return [*first, *whole, *middle, *weak][:limit]
@@ -370,9 +388,10 @@ def _start(name: str, key: str, *args) -> Future:
     return job
 
 
-def _ask(texts: list[str], limit: int, language: str, near, soft: Optional[float]) -> tuple[dict, bool, bool]:
+def _ask(texts: list[str], limit: int, language: str, near, soft: Optional[float], known: bool = False) -> tuple[dict, bool, bool]:
     """Both services for each of `texts`: their answers, whether all are in and whether any failed. UpstreamError
-    only if every lookup just asked for failed."""
+    only if every lookup just asked for failed. With `known` results already in hand (the index's), neither service
+    is waited for longer than `soft`."""
     start = time.monotonic()
     asks = {(name, text): _key(name, text, limit, language, near) for text in texts for name in GEOCODERS}
     hits = _cached(list(asks.values()))
@@ -381,7 +400,7 @@ def _ask(texts: list[str], limit: int, language: str, near, soft: Optional[float
     waiting = {_start(ask[0], key, ask[1], limit, language, near): ask for ask, key in asks.items() if ask not in results}
     errors = []
     while waiting:
-        answered = len(results) > len(errors)
+        answered = known or len(results) > len(errors)
         until = start + (soft if soft is not None and answered else HARD_WAIT)
         done, _ = wait(list(waiting), timeout=max(0.0, until - time.monotonic()), return_when=FIRST_COMPLETED)
         if not done:
@@ -401,9 +420,28 @@ def _ask(texts: list[str], limit: int, language: str, near, soft: Optional[float
     return results, not waiting, bool(errors or failed)
 
 
-def _merged(q: str, texts: list[str], results: dict, near, limit: int) -> list[dict]:
+def _plain(name: str) -> str:
+    """A name without the short form behind it ("Fakulteta za računalništvo in informatiko (FRI)")."""
+    return fold(re.sub(r'\s*\([^)]*\)$', '', name))
+
+
+def _twin(a: dict, b: dict) -> bool:
+    """One place from the index and from a geocoder: the same OpenStreetMap object, or the same name close by. An
+    address alone never makes two the same: a building's institutions share it."""
+    called = {_plain(b['name']), *getattr(b, 'names', ())}
+    return a['id'] == b['id'] or _plain(a['name']) in called and (_meters(a, b) < 150 or a['category'] == b['category'] == 'street'
+                                                                  and set(_words(a.get('detail') or '')) & set(_words(b.get('detail') or '')))
+
+
+def _merged(q: str, texts: list[str], results: dict, local: tuple, near, limit: int) -> list[dict]:
+    """The index's sure results, then everything else ranked (merge)."""
     found = {name: [p for text in texts for p in results.get((name, text), [])] for name in GEOCODERS}
-    return merge(q, found['photon'], found['pelias'], near, limit)
+    sure = []
+    for p in local[0]:
+        sure.append(Sure({k: v for k, v in p.items() if k not in ('_town', '_names')}))
+        sure[-1].names = p.get('_names', set())
+    rest = merge(q, found['photon'], found['pelias'], near, limit + len(sure), others=local[1])
+    return [*sure, *(p for p in rest if not any(_twin(p, own) for own in sure))][:limit]
 
 
 def _texts(q: str) -> list[str]:
@@ -412,34 +450,47 @@ def _texts(q: str) -> list[str]:
     return [q] if plain == q.lower() else [q, plain]
 
 
+def _answers(q: str, limit: int, language: str, near, soft: Optional[float]) -> tuple[tuple, dict, bool, bool]:
+    """What the index and the geocoders say to a query: (the index's sure and other rows, the geocoders' answers,
+    whether all are in, whether any failed). UpstreamError only when nobody has anything to say."""
+    local = searchindex.search(q, near)
+    known = bool(local[0] or local[1])
+    try:
+        results, complete, failed = _ask(_texts(q), limit, language, near, soft, known)
+    except UpstreamError:
+        if not known:
+            raise
+        return local, {}, True, True
+    return local, results, complete, failed
+
+
 def search(q: str, limit: int, language: str, near: Optional[tuple[float, float]] = None,
            soft: Optional[float] = None, correct=None) -> tuple[list[dict], bool]:
-    """Both services at once, merged, and whether the answer is complete. Either may fail alone; UpstreamError
-    only if both do. Answers are kept for GEOCODE_TTL. Photon (public, 0.6-1.8 s a query) is far slower than
-    Pelias (~0.1 s): with `soft`, once one has answered the search waits until `soft` s after it began, and a
-    geocoder still asking by then finishes into the cache for the next request (the answer is not complete).
-    A house number with a letter is also asked without it, for the many letters no service knows. When every
-    service answered and nothing has all the words, `correct(q, words found)` may offer the text with a typing
-    error put right (names.corrected); what that then finds with every word comes first."""
+    """The index and both services, merged, and whether the answer is complete. Any may fail alone; UpstreamError
+    only if both services do and the index has nothing. Answers of the services are kept for GEOCODE_TTL. Photon
+    (public, 0.6-1.8 s a query) is far slower than Pelias (~0.1 s): with `soft`, once one has answered (or the index
+    has) the search waits until `soft` s after it began, and a geocoder still asking by then finishes into the cache
+    for the next request (the answer is not complete). A house number with a letter is also asked without it, for the
+    many letters no service knows. When every service answered and nothing has all the words, `correct(q, words
+    found)` may offer the text with a typing error put right (names.corrected); what that then finds with every word
+    comes first."""
     q = tidy(q)
-    texts = _texts(q)
-    results, complete, failed = _ask(texts, limit, language, near, soft)
-    found = _merged(q, texts, results, near, limit)
+    local, results, complete, failed = _answers(q, limit, language, near, soft)
+    found = _merged(q, _texts(q), results, local, near, limit)
     # A word is only taken for misspelt after everything the services answered, not just what is shown. A search for
     # one result (a contact's address, taken unseen) is never corrected.
-    raw = [p for answered in results.values() for p in answered]
+    raw = [*local[1], *(p for answered in results.values() for p in answered)]
     fixed = None
-    if correct and limit > 1 and complete and not failed and not any(_whole(_words(q), p) for p in raw):
+    if correct and limit > 1 and complete and not failed and not local[0] and not any(_whole(_words(q), p) for p in raw):
         fixed = correct(q, {w for p in raw for w in _words(_join(p['name'], p.get('detail')))})
     if fixed:
-        texts = _texts(fixed)
         try:
-            results, complete, _ = _ask(texts, limit, language, near, soft)
+            local, results, complete, _ = _answers(fixed, limit, language, near, soft)
         except UpstreamError:
             return found, complete
         # What has every word of the corrected text comes first: nothing of the typed text had every word.
-        more = _merged(fixed, texts, results, near, limit)
-        whole = [p for p in more if _whole(_words(fixed), p)]
+        more = _merged(fixed, _texts(fixed), results, local, near, limit)
+        whole = [p for p in more if isinstance(p, Sure) or _whole(_words(fixed), p)]
         found = [*whole, *(p for p in found if not any(_same(p, other) for other in whole))]
         found += [p for p in more if p not in whole and not any(_same(p, other) for other in found)]
     return found[:limit], complete

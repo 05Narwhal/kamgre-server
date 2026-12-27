@@ -65,6 +65,8 @@ CORS_ALLOWED_ORIGINS = [
 # Public, credential-free GTFS mirror maintained by the OJPP authors.
 PRESTOP_GTFS_MIRROR = env('PRESTOP_GTFS_MIRROR', default='http://gtfs.derp.si/')
 PRESTOP_GTFS_DIR = env('PRESTOP_GTFS_DIR', default=str(root / 'data/gtfs'))
+# Addresses and institutions of our own (searchindex.py), beside the GTFS folder; `manage.py search_index` builds it.
+PRESTOP_SEARCH_INDEX = '' if 'test' in sys.argv[1:2] else env('PRESTOP_SEARCH_INDEX', default=str(Path(PRESTOP_GTFS_DIR).parent / 'search' / 'search.sqlite'))
 
 # Upstream jobs run by `manage.py run_ingestion`. NAP/IJPP jobs need B2B credentials
 # and the generated NeTEx/SIRI bindings, so they are not enabled by default.

@@ -1,24 +1,50 @@
 """The search measuring list (searchlist.py), and the address faults it found."""
+import tempfile
+from pathlib import Path
 from unittest import mock
 
 from django.test import SimpleTestCase, override_settings
 
-from prestop_api import places, searchlist
+from prestop_api import places, searchindex, searchlist
 
 
 @override_settings(ROOT_URLCONF='ojpp_core.urls_prestop')
 class ListTests(SimpleTestCase):
-    def test_every_query_finds_its_place_and_no_todo_is_left_standing(self):
+    """The list with the index of the register sample, without an index, and with the geocoders switched off."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        cls.addClassCleanup(folder.cleanup)
+        cls.addClassCleanup(searchindex.close)
+        cls.index = Path(folder.name) / 'search.sqlite'
+        searchlist.sample_index(cls.index)
+
+    def run_list(self, entries, **how) -> tuple[list, list, set]:
         missing: set[str] = set()
         failing, done = [], []
-        with searchlist.replayed(searchlist.load(), missing):
-            for entry in searchlist.queries():
+        with searchlist.replayed(searchlist.load(), missing, **how):
+            for entry in entries:
                 found = searchlist.answer(entry)
                 if searchlist.passes(entry, found) == bool(entry.get('todo')):
                     (done if entry.get('todo') else failing).append(f'{entry["q"]!r} rank {searchlist.rank(entry, found)}')
+        return failing, done, missing
+
+    def test_every_query_finds_its_place_and_no_todo_is_left_standing(self):
+        failing, done, missing = self.run_list(searchlist.queries(), index=str(self.index))
         self.assertEqual(missing, set(), 'record them: manage.py search_queries --record')
         self.assertEqual(failing, [], 'manage.py search_queries shows the results')
         self.assertEqual(done, [], 'these pass now: take their todo out of queries.json')
+
+    def test_addresses_and_institutions_need_no_geocoder(self):
+        entries = [e for e in searchlist.queries() if e['group'] in searchlist.NEEDS_INDEX]
+        self.assertGreater(len(entries), 60)
+        self.assertEqual(self.run_list(entries, index=str(self.index), offline=True)[0], [])
+
+    def test_without_an_index_the_other_queries_still_pass(self):
+        entries = [e for e in searchlist.queries() if e['group'] not in searchlist.NEEDS_INDEX]
+        self.assertEqual(self.run_list(entries)[0], [])
 
     def test_the_list_is_large_and_asks_each_thing_once(self):
         entries = searchlist.queries()

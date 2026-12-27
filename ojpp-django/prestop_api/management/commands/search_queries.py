@@ -4,10 +4,13 @@
     manage.py search_queries --record         # also ask the real services what is not recorded yet, and keep it
     manage.py search_queries --record --stops # record the stop list again as well
     manage.py search_queries Trst "UKC Lj"    # these queries of the list only, with their first results
+    manage.py search_queries --index FILE     # with a search index (--offline: and both geocoders switched off)
+    manage.py search_queries --sample ZIP --date 2026-12-26   # rewrite the tests' rows from the whole register
 
 UNRECORDED marks a query the recording has never asked: it was searched as if that service were down.
 """
 import time
+from pathlib import Path
 
 from django.core.management.base import BaseCommand
 
@@ -25,8 +28,15 @@ class Command(BaseCommand):
         parser.add_argument('only', nargs='*', help='queries of the list to show')
         parser.add_argument('--record', action='store_true', help='ask the services what is not recorded')
         parser.add_argument('--stops', action='store_true', help='with --record: record the stop list again')
+        parser.add_argument('--index', default='', help='a search index file to answer with')
+        parser.add_argument('--offline', action='store_true', help='both geocoders switched off')
+        parser.add_argument('--sample', type=Path, help="a zip of the whole register, to rewrite the tests' sample from")
+        parser.add_argument('--date', default='', help='with --sample: the date of its data')
 
-    def handle(self, *args, only, record, stops, **options):
+    def handle(self, *args, only, record, stops, index, offline, sample, date, **options):
+        if sample:
+            self.stdout.write(f'{searchlist.sample(sample, date)} rows -> {searchlist.SAMPLE}')
+            return
         recorded = searchlist.load()
         if record and (stops or not recorded['stops']):
             recorded['stops'] = searchlist.snapshot()
@@ -48,7 +58,7 @@ class Command(BaseCommand):
 
         entries = [e for e in searchlist.queries() if not only or e['q'] in only]
         failing = 0
-        with searchlist.replayed(recorded, missing, record=ask if record else None):
+        with searchlist.replayed(recorded, missing, record=ask if record else None, index=index, offline=offline):
             for entry in entries:
                 before = len(missing)
                 found = searchlist.answer(entry)
