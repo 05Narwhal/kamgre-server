@@ -1,4 +1,6 @@
 """SŽ replacement buses (nadomestni prevoz): recognised, labelled and routable from a rail-only request."""
+from unittest import mock
+
 from django.test import SimpleTestCase
 
 from prestop_api import journeys, leg_alerts, mapping
@@ -12,6 +14,11 @@ def plan(raw):
 
 
 class ReplacementTests(SimpleTestCase):
+    def setUp(self):
+        patcher = mock.patch.object(journeys, '_abroad_rail', return_value=[])  # no foreign operators loaded (test_through_trains)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_sz_bus_leg_is_a_replacement(self):
         raw = leg('BUS', '10:00:00', '10:40:00', trip='IJPP:9')
         raw['route'] = {'gtfsId': 'IJPP:r9', 'shortName': 'BUS 61706', 'mode': 'BUS', 'agency': {'gtfsId': 'IJPP:1161'}}

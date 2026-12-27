@@ -32,6 +32,7 @@ BAY_HORIZON = 60 * 60
 # provisional with the feed's shape: the vehicle page refetches every 20 s and the map refetches provisional
 # trips, and the match goes on and is kept (roads.py). Waiting longer put the vehicle page over a second.
 ROAD_WAIT = 1.0
+COPY_WAIT = 3.0  # s: for the timetable that says which SŽ run a foreign copy's trip is
 # The line screen waits less: it shows the feed's shape at once and refetches a provisional line
 # every 15 s, so its first view isn't held up by a shape the public router is still matching.
 LINE_ROAD_WAIT = 0.6
@@ -371,6 +372,11 @@ def build_trip(entry: dict, typical: dict[str, float], geometry: bool = True, dw
             continue
         day = st['serviceDay']
         live = bool(st.get('realtime'))
+        # A live 0 abroad is no measurement (the feed marks stops there live in bulk): the timetable's time stands.
+        country = None
+        if abroad.is_abroad_stop(stop['name'], stop['stopId']):
+            country = abroad.country_of(stop['name'], stop['stopId']) or ''
+            live = live and (st['realtimeArrival'] != st['scheduledArrival'] or st['realtimeDeparture'] != st['scheduledDeparture'])
         canceled = st.get('realtimeState') == 'CANCELED'
         realtime = realtime or live
         nxt = static['stops'][i + 1]['stopId'] if i + 1 < len(static['stops']) else None
@@ -384,6 +390,7 @@ def build_trip(entry: dict, typical: dict[str, float], geometry: bool = True, dw
             'effectiveDeparture': mapping.iso(day + st['realtimeDeparture']) if live and not canceled else mapping.iso(day + st['scheduledDeparture'] + ahead) if ahead else None,
             **({'predicted': True} if ahead else {}),
             'canceled': canceled,
+            **({} if country is None else {'abroad': True, **({'country': country} if country else {})}),
             'typicalSeconds': typical.get(f'{stop["stopId"]}>{nxt}') if nxt else None,
             'dwellSeconds': dwell_seconds((dwells or {}).get(stop['stopId'])),
             **({'platform': stop['platform'], 'platformUsual': stop['platformUsual']} if stop.get('platform') else {}),
@@ -410,6 +417,112 @@ def build_trip(entry: dict, typical: dict[str, float], geometry: bool = True, dw
     }
 
 
+def leg_ids(ids: list[str], day: date) -> dict[str, str]:
+    """{asked id: the trip to load}: a foreign feed's copy of an SŽ run is SŽ's run, with its times (abroad.sz_trip);
+    any other id is itself."""
+    if any('INTL' in t for t in ids):
+        from . import scheduled
+        recent = 0 <= (scheduled.service_day() - day).days <= 1
+        (scheduled.timetable if recent else scheduled.day_timetable(day)).wait(COPY_WAIT)
+    return {t: abroad.sz_trip(t, day) or t for t in ids}
+
+
+def whole_trip(trip: dict, route_name: Optional[str] = None, deadline: Optional[float] = None) -> dict:
+    """An international train's trip (build_trip) as its whole run: the other legs' stops, abroad ones too, are stops
+    of the trip and the route is drawn along all of them (abroad.segments). `route_name`: the number the legs are
+    looked up by, when not the trip's own (through coaches). Its sections and observed delays are worked out on the
+    trip's own leg before this, which moves the sections along. A trip with no other leg comes back as it is."""
+    before, after = trip.pop('stopsBefore', []), trip.pop('stopsAfter', [])
+    if not before and not after:
+        return trip
+    day = date.fromisoformat(trip['serviceDate'])
+    legs, run = _run_of(route_name or trip['routeName'], trip['id'], day)
+    head, tail = abroad.segments(run, legs) if run else ([], [])
+    ahead = [(t, i) for t, a, b in head for i in range(a, b - 1)]
+    behind = [(t, i) for t, a, b in tail for i in range(a + 1, b)]
+    if len(ahead) != len(before) or len(behind) != len(after):  # the timetable was read again in between
+        return {**trip, **({'stopsBefore': before} if before else {}), **({'stopsAfter': after} if after else {})}
+    drawn = deadline or time.monotonic() + ROAD_WAIT
+    head_line, head_at = _drawn(head, drawn)
+    tail_line, tail_at = _drawn(tail, drawn)
+    start = head_at[-1] if head_at else 0.0
+    own = [{**s, 'distance': round(s['distance'] + start, 1)} for s in trip['stops']]
+    end = start + trip['length']
+    stops = ([_beyond(row, t['stops'][i], at) for row, (t, i), at in zip(before, ahead, head_at)]
+             + own + [_beyond(row, t['stops'][i], round(end + at, 1)) for row, (t, i), at in zip(after, behind, tail_at[1:])])
+    for k, side, t, i in ((len(before), 'Arrival', head[-1][0] if head else None, -1), (len(before) + len(own) - 1, 'Departure', tail[0][0] if tail else None, 0)):
+        if t is not None:  # the border station: in by the leg before, out by the leg after
+            at = head[-1][2] - 1 if side == 'Arrival' else tail[0][1]
+            row = abroad._row(t, at)
+            stops[k] = {**stops[k], f'scheduled{side}': row[f'scheduled{side}'], f'effective{side}': row.get(f'effective{side}')}
+    live = any(row.get('effectiveDeparture') or row.get('effectiveArrival') for row in (*before, *after))
+    out = {**trip, 'stops': stops, 'length': round(end + (tail_at[-1] if tail_at else 0.0), 1), **({'realtime': True} if live else {})}
+    if trip['geometry']:
+        out['geometry'] = _chain([head_line, trip['geometry'], tail_line])
+    for key in ('replacedSections', 'connectingBuses'):
+        if trip.get(key):
+            out[key] = [{**s, **{k: s[k] + len(before) for k in ('fromIndex', 'toIndex') if s.get(k) is not None}} for s in trip[key]]
+    return out
+
+
+def _chain(lines: list[list]) -> list:
+    """Lines end to end, a shared end point once."""
+    out: list = []
+    for line in lines:
+        out.extend(line[1:] if out and line and line[0] == out[-1] else line)
+    return out
+
+
+def _drawn(parts: list[tuple], deadline: float) -> tuple[list, list[float]]:
+    """The line along `parts` (abroad.segments) and each of its stops' distance along it, a shared stop once. Each
+    part by its pattern's shape between its first and last stop, or (none loaded) through its stops; the railway's
+    track is followed where we have it (road_shape)."""
+    from . import scheduled
+    snap = scheduled.shapes.peek()
+    line: list = []
+    distances: list[float] = []
+    for trip, a, b in parts:
+        stops = trip['stops'][a:b]
+        shape = (snap.value if snap else {}).get(trip.get('pattern'))
+        raw = []
+        if shape:
+            at = stop_distances(shape['coords'], stops)
+            raw = slice_between(shape['coords'], shape['cum'], at[0], at[-1])
+        piece, _ = road_shape(raw, stops, 'rail', deadline)
+        start = cumulative(line)[-1] if len(line) > 1 else 0.0
+        found = [round(start + d, 1) for d in stop_distances(piece, stops)]
+        distances.extend(found[1:] if distances else found)
+        line = _chain([line, piece])
+    return line, distances
+
+
+def _beyond(row: dict, stop: dict, distance: float) -> dict:
+    """A stop of another leg as a stop of the trip, from its row (abroad.whole_run): times by the timetable, live ones
+    only where the feed really reports them (never a bulk 0 abroad). `abroad` and `country` for one abroad."""
+    [placed] = _corrected([stop])
+    return {
+        'stopId': stop['gtfsId'], 'name': stopfix.renamed(stop['gtfsId'], stop.get('name') or stop['gtfsId']),
+        'latitude': round(placed['lat'], 6), 'longitude': round(placed['lon'], 6), 'distance': distance,
+        'scheduledArrival': row['scheduledArrival'], 'scheduledDeparture': row['scheduledDeparture'],
+        'effectiveArrival': row.get('effectiveArrival'), 'effectiveDeparture': row.get('effectiveDeparture'),
+        'canceled': False, 'typicalSeconds': None, 'dwellSeconds': None,
+        **{k: row[k] for k in ('abroad', 'country', 'observedDelaySeconds', 'carriedDelaySeconds') if row.get(k) is not None},
+    }
+
+
+def _run_of(route_name: str, trip_id: str, day: date) -> tuple[list[dict], Optional[dict]]:
+    """A train's legs in the timetables in memory around `day` (a night train's are filed on two days), and the one
+    that is `trip_id` on `day`; never waiting. A cut copy's piece is not a run of its own."""
+    from . import scheduled
+    if day is None:
+        return [], None
+    loaded = {id(t): t for d in (day - timedelta(days=1), day, day + timedelta(days=1)) for t in scheduled.loaded_trips(d)}
+    run = next((t for t in loaded.values() if t['id'] == trip_id and scheduled._service_date(t) == day and not t.get('cut')), None)
+    legs = abroad.legs_of(route_name, list(loaded.values()))
+    # Through coaches: the carrier legs_of finds may be another day's run of the train; this day's is the one asked for.
+    return legs if run is None or any(t is run for t in legs) else [*legs, run], run
+
+
 def as_coaches(trip: dict, route_name: str, day: date) -> dict:
     """`trip`, a carrier's run (abroad.carrier), as through coaches `route_name` riding in it read it: the carrier's
     stops in Slovenia, the coaches' own stops abroad, ends and name."""
@@ -424,9 +537,7 @@ def _outside_slovenia(static: dict, stops: list[dict], day: date) -> dict:
     and the name they make. From the timetable in memory, never waiting: until it's there, the table's ends."""
     out = {}
     if abroad.crosses(static['routeName']):
-        from . import scheduled
-        legs = abroad.legs_of(static['routeName'], scheduled.loaded_trips(day))
-        run = next((t for t in legs if t['id'] == static['id'] and scheduled._service_date(t) == day and not t.get('cut')), None)
+        legs, run = _run_of(static['routeName'], static['id'], day)
         if run:
             whole = abroad.whole_run(run, legs, abroad.kept_delays(legs))
             out.update({'stopsBefore': whole['before']} if whole['before'] else {})

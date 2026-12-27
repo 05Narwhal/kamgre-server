@@ -896,12 +896,18 @@ def _day_param(request):
 def trip_list(request):
     ids = _ids_param(request, 'ids', MAX_TRIPS)
     geometry = request.GET.get('geometry', '1') != '0'
-    found = trips.load_trips(ids, _day_param(request))
-    data = [trips.build_trip(found[t], geometry=geometry, **_typical(found[t])) for t in ids if t in found]
+    legs = trips.leg_ids(ids, _day_param(request) or datetime.now(trips.LJUBLJANA).date())
+    found = trips.load_trips(list(dict.fromkeys(legs.values())), _day_param(request))
+    asked = {}  # the loaded trip -> the ids it was asked for by
+    for trip_id, leg in legs.items():
+        asked.setdefault(leg, []).append(trip_id)
+    data = [trips.build_trip(found[t], geometry=geometry, **_typical(found[t])) for t in asked if t in found]
     data = [t for t in data if not _is_ghost(t)]  # B1: listed but almost never runs, until live data for it comes
     _with_observed(data, found)
-    data = _dense(data)
     _with_replaced(data)
+    drawn = time.monotonic() + trips.ROAD_WAIT
+    data = _dense([trips.whole_trip(t, deadline=drawn) for t in data])
+    data = [{**t, 'id': trip_id} for t in data for trip_id in asked[t['id']]]
     status = 'live' if any(t['realtime'] for t in data) else 'scheduled'
     return envelope(data, status, used=['otp:timetables', 'gtfs-rt:trip-updates'], source_updated=mapping.iso(time.time()))
 
@@ -909,15 +915,17 @@ def trip_list(request):
 @require_GET
 @api
 def trip_detail(request, trip_id):
-    found = trips.load_trips([trip_id], _day_param(request)).get(trip_id)
+    leg = trips.leg_ids([trip_id], _day_param(request) or datetime.now(trips.LJUBLJANA).date())[trip_id]
+    found = trips.load_trips([leg], _day_param(request)).get(leg)
     if not found:
         raise ApiError(404, 'TRIP_NOT_FOUND', 'This trip is not in the current timetable.')
     data = trips.build_trip(found, **_typical(found))
     if _is_ghost(data):
         raise ApiError(404, 'TRIP_NOT_RUNNING', 'This bus is in the timetable but almost never runs.')
-    _with_observed([data], {trip_id: found})
-    [data] = _dense([data])
+    _with_observed([data], {leg: found})
     _with_replaced([data])
+    [data] = _dense([trips.whole_trip(data)])
+    data = {**data, 'id': trip_id}
     return envelope(data, 'live' if data['realtime'] else 'scheduled', used=['otp:timetables', 'gtfs-rt:trip-updates'], source_updated=mapping.iso(time.time()))
 
 

@@ -575,7 +575,7 @@ def _load_vehicles(drops: Optional[list] = None):
         coverage.note(drops, 'failed contract', *broken)
     out = live + [v for v in trains if mapping.fits_contract(v)]
     delay_estimate.apply(out, now)  # L5: delayStatus on every vehicle, an estimate where the feeds give no delay
-    return out
+    return abroad.as_one_train(out)  # last: the estimate reads each leg's own trip
 
 
 vehicles = Cached(_load_vehicles, ttl=4, max_stale=120, revalidate=30)

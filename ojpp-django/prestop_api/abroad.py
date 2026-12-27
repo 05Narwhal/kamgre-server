@@ -15,7 +15,7 @@ import csv
 import logging
 import os
 import re
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from functools import lru_cache
 from typing import Callable, Optional, Sequence, TypeVar
 from zoneinfo import ZoneInfo
@@ -164,6 +164,9 @@ _feed_ends: dict[str, tuple[Optional[str], Optional[str]]] = {}  # train number 
 _carriers: dict[str, str] = {}  # through coaches' number -> the number of the train that carries them in Slovenia (learn)
 
 
+_home: dict[str, tuple[str, str, str]] = {}  # a foreign leg's trip id -> SŽ's (trip id, route id, name) of the same train (learn)
+
+
 def _number(route_name: Optional[str]) -> Optional[str]:
     """A train's number, whatever the category each leg's operator gives it ('RG 678' and 'IR 678' are one train)."""
     category, number = train_parts(route_name or '')
@@ -270,9 +273,9 @@ def _learn_copy(copy: dict, owns: list[tuple[int, dict]]) -> None:
         for i, stop in enumerate(own['stops']):
             stations.setdefault(_station(stop), tuple(own[k][i] + shift - copy['serviceDay'] for k in ('scheduledArrivals', 'scheduledDepartures')))
     order = sorted(stations, key=lambda key: stations[key])
-    _, own = max(owns, key=lambda o: _inside(o[1]))
+    shift, own = max(owns, key=lambda o: _inside(o[1]))
     _copies[(copy['id'], copy['serviceDay'])] = {
-        'stations': stations, 'ends': (order[0], order[-1]), 'sz': own['id'], 'route': own['route'], 'stops': own['stops'],
+        'stations': stations, 'ends': (order[0], order[-1]), 'sz': own['id'], 'route': own['route'], 'stops': own['stops'], 'shift': shift,
         'first': own['scheduledDepartures'][0] - own['serviceDay'], 'cancelled': all(o.get('canceled') for _, o in owns),
     }
     if len(_copies) > COPIES_KEPT:
@@ -391,11 +394,13 @@ def _moved(stamp: str, seconds: float) -> str:
 
 def legs_of(route_name: Optional[str], trips: Sequence[dict]) -> list[dict]:
     """The timetable's trips (scheduled._trips_for) of this train's number; for through coaches with no leg in
-    Slovenia of their own, also the train that carries them here (carrier)."""
+    Slovenia of their own, also the train that carries them here (carrier). For a train that carries through coaches,
+    their legs too: where it has none of its own, it goes on as them (EN 415: Dobova - Zagreb is filed as EN 40237)."""
     number = _number(route_name)
     own = [t for t in trips if number and t['route'].get('mode') == 'RAIL' and _number(_route_name(t['route'])) == number]
     ride = carrier(own, trips)
-    return [*own, ride] if ride else own
+    coaches = [t for t in trips if number and t['route'].get('mode') == 'RAIL' and _carriers.get(_number(_route_name(t['route']))) == number]
+    return [*own, ride, *coaches] if ride else [*own, *coaches]
 
 
 def carrier(legs: Sequence[dict], trips: Sequence[dict]) -> Optional[dict]:
@@ -423,25 +428,32 @@ def carrier(legs: Sequence[dict], trips: Sequence[dict]) -> Optional[dict]:
 
 def _joined(run: dict, legs: Sequence[dict]) -> tuple[list[dict], list[dict]]:
     """The legs before and after `run`, in running order: each starts at the station the last one ended at, within
-    MAX_GAP. A train that divides takes the part leaving soonest."""
-    seen, before, after = {run['id']}, [], []
+    MAX_GAP. A train that divides takes the part leaving soonest. Each leg once, by itself and not by its id: a cut
+    copy's two pieces share theirs (EC 115: München – Jesenice and Dobova – Zagreb). Its through coaches' legs
+    (legs_of) only where it has none of its own."""
+    number = _number(_route_name(run['route'])) if run.get('route') else None
+
+    def coach(t: dict) -> bool:
+        return bool(number) and _carriers.get(_number(_route_name(t['route']))) == number
+
+    seen, before, after = {id(run)}, [], []
     now = run
     while True:
         end, at = now['stops'][-1]['gtfsId'], now['scheduledArrivals'][-1]
-        found = [t for t in legs if t['id'] not in seen and t['stops'][0]['gtfsId'] == end and 0 <= t['scheduledDepartures'][0] - at <= MAX_GAP]
+        found = [t for t in legs if id(t) not in seen and t['stops'][0]['gtfsId'] == end and 0 <= t['scheduledDepartures'][0] - at <= MAX_GAP]
         if not found:
             break
-        now = min(found, key=lambda t: t['scheduledDepartures'][0])
-        seen.add(now['id'])
+        now = min(found, key=lambda t: (coach(t), t['scheduledDepartures'][0]))
+        seen.add(id(now))
         after.append(now)
     now = run
     while True:
         start, at = now['stops'][0]['gtfsId'], now['scheduledDepartures'][0]
-        found = [t for t in legs if t['id'] not in seen and t['stops'][-1]['gtfsId'] == start and 0 <= at - t['scheduledArrivals'][-1] <= MAX_GAP]
+        found = [t for t in legs if id(t) not in seen and t['stops'][-1]['gtfsId'] == start and 0 <= at - t['scheduledArrivals'][-1] <= MAX_GAP]
         if not found:
             break
-        now = max(found, key=lambda t: t['scheduledArrivals'][-1])
-        seen.add(now['id'])
+        now = max(found, key=lambda t: (not coach(t), t['scheduledArrivals'][-1]))
+        seen.add(id(now))
         before.insert(0, now)
     return before, after
 
@@ -479,19 +491,44 @@ def _running_through(run: dict, legs: Sequence[dict]) -> tuple[Optional[dict], i
     return None, 0
 
 
+def segments(run: dict, legs: Sequence[dict]) -> tuple[list[tuple], list[tuple]]:
+    """The rest of `run`'s way among its other `legs` (legs_of), as (before, after): each a list of (trip, first, end)
+    stop ranges in running order, `end` exclusive. A range ends where the next one starts, so the last one before and
+    the first one after share a stop with `run`."""
+    through, at = _running_through(run, legs)
+    before, after = _joined(through or run, legs)
+    last = at + len(run['stops']) - 1
+    head = [(t, 0, len(t['stops'])) for t in before] + ([(through, 0, at + 1)] if through and at else [])
+    tail = ([(through, last, len(through['stops']))] if through and last < len(through['stops']) - 1 else []) + [(t, 0, len(t['stops'])) for t in after]
+    return head, tail
+
+
 def whole_run(run: dict, legs: Sequence[dict], kept: Optional[dict] = None) -> dict:
     """`run`, a timetable trip, with its other `legs` (legs_of): {'before', 'after'}, the stops of those legs either
     side of it (its own, abroad or not, are the trip's stops), and {'comes', 'goes'}, the places abroad it really
     starts and ends at (None in Slovenia). `kept`: the delays kept for the legs' stops (kept_delays)."""
-    through, at = _running_through(run, legs)
-    before, after = _joined(through or run, legs)
-    lead = [_row(through, i, kept) for i in range(at)] if through else []
-    tail = [_row(through, i, kept) for i in range(at + len(run['stops']), len(through['stops']))] if through else []
+    head, tail = segments(run, legs)
     return {
-        'before': [_row(t, i, kept) for t in before for i in range(len(t['stops']) - 1)] + lead,
-        'after': tail + [_row(t, i, kept) for t in after for i in range(1, len(t['stops']))],
-        'comes': _end((before[0] if before else through or run)['stops'][0]), 'goes': _end((after[-1] if after else through or run)['stops'][-1]),
+        'before': [_row(t, i, kept) for t, a, b in head for i in range(a, b - 1)],
+        'after': [_row(t, i, kept) for t, a, b in tail for i in range(a + 1, b)],
+        'comes': _end(head[0][0]['stops'][head[0][1]] if head else run['stops'][0]),
+        'goes': _end(tail[-1][0]['stops'][tail[-1][2] - 1] if tail else run['stops'][-1]),
     }
+
+
+def service_day_of(day: date) -> int:
+    """A service day as the timetable stamps it: noon less 12 h, epoch s."""
+    return int(datetime(day.year, day.month, day.day, 12, tzinfo=LOCAL).timestamp()) - 43200
+
+
+def sz_trip(trip_id: str, day: date) -> Optional[str]:
+    """SŽ's trip of the run a foreign copy's trip lists on service day `day` (or the day before, for a run still on
+    its way); None when it is no copy, SŽ's run is not known, or SŽ files it under another day (a night train): its
+    trip id would then open that other day's run."""
+    for stamp in (service_day_of(day), service_day_of(day - timedelta(days=1))):
+        if info := _copies.get((trip_id, stamp)):
+            return None if info.get('shift') else info['sz']
+    return None
 
 
 def kept_delays(legs: Sequence[dict]) -> dict[tuple[str, int], dict[str, int]]:
@@ -529,18 +566,49 @@ def learn(trips: Sequence[dict]) -> None:
         if number:
             days.setdefault((t['serviceDay'], number), []).append(t)
     runs = [t for t in trips if t['route'].get('mode') == 'RAIL' and _inside(t) > 1]
-    for (day, number), legs in sorted(days.items(), key=lambda item: item[0][0]):
+    ordered = sorted(days.items(), key=lambda item: item[0][0])
+    rides, carried = {}, {}
+    for (day, number), legs in ordered:
         # Through coaches ride in the train here. A night train's leg to the border is filed the day before the one
         # from the other border (EN 40465 from Zürich and on to Zagreb), so yesterday's legs count too.
         before = next((days[key] for hours in (24, 23, 25) if (key := (day - hours * 3600, number)) in days), [])
-        ride = carrier([*legs, *before], runs)
-        legs = [*legs, ride] if ride else legs
-        if ride and _number(_route_name(ride['route'])) != number:
-            _carriers[number] = _number(_route_name(ride['route']))
+        ride = rides[day, number] = carrier([*legs, *before], runs)
+        if ride and (train := _number(_route_name(ride['route']))) != number:
+            _carriers[number] = train
+            carried.setdefault((day, train), []).extend(legs)
+    for (day, number), legs in ordered:  # every carrier is known by now: a train goes on as its coaches where it must
+        ride = rides[day, number]
+        legs = [*legs, *([ride] if ride else []), *carried.get((day, number), [])]
         run = main_run(legs)
         if run:
-            whole = whole_run(run, [*legs, *map(_a_day_earlier, legs)])  # a run just after midnight goes on from last evening's leg
+            both = [*legs, *map(_a_day_earlier, legs)]  # a run just after midnight goes on from last evening's leg
+            whole = whole_run(run, both)
             _feed_ends[number] = (whole['comes'], whole['goes'])
+            if 'INTL' not in run['id'] and _number(_route_name(run['route'])) == number:
+                head, tail = segments(run, both)
+                # Only legs of the run's own service day: yesterday evening's leg of a night train goes on as the run
+                # SŽ files today, which its trip id (no day in it) would open as yesterday's at that hour.
+                _home.update({t['id']: (run['id'], run['route']['gtfsId'], _route_name(run['route'])) for t, _, _ in head + tail
+                              if t['id'] != run['id'] and any(t is leg for leg in legs) and number in ((own := _number(_route_name(t['route']))), _carriers.get(own))})
+
+
+def as_one_train(vehicles: Sequence[dict]) -> list[dict]:
+    """Timetable vehicles of a train's foreign legs under SŽ's trip, line and vehicle id, so a followed train stays the
+    same one across the border (learn). A vehicle keeps its own where SŽ's is taken: another day's run still on its
+    way, or through coaches beside their train's own leg. Coaches the train goes on as take its name too."""
+    taken = {v['id'] for v in vehicles}
+    out = []
+    for v in vehicles:
+        home = _home.get(v.get('tripId')) if v.get('mode') == 'rail' and ':scheduled-' in v['id'] else None
+        if home:
+            feed, local = home[0].split(':', 1)
+            if (vehicle_id := f'{feed}:scheduled-{local}') not in taken:
+                taken.add(vehicle_id)
+                number = _number(home[2])
+                named = {'name': home[2], 'routeName': home[2], 'trainNumber': number} if _carriers.get(_number(v.get('name'))) == number else {}
+                v = {**v, 'id': vehicle_id, 'tripId': home[0], 'routeId': home[1], **named}
+        out.append(v)
+    return out
 
 
 def one_train_at_border(previous: dict, leg: dict, stand: float) -> bool:

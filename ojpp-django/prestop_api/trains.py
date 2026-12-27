@@ -95,6 +95,8 @@ def train(number: str, day: date, lang: str) -> Optional[dict]:
         connecting = replacement.connecting_buses(trip, plan)  # SŽ's change to another train past a closure
         if connecting:
             trip['connectingBuses'] = connecting
+    if trip:
+        trip = trips.whole_trip(trip, mapping.route_name(own['route']) if trip and own else None)
     route_id = run['route']['gtfsId']
     start = (run.get('departures') or [run['serviceDay']])[0]
     end = (run.get('arrivals') or [run['serviceDay'] + 86400])[-1]

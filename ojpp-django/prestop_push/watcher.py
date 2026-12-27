@@ -25,6 +25,7 @@ logger = logging.getLogger(__name__)
 
 LOCAL = ZoneInfo('Europe/Ljubljana')
 LOOKAHEAD = timedelta(minutes=30)
+TIMETABLE_WAIT = 30.0  # s: the pass is in the background, a wrong station is worse than a late one
 MIN_CHANGE = 120
 MIN_GAP = timedelta(minutes=3)
 JOURNEY_GAP = timedelta(minutes=10)  # a journey gets at most one message this often (cancellations still go at once)
@@ -40,11 +41,16 @@ def load_trips(ids: list[str]) -> dict[str, dict]:
     """tripId -> trip in the API contract (without geometry); {} when the timetable is unreachable."""
     from prestop_api import trips
     try:
-        found = trips.load_trips(ids)
+        legs = trips.leg_ids(ids, datetime.now(LOCAL).date())
+        found = trips.load_trips(list(dict.fromkeys(legs.values())))
+        if any(entry['static'].get('mode') == 'rail' for entry in found.values()):
+            from prestop_api import scheduled
+            scheduled.timetable.wait(TIMETABLE_WAIT)  # a train's stops abroad come from it (trips.whole_trip)
     except UpstreamError as e:
         logger.warning('Trips for push watches unavailable: %r', e)
         return {}
-    return {i: trips.build_trip(found[i], {}, geometry=False) for i in ids if i in found}
+    # The whole run: the watched stop may be one of another leg's (boarding in München).
+    return {i: {**trips.whole_trip(trips.build_trip(found[leg], {}, geometry=False)), 'id': i} for i, leg in legs.items() if leg in found}
 
 
 def load_alerts(language: str) -> list[dict]:
@@ -65,7 +71,11 @@ def trip_state(watch: Watch, trips: dict) -> Optional[dict]:
     trip = next((trips[i] for i in watch.trip_ids if i in trips), None)
     if not trip or not trip.get('stops'):
         return None
-    stop = next((s for s in trip['stops'] if s['stopId'] == watch.stop_id), trip['stops'][0])
+    stop = next((s for s in trip['stops'] if s['stopId'] == watch.stop_id), None)
+    if stop is None:
+        if any(s.get('abroad') for s in trip['stops']):
+            return None  # its first stop would be one in another country
+        stop = trip['stops'][0]
     scheduled, effective = _parse(stop['scheduledDeparture']), _parse(stop.get('effectiveDeparture'))
     return {
         'delay': round((effective - scheduled).total_seconds()) if effective and scheduled else None,
