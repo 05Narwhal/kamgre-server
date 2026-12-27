@@ -1,5 +1,6 @@
 import json
 import math
+from unittest import mock
 
 from django.test import SimpleTestCase
 
@@ -27,11 +28,11 @@ def worst(track: railtrack.Track, line: list) -> float:
 
 
 class FollowTests(SimpleTestCase):
-    def test_a_shape_abroad_is_left_as_it_is(self):
+    def test_a_shape_abroad_where_the_files_have_no_track_is_left_as_it_is_and_noted(self):
         track = railtrack.Track([straight()])
-        line = [[15.44, 47.07], [15.60, 47.40]]  # in Austria, where the file has no track
+        line = [[15.44, 47.07], [15.60, 47.40]]  # in Austria, far from the track
         self.assertIs(track.follow(line), line)
-        self.assertEqual(track.left, [])
+        self.assertEqual(track.left, [line])
 
     def test_a_shape_on_the_track_is_kept_as_it_is(self):
         track = railtrack.Track([straight()])
@@ -86,6 +87,49 @@ class FollowTests(SimpleTestCase):
         track = railtrack.Track([straight()])
         followed = track.follow([at(0, 400), at(3000, 0), at(6000, 0)])
         self.assertGreater(worst(track, followed), 300)
+
+
+def abroad(x: float, y: float) -> list:
+    """Metres east and north of a point in Austria."""
+    return [15.5 + x / KX, 47.2 + y / geometry.KY]
+
+
+class AbroadTests(SimpleTestCase):
+    def track(self) -> railtrack.Track:
+        return railtrack.Track([[abroad(-2000 * math.cos(math.pi * k / 60), 2000 * math.sin(math.pi * k / 60)) for k in range(61)]])
+
+    def test_a_straight_piece_of_a_shape_is_replaced_by_the_way_along_the_track(self):
+        # Treviso - Conegliano and the others are filed as one straight piece per station leg.
+        track = self.track()
+        followed = track.follow([abroad(-2000, 0), abroad(2000, 0)])
+        self.assertTrue(track.lies(followed))
+        self.assertGreater(geometry.cumulative(followed)[-1], 6000)
+        self.assertEqual(track.left, [])
+
+    def test_a_dense_shape_off_the_track_is_left_as_it_is(self):
+        # Another line, which the file may not hold: only straight pieces are replaced.
+        track = self.track()
+        line = geometry.densify([abroad(-2000, 0), abroad(2000, 0)], 100)
+        self.assertIs(track.follow(line), line)
+
+    def test_between_two_stations(self):
+        track = self.track()
+        self.assertGreater(geometry.cumulative(track.between(abroad(-2000, 60), abroad(2000, 0)))[-1], 6000)
+        self.assertIsNone(track.between(abroad(-2000, 0), abroad(2000, 900)))  # no track at the second
+
+    def test_between_does_not_take_a_much_longer_way_round(self):
+        track = railtrack.Track([[abroad(0, 0), abroad(0, 9000), abroad(500, 9000), abroad(500, 0)]])
+        self.assertIsNone(track.between(abroad(0, 0), abroad(500, 0)))
+
+
+class KeyTests(SimpleTestCase):
+    def test_only_lines_abroad_are_stored_under_the_abroad_file_too(self):
+        inland = [at(0, 0), at(1000, 0)]
+        outside = [[15.44, 47.07], [15.60, 47.40]]
+        before = [railtrack.store_key(inland), railtrack.store_key(outside)]
+        with mock.patch.dict(railtrack._version, abroad='another file'):
+            self.assertEqual(railtrack.store_key(inland), before[0])
+            self.assertNotEqual(railtrack.store_key(outside), before[1])
 
 
 class CheckTests(SimpleTestCase):

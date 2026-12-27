@@ -12,13 +12,15 @@ such service its own `index` in `_load`, and the map a `line-offset` per service
 
 Lines follow the track (railtrack.py): the feed's shapes are taken as the feed gives them, not thinned as the moving
 trains' are (scheduled.shapes keeps 400 points, cutting corners by hundreds of metres on a long international train),
-and where a shape still leaves the track, the way along the track replaces it before the merge.
+and where a shape still leaves the track, the way along the track replaces it before the merge. A train the feed gives
+only its stops for is drawn leg by leg (`merge_unshaped`): as another train's shape over the same two stops runs, else
+along the track from station to station.
 """
 import logging
 import math
 from datetime import timedelta
 
-from . import abroad, border, geometry, mapping, railtrack, scheduled, sz
+from . import abroad, geometry, mapping, railtrack, scheduled, sz
 from .upstream import Cached, otp
 
 log = logging.getLogger(__name__)
@@ -60,14 +62,16 @@ def _spacing(shape: list) -> float:
     return geometry.cumulative(shape)[-1] / len(shape)
 
 
-def merge(shapes: list[list], index: dict | None = None, wander: float = WANDER, min_length: float = MIN_LENGTH) -> list[list]:
+def merge(shapes: list[list], index: dict | None = None, wander=WANDER, min_length: float = MIN_LENGTH) -> list[list]:
     """Lines covering `shapes` once: each shape adds only what lies off the lines kept so far (`index`, which it adds
-    to), joined to them where it leaves and comes back. The most detailed shapes go first, so the lines follow them."""
+    to), joined to them where it leaves and comes back. The most detailed shapes go first, so the lines follow them.
+    `wander`: metres, or a function of the shape that gives them."""
     index = {} if index is None else index
     out = []
     for shape in sorted(shapes, key=_spacing):
         points = geometry.densify(shape, STEP)
         local = [(p[0] * _KX, p[1] * geometry.KY) for p in points]
+        stray = wander(shape) if callable(wander) else wander
         off = [not _near(index, x, y) for x, y in local]
         kept = []
         i = 0
@@ -79,7 +83,7 @@ def merge(shapes: list[list], index: dict | None = None, wander: float = WANDER,
             while j + 1 < len(points) and off[j + 1]:
                 j += 1
             joined = i > 0 and j + 1 < len(points)
-            away = any(not _near(index, *local[k], wander) for k in range(i, j + 1))
+            away = any(not _near(index, *local[k], stray) for k in range(i, j + 1))
             run = points[i:j + 1]
             if away and (joined or geometry.cumulative(run)[-1] >= min_length):
                 # Where it leaves or rejoins a kept line, it starts from that line, so no gap shows at a junction.
@@ -134,25 +138,35 @@ def stretches(routes: list[dict], shapes: dict, kind: str = 'detailed') -> dict[
             continue
         if len(stops) < 2 or not abroad.touches_slovenia(stops, lambda s: s.get('name'), lambda s: s.get('gtfsId')):
             continue
-        coords = geometry.slice_between(shape['coords'], shape['cum'], shape['distances'][0], shape['distances'][-1])
-        first, last = shape.get('ends') or (None, None)
-        if first and 5 < _gap(coords[0], first) <= REACH:  # a shape that ends short of its terminus: the line reaches the station
-            coords = [first, *coords]
-        if last and 5 < _gap(coords[-1], last) <= REACH:
-            coords = [*coords, last]
+        if kind == 'unshaped':  # its stops themselves, by name and place
+            places = [geometry.point_at(shape['coords'], shape['cum'], d) for d in shape['distances']]
+            coords = [{'name': s.get('name') or '', 'lon': p[0], 'lat': p[1]} for s, p in zip(stops, places)]
+        else:
+            coords = geometry.slice_between(shape['coords'], shape['cum'], shape['distances'][0], shape['distances'][-1])
+            first, last = shape.get('ends') or (None, None)
+            if first and 5 < _gap(coords[0], first) <= REACH:  # a shape that ends short of its terminus: the line reaches the station
+                coords = [first, *coords]
+            if last and 5 < _gap(coords[-1], last) <= REACH:
+                coords = [*coords, last]
         if len(coords) > 1:
             seen.setdefault(operator, []).append(coords)
     return seen
 
 
-def merge_unshaped(parts: list[list], index: dict, follow=lambda leg: leg) -> list[list]:
-    """Stops joined by straight lines can cut across a mountain, so a leg is drawn only to reach a stop no line reaches,
-    and then along the track (`follow`)."""
+def merge_unshaped(parts: list[list[dict]], index: dict, way=lambda a, b: None) -> list[list]:
+    """The legs of the trains with stops only. A leg with a `way` (another train's shape, or along the track) is merged
+    like any line. One with none is stops joined by a straight line, which can cut across a mountain, so it is drawn
+    only to reach a stop no line reaches."""
     out = []
     for part in parts:
         for a, b in zip(part, part[1:]):
-            if not all(_near(index, c[0] * _KX, c[1] * geometry.KY, WANDER) for c in (a, b)):
-                out += merge([follow([a, b])], index)
+            line = way(a, b)
+            if line:
+                out += merge([line], index)
+                continue
+            leg = [[a['lon'], a['lat']], [b['lon'], b['lat']]]
+            if not all(_near(index, c[0] * _KX, c[1] * geometry.KY, WANDER) for c in leg):
+                out += merge([leg], index)
     return out
 
 
@@ -198,27 +212,35 @@ def _leg_index(shapes: dict) -> dict:
     return _legs['index']
 
 
-def shape_from_others(stops: list[dict]) -> list | None:
+def shape_from_others(stops: list[dict], way=None) -> list | None:
     """The shape of a pattern the feed gives only its stops for (some runs of LP 4208 and 4292, whose sibling runs have a
-    shape), leg by leg from any train with a real shape over the same two stops, either way. Stops stay joined straight
-    where no train has one; None when none has any, or the shapes are not read yet. The track file cannot do this: it has
-    gaps (the Bohinj line), where a real shape lies on it yet no way along it is found."""
+    shape), leg by leg from any train with a real shape over the same two stops, either way, else from `way(a, b)` (two
+    [lon, lat]: along the track, or None). Stops stay joined straight where neither has one; None when no leg has a
+    shape, or the shapes are not read yet and there is no `way`. The sibling goes first: the track file has gaps (the
+    Bohinj line), where a real shape lies on it yet no way along it is found."""
     snap = feed_shapes.peek()
-    if not snap or len(stops) < 2:
+    if len(stops) < 2 or not (snap or way):
         return None
-    index = _leg_index(snap.value)
+    index = _leg_index(snap.value) if snap else {}
     out: list = []
     found = False
     for a, b in zip(stops, stops[1:]):
         hit = index.get((sz.station_key(a.get('name') or ''), sz.station_key(b.get('name') or '')))
-        leg = [[a['lon'], a['lat']], [b['lon'], b['lat']]]
+        ends = [[a['lon'], a['lat']], [b['lon'], b['lat']]]
+        leg = None
         if hit:
             shape, k, m, turned = hit
             part = geometry.slice_between(shape['coords'], shape['cum'], shape['distances'][k], shape['distances'][m])
             if len(part) >= 2:
-                leg, found = part[::-1] if turned else part, True
+                leg = part[::-1] if turned else part
+        if leg is None and way:
+            leg = way(*ends)
+        found = found or leg is not None
+        leg = leg or ends
         out += leg if not out else leg[1:]
     return out if found else None
+
+
 _built: dict = {'key': None, 'lines': []}
 
 
@@ -233,17 +255,33 @@ def _load() -> list[dict]:
         # Many patterns share a stretch: each is taken along the track once.
         key = repr(coords)
         if key not in followed:
-            track[:] = track or [railtrack.load()]
-            followed[key] = track[0].follow(coords)
+            followed[key] = loaded().follow(coords)
         return followed[key]
+
+    def loaded():
+        track[:] = track or [railtrack.load()]
+        return track[0]
+
+    legs: dict = {}
+
+    def way(a: dict, b: dict) -> list | None:
+        # A leg with no shape of its own, as `shape_from_others` gives it, along the track.
+        key = (a['name'], a['lon'], a['lat'], b['name'], b['lon'], b['lat'])
+        if key not in legs:
+            line = shape_from_others([a, b], loaded().between)
+            legs[key] = line and follow(line)
+        return legs[key]
+
+    def wander(shape: list) -> float:
+        # A thinned shape that the track took up again is as good as a detailed one, and hides no branch.
+        return WANDER if loaded().lies(shape) else THINNED_WANDER
 
     def along(add):
         return lambda parts, index: add([follow(part) for part in parts], index)
 
     found = [(stretches(routes, shapes), along(merge)),
-             (stretches(routes, shapes, 'thinned'), along(lambda parts, index: merge(parts, index, THINNED_WANDER))),
-             # Unshaped legs are taken along the track only where one is drawn.
-             (stretches(routes, shapes, 'unshaped'), lambda parts, index: merge_unshaped(parts, index, follow))]
+             (stretches(routes, shapes, 'thinned'), along(lambda parts, index: merge(parts, index, wander))),
+             (stretches(routes, shapes, 'unshaped'), lambda parts, index: merge_unshaped(parts, index, way))]
     key =[{operator: sorted(hash(repr(part)) for part in parts) for operator, parts in group.items()} for group, _ in found]
     if key != _built['key']:
         index: dict = {}  # shared: see the top of this file
@@ -254,9 +292,9 @@ def _load() -> list[dict]:
                 for part in add(parts, index):
                     part = geometry.simplify(part, geometry.SHAPE_POINTS)
                     lines.append({'id': f'{operator}#{len(lines)}', 'operatorId': operator, 'geometry': [[round(x, 5), round(y, 5)] for x, y in part]})
-        # The track file lacks a way there (a new line OpenStreetMap does not have yet), so it is drawn as the feed has
-        # it.
-        left = {repr(sorted(s)): s for s in (track[0].left if track else []) if all(border.contains(*p) for p in s)}
+        # The track files lack a way there (a new line OpenStreetMap does not have yet, or a train abroad that
+        # build-rail-abroad.py has not seen), so it is drawn as the feed has it.
+        left = {repr(sorted(s)): s for s in (track[0].left if track else [])}
         if left:
             log.warning('rail lines: %d stretches off the track with no way along it, e.g. %s', len(left), list(left.values())[:3])
         _built.update(key=key, lines=lines)

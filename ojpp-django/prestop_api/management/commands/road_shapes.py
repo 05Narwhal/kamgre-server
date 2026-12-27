@@ -35,7 +35,7 @@ import requests
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 
-from prestop_api import closures, geometry, mapping, raillines, roads, scheduled, stopfix
+from prestop_api import closures, geometry, mapping, raillines, railtrack, roads, scheduled, stopfix
 from prestop_api.trips import _corrected, road_shape
 from prestop_api.upstream import USER_AGENT, otp
 
@@ -122,22 +122,24 @@ class Command(BaseCommand):
         return missing
 
     def _rail(self):
-        """The shape of every train pattern the feed gives only its stops for, as the trip page works it out."""
+        """The shape of every train pattern the feed gives only its stops for, or straight pieces abroad, as the trip
+        page works it out."""
         raillines.feed_shapes.get()  # the other trains' shapes shape_from_others borrows
         sparse = straight = 0
         for route in otp().query(RAIL_Q, timeout=(5, 90))['routes']:
             for p in route.get('patterns') or []:
                 stops = [s for s in _corrected(p.get('stops') or []) if s.get('lat') is not None]
                 coords = mapping.decode_polyline((p.get('patternGeometry') or {}).get('points') or '')
-                if len(stops) < 2 or len(geometry.trim_spurs(coords)) > raillines.SPARSE * len(stops):
+                bare = len(geometry.trim_spurs(coords)) <= raillines.SPARSE * len(stops)
+                if len(stops) < 2 or not (bare or any(railtrack.straight_abroad(a, b) for a, b in zip(coords, coords[1:]))):
                     continue
                 sparse += 1
-                if not raillines.shape_from_others(stops):
+                if bare and not raillines.shape_from_others(stops, None if self.dry else railtrack.between):
                     straight += 1
-                    self.stdout.write(f'rail: no train has a shape for {p["code"]} {stops[0].get("name")} – {stops[-1].get("name")}')
+                    self.stdout.write(f'rail: no train has a shape and no way along the track for {p["code"]} {stops[0].get("name")} – {stops[-1].get("name")}')
                 if not self.dry:
                     road_shape(coords, stops, 'rail', None)
-        self.stdout.write(f'rail: {sparse} patterns without a feed shape, {straight} with none from another train either')
+        self.stdout.write(f'rail: {sparse} patterns without a whole feed shape, {straight} with stops joined straight')
 
     def _spend(self) -> bool:
         """Whether another request may be sent (and wait the gap before it)."""

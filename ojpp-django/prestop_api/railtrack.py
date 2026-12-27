@@ -1,11 +1,13 @@
-"""Slovenia's railway track (data/slovenia_rail.json, from OpenStreetMap by scripts/build-slovenia-rail.py), for train
-lines that must follow it.
+"""The railway track the trains run on, for train lines that must follow it: Slovenia's (data/slovenia_rail.json,
+scripts/build-slovenia-rail.py) and, of the lines abroad, the ways of the trains that call in Slovenia
+(data/rail_abroad.json, scripts/build-rail-abroad.py), both from OpenStreetMap.
 
 The feed's shapes mostly lie on the track, but not everywhere: north of Maribor most of them still run through the old
 Pekel tunnel, abandoned for the new line; near Semič and Pavlovci they cut across where the line was rebuilt; a
 pattern with no shape is its stops joined by straight lines. `follow` keeps a shape where it lies on the track and,
-where it leaves it, takes the way along the track from where it left to where it comes back. The track is read from
-the file only; nothing here asks OpenStreetMap.
+where it leaves it, takes the way along the track from where it left to where it comes back. Abroad only a straight
+piece of the feed is replaced (a dense shape there may be on a line the file does not hold), and a train with no shape
+is taken from station to station (`between`). The track is read from the files only; nothing here asks OpenStreetMap.
 """
 import hashlib
 import heapq
@@ -20,6 +22,9 @@ from . import border, geometry
 logger = logging.getLogger(__name__)
 
 DATA = Path(__file__).resolve().parent / 'data' / 'slovenia_rail.json'
+ABROAD = DATA.with_name('rail_abroad.json')
+RULES = 1       # in the stored keys of lines abroad and station legs: raise it when they are worked out differently
+STRAIGHT = 300.0  # m: abroad, a segment this long that leaves the track is a straight piece of the feed
 STEP = 25.0     # m between the track's points
 LINK = 20.0     # m: track points this close are joined (a switch, a crossover, the second track the file leaves out)
 OFF = 35.0      # m: a shape further than this from any track has left it
@@ -136,16 +141,47 @@ class Track:
                     heapq.heappush(queue, (c + h(j), c, j))
         return None
 
+    def lies(self, coords: list) -> bool:
+        """`coords` are on the track all the way."""
+        return all(self.on(*_xy(p)) for p in geometry.densify(coords, STEP))
+
+    def between(self, a: list, b: list) -> list | None:
+        """The way along the track from the station at `a` to the one at `b`; None when either has no track within END
+        or the way is longer than DETOUR allows."""
+        i, j = self.nearest(*_xy(a), END), self.nearest(*_xy(b), END)
+        if i is None or j is None:
+            return None
+        path = self.way(i, j, DETOUR * geometry.distance(a, b) + SLACK)
+        return None if path is None or len(path) < 2 else [self.points[k] for k in path]
+
+    def _straighten(self, coords: list) -> list:
+        """`coords` with each straight piece abroad replaced by the way along the track, where there is one."""
+        out = [coords[0]]
+        changed = False
+        for a, b in zip(coords, coords[1:]):
+            way = None
+            if straight_abroad(a, b) and not self.lies([a, b]):
+                way = self.between(a, b)
+                if way is None:
+                    self.left.append([a, b])
+            if way:
+                out[-1:] = way  # from the track point nearest `a`, or `a` itself would stick out of the line
+                changed = True
+            else:
+                out.append(b)
+        return out if changed else coords
+
     def follow(self, coords: list) -> list:
         """`coords` where they lie on the track, and the way along it where they leave it."""
         if len(coords) < 2:
             return coords
+        given, coords = coords, self._straighten(coords)
         points = geometry.densify(coords, STEP)
         xy = [_xy(p) for p in points]
-        home = [border.contains(*p) for p in points]  # the file holds Slovenia's track only: abroad a shape stays as it is
+        home = [border.contains(*p) for p in points]  # abroad only _straighten changes a shape
         off = [h and not self.on(*q) for h, q in zip(home, xy)]
         if not any(off):
-            return coords
+            return coords if coords is given else geometry.simplify(coords, geometry.SHAPE_POINTS)
         out: list = []
         i, n = 0, len(points)
         kept = 0  # out ends with points[kept:i] as they are; before them it may end with a way along the track
@@ -226,34 +262,53 @@ def _decode(flat: list[int]) -> list[list[float]]:
     return out
 
 
-def load() -> Track:
-    """The track from the file: about a second and 75 MB, so a caller keeps it only while it needs it."""
-    return Track([_decode(t) for t in json.loads(DATA.read_text(encoding='utf-8'))['tracks']])
+def straight_abroad(a: list, b: list) -> bool:
+    return geometry.distance(a, b) > STRAIGHT and not (border.contains(*a) and border.contains(*b))
+
+
+def load(abroad: bool = True) -> Track:
+    """The track from the files: seconds and some 200 MB with the lines abroad (75 MB without), so a caller keeps it
+    only while it needs it."""
+    files = (DATA, ABROAD) if abroad else (DATA,)
+    return Track([_decode(t) for path in files for t in json.loads(path.read_text(encoding='utf-8'))['tracks']])
 
 
 KEEP = 120.0  # s the track stays loaded after its last use by `along`: only while new shapes are being worked out
 STORE_PREFIX = 't:'  # RoadLeg keys of shapes along the track
-_held: dict = {'track': None, 'timer': None}
+_held: dict = {'track': None, 'abroad': False, 'timer': None}
 _holding = threading.Lock()
-_version: dict = {'value': None}
+_version: dict = {'value': None, 'abroad': None}
 
 
 def _let_go() -> None:
     with _holding:
-        _held.update(track=None, timer=None)
+        _held.update(track=None, abroad=False, timer=None)
 
 
-def _track_version() -> str:
-    """Changes with the track file, so a new track means new shapes, and the old rows are simply no longer asked for."""
+def _track_version(abroad: bool = False) -> str:
+    """Changes with the track file, so a new track means new shapes, and the old rows are simply no longer asked for.
+    `abroad`: of a line that needs the lines abroad too, their file and RULES with it."""
     if _version['value'] is None:
         _version['value'] = hashlib.sha1(DATA.read_bytes()).hexdigest()
-    return _version['value']
+    if not abroad:
+        return _version['value']
+    if _version['abroad'] is None:
+        _version['abroad'] = hashlib.sha1(ABROAD.read_bytes() + str(RULES).encode()).hexdigest()
+    return _version['value'] + _version['abroad']
+
+
+def _key(coords: list, version: str) -> str:
+    text = ';'.join(f'{x:.5f},{y:.5f}' for x, y in coords)
+    return STORE_PREFIX + hashlib.sha1(f'{version}|{text}'.encode()).hexdigest()
+
+
+def _goes_abroad(coords: list) -> bool:
+    return not all(border.contains(*p) for p in coords)
 
 
 def store_key(coords: list) -> str:
     """RoadLeg key of a shape along this track: a hash of the track file and the shape's points (5 decimals)."""
-    text = ';'.join(f'{x:.5f},{y:.5f}' for x, y in coords)
-    return STORE_PREFIX + hashlib.sha1(f'{_track_version()}|{text}'.encode()).hexdigest()
+    return _key(coords, _track_version(_goes_abroad(coords)))
 
 
 def _stored(key: str) -> list | None:
@@ -274,23 +329,24 @@ def _store(key: str, coords: list) -> None:
         logger.warning('Could not store a rail shape: %r', e)
 
 
-def _follow(coords: list) -> list | None:
-    """Track.follow with the track held only while new shapes are being worked out (75 MB, see `load`); None when the
-    file cannot be read."""
+def _on_track(abroad: bool, work):
+    """`work(track)` with the track held only while new shapes are being worked out (see `load`); None when a file
+    cannot be read."""
     with _holding:
         track = _held['track']
-        if track is None:
+        if track is None or abroad and not _held['abroad']:
             try:
-                track = _held['track'] = load()
+                track = load(abroad)
             except (OSError, ValueError, KeyError) as e:
                 logger.warning('Rail track not read: %r', e)
                 return None
+            _held.update(track=track, abroad=abroad)
         if _held['timer']:
             _held['timer'].cancel()
         _held['timer'] = threading.Timer(KEEP, _let_go)
         _held['timer'].daemon = True
         _held['timer'].start()
-    found = track.follow(coords)
+    found = work(track)
     track.left.clear()  # kept for raillines' rebuild; here it would only grow
     return found
 
@@ -299,16 +355,35 @@ def along(coords: list) -> list:
     """`coords` along the track for a train's shape, worked out once and kept in the RoadLeg table: every worker and
     restart after that reads it without loading the track. As they are when the track cannot be read: a line drawn off
     the track beats no line."""
+    abroad = _goes_abroad(coords)
     try:
-        key = store_key(coords)
+        key = _key(coords, _track_version(abroad))
     except OSError as e:
         logger.warning('Rail track not read: %r', e)
         return coords
     found = _stored(key)
     if found is not None:
         return found
-    found = _follow(coords)
+    found = _on_track(abroad, lambda track: track.follow(coords))
     if found is None:
         return coords
     _store(key, found)
     return found
+
+
+def between(a: list, b: list) -> list | None:
+    """Track.between, worked out once and kept like `along`; two stations with no way are kept as the two of them."""
+    ends = [a, b]
+    try:
+        key = _key(ends, f'between|{_track_version(True)}')
+    except OSError as e:
+        logger.warning('Rail track not read: %r', e)
+        return None
+    found = _stored(key)
+    if found is None:
+        found = _on_track(True, lambda track: track.between(a, b) or ends)
+        if found is None:
+            return None
+        found = geometry.simplify(found, geometry.SHAPE_POINTS)
+        _store(key, found)
+    return None if found == ends else found

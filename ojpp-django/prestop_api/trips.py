@@ -101,8 +101,8 @@ def road_shape(raw: list, stops: list[dict], mode: str, deadline: Optional[float
     elif mode == 'rail':
         raw = trim_spurs(raw)  # no sideways step onto the station's point (geometry.trim_spurs)
         from . import raillines
-        if len(raw) <= raillines.SPARSE * len(stops):  # no shape, or only its stops joined: another train's over the same stops
-            raw = raillines.shape_from_others(stops) or raw
+        if len(raw) <= raillines.SPARSE * len(stops):  # no shape, or only its stops joined: station to station
+            raw = raillines.shape_from_others(stops, railtrack.between) or raw
     if len(raw) < 2:
         raw = [[s['lon'], s['lat']] for s in stops]
     if mode == 'rail' and len(raw) >= 2:

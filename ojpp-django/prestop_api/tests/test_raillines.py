@@ -13,7 +13,8 @@ METRE = 1 / geometry.KY
 METRE_X = 1 / raillines._KX
 TRAIN = [{'gtfsId': 'IJPP:trip'}]
 # These lines lie near Ljubljana, where the real track would pull them onto itself: railtrack has its own tests.
-AS_DRAWN = mock.patch.object(raillines.railtrack, 'load', new=lambda: mock.Mock(follow=lambda coords: coords, left=[]))
+AS_DRAWN = mock.patch.object(raillines.railtrack, 'load', new=lambda: mock.Mock(
+    follow=lambda coords: coords, between=lambda a, b: None, lies=lambda coords: False, left=[]))
 
 
 def east(lat: float, km: float, start: float = 14.5) -> list:
@@ -41,6 +42,11 @@ def pattern(code: str = 'p', stops: list | None = None, **days) -> dict:
 
 def route(*patterns, agency: str = SZ, name: str = 'LP 1', mode: str = 'RAIL') -> dict:
     return {'gtfsId': 'IJPP:1', 'shortName': name, 'mode': mode, 'agency': {'gtfsId': agency}, 'patterns': list(patterns)}
+
+
+def stops(*points: list) -> list[dict]:
+    """The stops of a pattern with no shape, at these places."""
+    return [{'name': f'Stop {k}', 'lon': p[0], 'lat': p[1]} for k, p in enumerate(points)]
 
 
 def detour(off: float, along: float = 1000) -> list:
@@ -153,12 +159,12 @@ class UnshapedTests(SimpleTestCase):
         index = {}
         curve = geometry.densify([[14.5, 46.0], [14.55, 46.05], [14.6, 46.0]], 100)  # 5 km off the chord between its ends
         raillines.merge([curve], index)
-        self.assertEqual(raillines.merge_unshaped([[curve[0], curve[-1]]], index), [])
+        self.assertEqual(raillines.merge_unshaped([stops(curve[0], curve[-1])], index), [])
 
     def test_a_leg_to_a_stop_no_line_reaches_is_drawn(self):
         index = {}
         raillines.merge([detailed(46.0)], index)
-        out = raillines.merge_unshaped([[[14.5, 46.0], [14.5, 46.05]]], index)
+        out = raillines.merge_unshaped([stops([14.5, 46.0], [14.5, 46.05])], index)
         self.assertEqual(len(out), 1)
         self.assertGreater(length(out[0]), 5000)
 
@@ -168,9 +174,21 @@ class UnshapedTests(SimpleTestCase):
         # The track to the lone stop bends 1 km east of the straight leg on its way north.
         bend = [[14.5, 46.0], [14.5 + 1000 * METRE_X, 46.025], [14.5, 46.05]]
         track = railtrack.Track([bend])
-        (out,) = raillines.merge_unshaped([[[14.5, 46.0], [14.5, 46.05]]], index, track.follow)
+        (out,) = raillines.merge_unshaped([stops([14.5, 46.0], [14.5, 46.05])], index,
+                                          lambda a, b: track.between([a['lon'], a['lat']], [b['lon'], b['lat']]))
         self.assertEqual(track.strays(out), [])
         self.assertGreater(max(x for x, _ in out), 14.5 + 900 * METRE_X)
+
+    def test_a_leg_between_stops_other_lines_reach_is_drawn_along_its_own_track(self):
+        # Ormož - Središče: no shape, and a line at each end, so the straight-leg rule alone left a hole between them.
+        a, b = [14.5, 46.0], [14.56, 46.0]
+        index = {}
+        raillines.merge([[[14.5, 45.97], a], [b, [14.56, 45.97]]], index)
+        self.assertEqual(raillines.merge_unshaped([stops(a, b)], index), [])  # no track known: the old rule
+        track = railtrack.Track([[a, [14.53, 46.004], b]])
+        (out,) = raillines.merge_unshaped([stops(a, b)], index, lambda one, two: track.between(a, b))
+        self.assertGreater(length(out), 4500)
+        self.assertTrue(track.lies(out))
 
     def test_operators_keep_their_own_stretches(self):
         routes = [route(pattern('p')), route(pattern('q'), agency='IJPP:INTL-HZPP')]
@@ -233,8 +251,8 @@ class LoadTests(SimpleTestCase):
         self.assertGreaterEqual(len(first[0]['geometry']), 2)
 
     def test_a_stretch_only_a_thinned_or_unshaped_pattern_runs_is_still_drawn(self):
-        shapes = {'a': shape(detailed(46.0)), 'b': shape(geometry.densify(east(46.2, 20), 1000)), 'c': shape(east(46.4, 5))}
-        lines, _ = self.load([route(pattern('a'), pattern('b'), pattern('c'))], shapes)
+        shapes = {'a': shape(detailed(46.0)), 'b': shape(geometry.densify(east(46.2, 20), 1000)), 'c': shape(east(46.4, 5), 2)}
+        lines, _ = self.load([route(pattern('a'), pattern('b'), pattern('c', stops=[HOME] * 2))], shapes)
         self.assertEqual(len(lines), 3)
         self.assertEqual(len({line['id'] for line in lines}), 3)
 
