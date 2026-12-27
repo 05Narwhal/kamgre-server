@@ -560,6 +560,30 @@ def one_train_at_border(previous: dict, leg: dict, stand: float) -> bool:
     return any(is_abroad_stop(e.get('name'), e.get('stopId')) for e in ends if e)
 
 
+def same_train(previous: dict, leg: dict, stand: float) -> bool:
+    """Two rail legs of a journey that are one train the feed split, at a border or where a foreign feed takes over
+    (EC 70 at Maribor): the second leaves the station the first reached, after `stand` s of at most MAX_GAP, with the
+    same number or as its through coaches, and the train runs abroad."""
+    if previous.get('mode') != 'rail' or leg.get('mode') != 'rail' or not 0 <= stand <= MAX_GAP:
+        return False
+    if previous.get('canceled') or leg.get('canceled') or previous.get('replacement') or leg.get('replacement'):
+        return False
+    end, begin = previous.get('destination') or {}, leg.get('origin') or {}
+    if not end.get('stopId') or (end['stopId'] != begin.get('stopId') and station_key(end.get('name') or '') != station_key(begin.get('name') or '')):
+        return False
+    if one_train_at_border(previous, leg, stand):
+        return True
+    number = _number(previous.get('routeName'))  # both ends of the rider's legs at home, the train not
+    return bool(number) and number == _number(leg.get('routeName')) and crosses(leg.get('routeName'))
+
+
+def carried_by(route_name: Optional[str], others: Sequence[Optional[str]]) -> Optional[str]:
+    """The name of the train that carries the through coaches `route_name` among `others` (the names of a ride's
+    legs); None when `route_name` is no through coach, or its carrier is not one of them."""
+    carrier_number = _carriers.get(_number(route_name))
+    return next((name for name in others if carrier_number and _number(name) == carrier_number), None)
+
+
 def crosses(route_name: Optional[str]) -> bool:
     """A train known to run abroad (learn); a domestic train needs no look at its legs."""
     return any(_feed_ends.get(_number(route_name), ()))

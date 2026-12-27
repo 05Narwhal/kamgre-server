@@ -201,6 +201,14 @@ def _location(place: dict) -> dict:
     return {'label': place['name'], 'location': {'coordinate': {'latitude': place['latitude'], 'longitude': place['longitude']}}}
 
 
+def _abroad_rail() -> list[str]:
+    """The foreign operators whose trains are in the feed (ÖBB, HŽ, DB...), from the loaded routes; never waits."""
+    from .sources import routes
+    snap = routes.peek()
+    return sorted({r['agencyId'] for r in (snap.value if snap else {}).values()
+                   if r.get('mode') == 'RAIL' and r.get('agencyId') and r['agencyId'] not in mapping.REPLACEMENT_AGENCIES})
+
+
 def otp_variables(req: dict) -> dict:
     street = ['WALK']
     if 'bike' in req['modes']:
@@ -211,13 +219,17 @@ def otp_variables(req: dict) -> dict:
         street.append('SCOOTER_RENTAL')
     transit = [{'mode': m} for key in ('bus', 'rail') if key in req['modes'] for m in TRANSIT[key]]
     agencies = companies.expand(req.get('operators') or [])  # every feed's id of each chosen company
+    # An SŽ train abroad is listed by the foreign operator of that stretch: it goes wherever SŽ's may.
+    abroad_rail = _abroad_rail() if 'rail' in req['modes'] else []
     if 'rail' in req['modes'] and 'bus' not in req['modes']:
         # Rail only still means SŽ's replacement buses (nadomestni prevoz) when they run instead of trains:
         # add buses, limited to the rail operator (or the user's choice of it).
         rail_agencies = [a for a in agencies if a in mapping.REPLACEMENT_AGENCIES] if agencies else list(mapping.REPLACEMENT_AGENCIES)
         if rail_agencies:
             transit += [{'mode': 'BUS'}, {'mode': 'COACH'}]
-            agencies = rail_agencies
+            agencies = rail_agencies + abroad_rail  # they run trains only, so no bus of theirs comes with them
+    elif any(a in mapping.REPLACEMENT_AGENCIES for a in agencies):
+        agencies = agencies + [a for a in abroad_rail if a not in agencies]
     via = []
     for v in req['via']:
         visit = {'label': v['name'], 'minimumWaitTime': 'PT0S'}
@@ -1185,6 +1197,47 @@ def _rewalked(edge: dict, legs: list[dict]) -> Optional[dict]:
     return {**edge, 'node': {**edge['node'], 'legs': out}}
 
 
+def through_trains(legs: list[dict], meta: list[dict]) -> tuple[list[dict], list[dict]]:
+    """Rail legs that are one train, split by the feed at a border, joined into one ride (abroad.same_train): one
+    duration and no change. Through coaches that another train carries across Slovenia keep their own number, and
+    `coachTrain` names the carrier for the rider (leg_alerts.add_notices)."""
+    out, out_meta, parts = [], [], []  # parts: the legs the last one of `out` is made of
+    for leg, m in zip(legs, meta):
+        previous = parts[-1] if parts else None
+        if previous and leg['mode'] == 'rail' and abroad.same_train(previous, leg, _ts(leg['scheduledDeparture']) - _ts(previous['scheduledArrival'])):
+            while out[-1]['mode'] == 'walk':  # the gateway's step from one of the station's platforms to the next
+                out.pop(), out_meta.pop()
+            parts.append(leg)
+            out[-1] = _one_ride(parts)
+            out_meta[-1] = {**out_meta[-1], 'realtime': out_meta[-1]['realtime'] or m['realtime'],
+                            'duration': _ts(out[-1]['effectiveArrival']) - _ts(out[-1]['effectiveDeparture'])}
+            continue
+        out.append(leg)
+        out_meta.append(m)
+        if leg['mode'] != 'walk':
+            parts = [leg]
+    return out, out_meta
+
+
+def _one_ride(parts: list[dict]) -> dict:
+    """One leg of `parts`, a train's legs in running order: boarded as the first, left as the last. Its trip and line
+    are those of the first part wholly in Slovenia (SŽ's own, with the live times), the one a saved trip opens."""
+    first, last = parts[0], parts[-1]
+    home = next((p for p in parts if not any(abroad.is_abroad_stop(e['name'], e.get('stopId')) for e in (p['origin'], p['destination']))
+                 and p['scheduledDeparture'][:10] == first['scheduledDeparture'][:10]), first)
+    geometry = [point for p in parts for point in p['geometry']]
+    carrier = abroad.carried_by(first['routeName'], [p['routeName'] for p in parts])
+    return {
+        **first, **{k: home[k] for k in ('tripId', 'routeId', 'operatorId')},
+        **{k: last[k] for k in ('destination', 'scheduledArrival', 'effectiveArrival', 'headsign')},
+        'geometry': [point for i, point in enumerate(geometry) if not i or point != geometry[i - 1]],
+        'stopCount': sum(p.get('stopCount', 0) for p in parts),
+        'canceled': any(p['canceled'] for p in parts),
+        'alertIds': list(dict.fromkeys(i for p in parts for i in p['alertIds'])),
+        **({'coachTrain': carrier} if carrier else {}),
+    }
+
+
 def build_journeys(data: dict, req: dict, alerts: list[dict], plan_for=None) -> list[dict]:
     """`plan_for(when)`: the replacement plan of the service day at `when` (scheduled.plan_at); with it,
     train legs over a stretch a bus replaces that day ride the bus there (journey_legs.py)."""
@@ -1315,6 +1368,7 @@ def build_journeys(data: dict, req: dict, alerts: list[dict], plan_for=None) -> 
             legs, meta = rewritten
             journey_legs.unreplaced_notices(legs, plan_for, by_id)
             journey_legs.name_replaced_trains(legs, plan_for)
+        legs, meta = through_trains(legs, meta)  # after the buses: a replaced stretch is looked up per leg
         walked = sum(m['duration'] for leg, m in zip(legs, meta) if leg['mode'] == 'walk')
         legs, meta = replacement_walks(legs, meta)
         walks_reach_bays(legs)

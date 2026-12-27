@@ -15,7 +15,7 @@ from datetime import date, datetime
 from functools import lru_cache
 from typing import Optional
 
-from . import driving, geometry, sharing
+from . import abroad, driving, geometry, sharing
 from .sztimetables import holiday
 
 REGULATED = ('petrol', 'diesel')  # fuels with a government price (gov.si); LPG: the usual station price (goriva.si)
@@ -131,6 +131,8 @@ def system_of(leg: dict) -> Optional[str]:
     if not leg.get('tripId'):
         # A bus or train the planner gave without its trip still costs something: "price unknown", never left out.
         return 'unknown' if leg.get('mode') in ('bus', 'rail') else None
+    if leg.get('mode') == 'rail' and any(abroad.is_abroad_stop(e.get('name'), e.get('stopId')) for e in (leg.get('origin'), leg.get('destination')) if e):
+        return 'unknown'  # SŽ's tariff by the kilometre is domestic: a train to or from abroad has a fare of its own
     if leg.get('replacement'):
         return 'ijpp'  # SŽ's replacement bus: the train's ticket
     city = tariffs()['transit']['city']

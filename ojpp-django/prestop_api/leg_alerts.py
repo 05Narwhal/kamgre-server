@@ -115,9 +115,9 @@ MAX_NOTICES = 3       # per leg
 NOTICE_TEXT = 160     # characters of a notice's title kept
 _WORDS = {
     'sl': {'bus': 'Avtobus namesto vlaka {train}', 'part': 'Avtobus namesto vlaka {train} na odseku {a} – {b}',
-           'works': 'Dela na progi: možne zamude'},
+           'works': 'Dela na progi: možne zamude', 'coach': 'Ostanite v svojem vagonu: čez Slovenijo vozi kot {train}'},
     'en': {'bus': 'Bus instead of train {train}', 'part': 'Bus instead of train {train} between {a} and {b}',
-           'works': 'Works on the line: possible delays'},
+           'works': 'Works on the line: possible delays', 'coach': 'Stay in your coach: across Slovenia it runs as {train}'},
 }
 
 
@@ -138,6 +138,8 @@ def add_notices(journeys: list[dict], alerts: list[dict], lang: str) -> list[dic
         trains = {l.get('routeName') for l in journey['legs'] if l['mode'] == 'rail'}
         for leg in journey['legs']:
             out: list[dict] = []
+            if carrier := leg.pop('coachTrain', None):  # through coaches in another train (journeys.through_trains)
+                out.append({'kind': 'other', 'text': words['coach'].format(train=carrier)})
             train = leg.get('replacesTrain')
             if leg['mode'] == 'bus' and leg.get('replacement') and train:
                 text = words['part' if train in trains else 'bus'].format(train=train, a=leg['origin']['name'], b=leg['destination']['name'])
