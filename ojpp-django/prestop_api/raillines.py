@@ -238,7 +238,7 @@ def shape_from_others(stops: list[dict], way=None) -> list | None:
             leg = way(*ends)
         found = found or leg is not None
         leg = leg or ends
-        out += leg if not out else leg[1:]
+        out += leg[1:] if out and leg[0] == out[-1] else leg  # two ways may meet a station on different tracks
     return out if found else None
 
 

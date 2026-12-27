@@ -95,11 +95,16 @@ class MendTests(SimpleTestCase):
     GOOD = [east(x) for x in range(0, 10_001, 500)]
     AWAY = [east(10_000), east(10_000, -100_000), east(29_000, -100_000), east(29_000)]
 
-    def test_a_leg_that_leaves_for_elsewhere_is_joined_straight(self):
-        mended = geometry.mend(self.GOOD + self.AWAY[1:], self.STOPS)
+    def test_a_leg_that_leaves_for_elsewhere_is_taken_the_straight_way_when_that_is_given(self):
+        mended = geometry.mend(self.GOOD + self.AWAY[1:], self.STOPS, lambda a, b: [a, b])
         self.assertLess(geometry.cumulative(mended)[-1], 29_100)
         self.assertEqual(mended[:len(self.GOOD)], self.GOOD)
         self.assertEqual(mended[-1], east(29_000))
+
+    def test_a_leg_with_no_way_stays_as_the_feed_has_it(self):
+        # A real line may wind this much: a straight line in its place would be worse.
+        mended = geometry.mend(self.GOOD + self.AWAY[1:], self.STOPS)
+        self.assertIn(east(10_000, -100_000), mended)
 
     def test_or_taken_the_way_given(self):
         round_ = [east(10_000), east(20_000, 2000), east(29_000)]

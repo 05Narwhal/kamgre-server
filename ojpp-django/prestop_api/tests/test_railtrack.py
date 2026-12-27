@@ -112,6 +112,31 @@ class AbroadTests(SimpleTestCase):
         line = geometry.densify([abroad(-2000, 0), abroad(2000, 0)], 100)
         self.assertIs(track.follow(line), line)
 
+    def test_a_straight_piece_does_not_swallow_the_next_one(self):
+        # A - B 8 km and B - C 40 km, B beside the track, no track at C: A - B still has its way.
+        track = railtrack.Track([[abroad(0, 0), abroad(4000, 1500), abroad(8000, 0)]])
+        line = [abroad(0, 0), abroad(8000, 50), abroad(8000, 40_000)]
+        followed = track.follow(line)
+        self.assertGreater(max(p[1] for p in followed[:-1]), abroad(0, 1400)[1])  # along the bend, not straight
+        self.assertEqual(followed[-1], line[-1])
+        self.assertEqual(track.left, [[line[1], line[2]]])
+
+    def test_a_straight_piece_alone_is_replaced_when_the_stretch_around_it_has_no_way(self):
+        # Beyond the piece the shape leaves for a line the files lack: the piece itself still has its way.
+        track = railtrack.Track([[abroad(0, 0), abroad(1000, 400), abroad(2000, 0)]])
+        away = [abroad(2000 + 100 * k, 60 + 100 * k) for k in range(20)]
+        followed = track.follow([abroad(0, 0), *away])
+        self.assertGreater(max(p[1] for p in followed[:30]), abroad(0, 300)[1])
+        self.assertEqual(followed[-1], away[-1])
+        self.assertEqual(track.left, [])
+
+    def test_a_chain_of_short_straight_pieces_beside_the_track_is_replaced_together(self):
+        track = railtrack.Track([[abroad(0, 0), abroad(3000, 0)]])
+        line = [abroad(0, 0), abroad(1000, 200), abroad(2000, 200), abroad(3000, 0)]
+        followed = track.follow(line)
+        self.assertTrue(track.lies(followed))
+        self.assertEqual(track.left, [])
+
     def test_between_two_stations(self):
         track = self.track()
         self.assertGreater(geometry.cumulative(track.between(abroad(-2000, 60), abroad(2000, 0)))[-1], 6000)
@@ -123,6 +148,11 @@ class AbroadTests(SimpleTestCase):
 
 
 class KeyTests(SimpleTestCase):
+    def test_two_stations_kept_as_having_no_way_stay_so_for_a_point_a_few_centimetres_away(self):
+        a, b = [15.4400001, 47.07], [15.60, 47.40]
+        with mock.patch.object(railtrack, '_stored', return_value=[[15.44, 47.07], b]):
+            self.assertIsNone(railtrack.between(a, b))
+
     def test_only_lines_abroad_are_stored_under_the_abroad_file_too(self):
         inland = [at(0, 0), at(1000, 0)]
         outside = [[15.44, 47.07], [15.60, 47.40]]

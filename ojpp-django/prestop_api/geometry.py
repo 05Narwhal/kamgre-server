@@ -271,8 +271,8 @@ def stop_distances(coords: list, stops: list[dict]) -> list[float]:
 
 
 def mend(coords: list, stops: list[dict], way=lambda a, b: None, detour: float = 2.5, slack: float = 1000) -> list:
-    """A train's shape with each leg that leaves for somewhere else replaced by `way(a, b)` (two [lon, lat]; straight
-    where that is None): the feed files RG 1897 from Borovnica to Ljubljana, 19 km apart, as 388 km through Italy. A leg
+    """A train's shape with each leg that leaves for somewhere else replaced by `way(a, b)` (two [lon, lat]; the feed's
+    leg stays where that is None, as a real line may wind that much): the feed files RG 1897 from Borovnica to Ljubljana, 19 km apart, as 388 km through Italy. A leg
     is wrong when it is more than `detour` times the straight line between its stops plus `slack`."""
     if len(coords) < 3 or len(stops) < 2 or any(s.get('lat') is None for s in stops):
         return coords
@@ -284,7 +284,7 @@ def mend(coords: list, stops: list[dict], way=lambda a, b: None, detour: float =
     cum = cumulative(coords)
     out = slice_between(coords, cum, 0, at[0]) if at[0] > 0 else []
     for k, (a, b) in enumerate(zip(ends, ends[1:])):
-        out += (way(a, b) or [a, b]) if k in wrong else slice_between(coords, cum, at[k], at[k + 1])
+        out += (way(a, b) if k in wrong else None) or slice_between(coords, cum, at[k], at[k + 1])
     if cum[-1] > at[-1]:
         out += slice_between(coords, cum, at[-1], cum[-1])
     return [p for i, p in enumerate(out) if not i or p != out[i - 1]]

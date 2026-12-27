@@ -166,36 +166,56 @@ class Track:
         path = self._search(starts, goals, _xy(b), DETOUR * (length or geometry.distance(a, b)) + SLACK)
         return None if path is None or len(path) < 2 else [self.points[k] for k in path]
 
+    def _stretch(self, coords: list, i: int, done: int, cross: bool) -> tuple[int, int]:
+        """From which point to which the straight piece coords[i]..coords[i+1] is replaced: out to the last point on the
+        track before it and the first after it, ASIDE at most each way and not back past `done`. `cross`: over other
+        straight pieces too."""
+        def further(a: list, b: list, aside: float) -> float | None:
+            aside += geometry.distance(a, b)
+            return None if aside > ASIDE or not cross and straight_abroad(a, b) else aside
+
+        start, stop, aside = i, i + 1, 0.0
+        while start > done and not self.on(*_xy(coords[start])):
+            aside = further(coords[start - 1], coords[start], aside)
+            if aside is None:
+                break
+            start -= 1
+        aside = 0.0
+        while stop + 1 < len(coords) and not self.on(*_xy(coords[stop])):
+            aside = further(coords[stop], coords[stop + 1], aside)
+            if aside is None:
+                break
+            stop += 1
+        return start, stop
+
     def _straighten(self, coords: list) -> list:
-        """`coords` with each straight piece abroad replaced by the way along the track, where there is one: from the
-        last point on the track before it to the first after it (ASIDE at most), as the shape is often beside the track
-        around such a piece."""
+        """`coords` with each straight piece abroad replaced by the way along the track, where there is one. The shape is
+        often beside the track around such a piece, so first with the stretch up to where it is on the track (`_stretch`),
+        else the piece alone, else with the straight pieces next to it (a chain of short ones beside the track)."""
         out = [coords[0]]
         changed = False
         i = done = 0  # coords[done:i] are in `out` as they are
         while i + 1 < len(coords):
             a, b = coords[i], coords[i + 1]
-            if not straight_abroad(a, b) or self.lies([a, b]):
-                out.append(b)
-                i += 1
-                continue
-            start, stop, aside = i, i + 1, 0.0
-            while start > done and aside < ASIDE and not self.on(*_xy(coords[start])):
-                aside += geometry.distance(coords[start - 1], coords[start])
-                start -= 1
-                out.pop()
-            aside = 0.0
-            while stop + 1 < len(coords) and aside < ASIDE and not self.on(*_xy(coords[stop])):
-                aside += geometry.distance(coords[stop], coords[stop + 1])
-                stop += 1
-            way = self.between(coords[start], coords[stop], geometry.cumulative(coords[start:stop + 1])[-1])
+            way = None
+            if straight_abroad(a, b) and not self.lies([a, b]):
+                tried = set()
+                for start, stop in (self._stretch(coords, i, done, False), (i, i + 1), self._stretch(coords, i, done, True)):
+                    if (start, stop) not in tried:
+                        tried.add((start, stop))
+                        way = self.between(coords[start], coords[stop], geometry.cumulative(coords[start:stop + 1])[-1])
+                    if way:
+                        break
+                if way is None:
+                    self.left.append([a, b])
             if way:
+                del out[len(out) - (i - start):]
                 out[-1:] = way  # from the track point nearest the start, or that point would stick out of the line
                 changed = True
+                i = done = stop
             else:
-                out += coords[start + 1:stop + 1]
-                self.left.append([coords[start], coords[stop]])
-            i = done = stop
+                out.append(b)
+                i += 1
         return out if changed else coords
 
     def follow(self, coords: list) -> list:
@@ -413,4 +433,6 @@ def between(a: list, b: list) -> list | None:
             return None
         found = geometry.simplify(found, geometry.SHAPE_POINTS)
         _store(key, found)
-    return None if found == ends else found
+    # Rounded, as the key is: the two may have been stored for a point a few centimetres away.
+    rounded = lambda line: [[round(v, 5) for v in p] for p in line]  # noqa: E731
+    return None if rounded(found) == rounded(ends) else found

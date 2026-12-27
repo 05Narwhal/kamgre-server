@@ -190,6 +190,13 @@ class UnshapedTests(SimpleTestCase):
         self.assertGreater(length(out), 4500)
         self.assertTrue(track.lies(out))
 
+    def test_two_legs_meeting_a_station_on_different_tracks_keep_both_their_ends(self):
+        three = stops([14.5, 46.0], [14.51, 46.0], [14.52, 46.0])
+        ways = [[[14.5, 46.0], [14.51, 46.0]], [[14.51, 46.0004], [14.52, 46.0004]]]
+        with mock.patch.object(raillines.feed_shapes, 'peek', return_value=None):
+            line = raillines.shape_from_others(three, lambda a, b: ways[0] if a == [14.5, 46.0] else ways[1])
+        self.assertEqual(line, ways[0] + ways[1])
+
     def test_operators_keep_their_own_stretches(self):
         routes = [route(pattern('p')), route(pattern('q'), agency='IJPP:INTL-HZPP')]
         found = raillines.stretches(routes, {'p': shape(detailed(46.0)), 'q': shape(detailed(46.0))})

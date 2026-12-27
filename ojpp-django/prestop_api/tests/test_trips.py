@@ -333,6 +333,7 @@ class StoredRailShapeTests(TestCase):
         self.load = mock.patch.object(railtrack, 'load', return_value=self.track)
         self.load.start()
         self.addCleanup(self.load.stop)
+        railtrack._let_go()  # a track an earlier test left held would be used instead of this one
         self.addCleanup(railtrack._let_go)
 
     def test_a_shape_is_worked_out_once_and_read_without_the_track_after(self):
