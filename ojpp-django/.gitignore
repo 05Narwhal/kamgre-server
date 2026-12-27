@@ -30,3 +30,5 @@ generated/
 # Prestop's checked-in data (bays, stop fixes, train tracks, hand-kept timetables) is not a download.
 !/prestop_api/data/
 !/prestop_api/data/gtfs/
+# The search tests' rows of the public address register (GURS, CC BY 4.0).
+!prestop_api/tests/search/register_sample.zip
