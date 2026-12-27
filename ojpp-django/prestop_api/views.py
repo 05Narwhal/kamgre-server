@@ -22,8 +22,9 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST
 
 from . import journeys as planner
+from . import places as place_search
 from .citytt import watch
-from . import citynet, citytt, city_feeds, coverage, geometry, gps_habit, mapping, maplinks, operator_notices, platforms, sources, stopservice, supplement, sz_list, trips, turnaround, variants, warm
+from . import citynet, citytt, city_feeds, coverage, geometry, gps_habit, mapping, maplinks, names, operator_notices, platforms, sources, stopservice, supplement, sz_list, trips, turnaround, variants, warm
 from . import operators as companies
 from .upstream import Cached, UpstreamError, otp
 
@@ -436,20 +437,19 @@ def places(request):
         return envelope([], 'live', used=['otp:timetables'])
     if maplinks.parse_coordinates(q) or maplinks.looks_like_link(q):
         return envelope(_linked_places(q, scope, limit, language(request)), 'live', used=['otp:timetables'])
-    stations = sources.search_stations(q, limit)
+    ranked = sources.ranked_stations(q, limit)
     if scope == 'stations':
-        return envelope(stations, 'live', used=['otp:timetables'])
+        return envelope([s for _, s in ranked], 'live', used=['otp:timetables'])
     try:
         addresses, complete = sources.geocode_soon(q, limit, language(request), near_param(request))
     except UpstreamError:
         addresses, complete = [], True
-    # Stops whose name starts with the query come first; stops that only contain it
-    # ("Boštanj - HOFER" for "hofer") go after the places themselves.
-    needle = mapping.fold(q)
-    leading = [s for s in stations if sources.leads_with(s, needle)]
-    others = [s for s in stations if s not in leading]
-    take = max(math.ceil(limit * 0.6), limit - len(addresses))
-    result = (leading[:take] + addresses + others)[:limit]
+    result = place_search.ordered(q, ranked, addresses, limit)
+    # A town abroad that none of our stops answers for ("Celovec") is offered as a place of its own.
+    town, at = names.town_abroad(q, [s for match, s in ranked if match <= names.SHORT])
+    if town:
+        at = limit - 1 if at is None else at
+        result = [*result[:at], town, *result[at:]][:limit]
     # partial: a geocoder is still answering (places.search); asking again shortly gives the whole list.
     return envelope(result, 'live', used=['otp:timetables'], extra=None if complete else {'partial': True})
 

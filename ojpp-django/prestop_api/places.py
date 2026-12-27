@@ -17,6 +17,7 @@ from typing import Optional
 from django.conf import settings
 from django.core.cache import cache
 
+from . import names
 from .mapping import fold
 from .upstream import UpstreamError, get_json
 
@@ -283,6 +284,45 @@ def _pelias(q: str, limit: int, language: str, near):
 
 
 GEOCODERS = ('photon', 'pelias')
+FAILED = 'failed'  # kept for FAILED_TTL: no answer, which is not the same as an answer with nothing in it
+# Brands typed to find the shop, not a stop named after one ("Boštanj - HOFER").
+_SHOPPING = {'supermarket', 'shop', 'fuel', 'food', 'bank'}
+_COUNTRY = {'slovenija', 'slovenia'}  # in neither a name nor a detail, like a postcode
+
+
+def _whole(words: list[str], place: dict) -> bool:
+    """Whether a place has every word typed, in its name or its detail (a postcode or the country is in neither)."""
+    full = fold(_join(place['name'], place.get('detail')))
+    every = _words(full)
+    return bool(words) and all(_has_word(w, every, full) for w in words if not (len(w) == 4 and w.isdigit() or w in _COUNTRY))
+
+
+def _same(a: dict, b: dict) -> bool:
+    """One place from two answers: the services give it different ids."""
+    return a['id'] == b['id'] or fold(a['name']) == fold(b['name']) and _meters(a, b) < 150
+
+
+def ordered(q: str, stations: list[tuple[int, dict]], found: list[dict], limit: int) -> list[dict]:
+    """One list of the stations (sources.ranked_stations, with how well each answers) and the geocoders' places:
+    stations that have every word typed, places that have them, stations found despite a typing error, other places,
+    stations that only contain the text. Behind a house number a misspelt station goes after all places."""
+    needle, words = fold(q.strip()), _words(tidy(q))
+    brand = any(re.fullmatch(pattern, needle) for pattern, category in BRANDS if category in _SHOPPING)
+    first, typos, weak = [], [], []
+    for match, station in stations:
+        if match == names.TYPO:
+            typos.append(station)
+        elif match == names.INSIDE or (brand and not fold(station['name']).startswith(needle)):
+            weak.append(station)
+        else:
+            first.append(station)
+    take = max(math.ceil(limit * 0.6), limit - len(found))  # places keep their share of a long list
+    first = first[:take]
+    typos = typos[:take - len(first)]
+    whole = [p for p in found if _whole(words, p)]
+    rest = [p for p in found if p not in whole]
+    middle = [*rest, *typos] if _house_number(words) else [*typos, *rest]
+    return [*first, *whole, *middle, *weak][:limit]
 
 
 def _key(name: str, q: str, limit: int, language: str, near) -> str:
@@ -312,7 +352,7 @@ def _lookup(name: str, key: str, *args) -> list[dict]:
     try:
         found = (_photon if name == 'photon' else _pelias)(*args)
     except Exception:
-        _keep(key, [], FAILED_TTL)
+        _keep(key, FAILED, FAILED_TTL)
         raise
     finally:
         with _inflight_lock:
@@ -330,22 +370,14 @@ def _start(name: str, key: str, *args) -> Future:
     return job
 
 
-def search(q: str, limit: int, language: str, near: Optional[tuple[float, float]] = None,
-           soft: Optional[float] = None) -> tuple[list[dict], bool]:
-    """Both services at once, merged, and whether the answer is complete. Either may fail alone; UpstreamError
-    only if both do. Answers are kept for GEOCODE_TTL. Photon (public, 0.6-1.8 s a query) is far slower than
-    Pelias (~0.1 s): with `soft`, once one has answered the search waits until `soft` s after it began, and a
-    geocoder still asking by then finishes into the cache for the next request (the answer is not complete).
-    A house number with a letter is also asked without it, for the many letters no service knows."""
+def _ask(texts: list[str], limit: int, language: str, near, soft: Optional[float]) -> tuple[dict, bool, bool]:
+    """Both services for each of `texts`: their answers, whether all are in and whether any failed. UpstreamError
+    only if every lookup just asked for failed."""
     start = time.monotonic()
-    q = tidy(q)
-    texts = [q]
-    plain = _HOUSE_NUMBER.sub(lambda m: m[1], q.lower())
-    if plain != q.lower():
-        texts.append(plain)
     asks = {(name, text): _key(name, text, limit, language, near) for text in texts for name in GEOCODERS}
     hits = _cached(list(asks.values()))
-    results = {ask: hits[key] for ask, key in asks.items() if key in hits}
+    failed = sum(1 for key in asks.values() if hits.get(key) == FAILED)
+    results = {ask: [] if hits[key] == FAILED else hits[key] for ask, key in asks.items() if key in hits}
     waiting = {_start(ask[0], key, ask[1], limit, language, near): ask for ask, key in asks.items() if ask not in results}
     errors = []
     while waiting:
@@ -366,8 +398,51 @@ def search(q: str, limit: int, language: str, near: Optional[tuple[float, float]
         raise UpstreamError(f'Geocoders failed: {errors[0]!r}')
     if waiting and not soft:
         logger.info('Geocoders timed out: %s', ', '.join(ask[0] for ask in waiting.values()))
+    return results, not waiting, bool(errors or failed)
+
+
+def _merged(q: str, texts: list[str], results: dict, near, limit: int) -> list[dict]:
     found = {name: [p for text in texts for p in results.get((name, text), [])] for name in GEOCODERS}
-    return merge(q, found['photon'], found['pelias'], near, limit), not waiting
+    return merge(q, found['photon'], found['pelias'], near, limit)
+
+
+def _texts(q: str) -> list[str]:
+    """The query, and without its house letter."""
+    plain = _HOUSE_NUMBER.sub(lambda m: m[1], q.lower())
+    return [q] if plain == q.lower() else [q, plain]
+
+
+def search(q: str, limit: int, language: str, near: Optional[tuple[float, float]] = None,
+           soft: Optional[float] = None, correct=None) -> tuple[list[dict], bool]:
+    """Both services at once, merged, and whether the answer is complete. Either may fail alone; UpstreamError
+    only if both do. Answers are kept for GEOCODE_TTL. Photon (public, 0.6-1.8 s a query) is far slower than
+    Pelias (~0.1 s): with `soft`, once one has answered the search waits until `soft` s after it began, and a
+    geocoder still asking by then finishes into the cache for the next request (the answer is not complete).
+    A house number with a letter is also asked without it, for the many letters no service knows. When every
+    service answered and nothing has all the words, `correct(q, words found)` may offer the text with a typing
+    error put right (names.corrected); what that then finds with every word comes first."""
+    q = tidy(q)
+    texts = _texts(q)
+    results, complete, failed = _ask(texts, limit, language, near, soft)
+    found = _merged(q, texts, results, near, limit)
+    # A word is only taken for misspelt after everything the services answered, not just what is shown. A search for
+    # one result (a contact's address, taken unseen) is never corrected.
+    raw = [p for answered in results.values() for p in answered]
+    fixed = None
+    if correct and limit > 1 and complete and not failed and not any(_whole(_words(q), p) for p in raw):
+        fixed = correct(q, {w for p in raw for w in _words(_join(p['name'], p.get('detail')))})
+    if fixed:
+        texts = _texts(fixed)
+        try:
+            results, complete, _ = _ask(texts, limit, language, near, soft)
+        except UpstreamError:
+            return found, complete
+        # What has every word of the corrected text comes first: nothing of the typed text had every word.
+        more = _merged(fixed, texts, results, near, limit)
+        whole = [p for p in more if _whole(_words(fixed), p)]
+        found = [*whole, *(p for p in found if not any(_same(p, other) for other in whole))]
+        found += [p for p in more if p not in whole and not any(_same(p, other) for other in found)]
+    return found[:limit], complete
 
 
 def geocode(q: str, limit: int, language: str, near: Optional[tuple[float, float]] = None) -> list[dict]:

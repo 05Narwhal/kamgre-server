@@ -6,7 +6,7 @@ from unittest import mock
 from django.core.cache import cache
 from django.test import SimpleTestCase, override_settings
 
-from prestop_api import places, sources
+from prestop_api import names, places, sources
 
 LOCAL_CACHE = {'default': {'BACKEND': 'django.core.cache.backends.locmem.LocMemCache'}}
 
@@ -68,18 +68,18 @@ class SearchTests(SimpleTestCase):
 @override_settings(ROOT_URLCONF='ojpp_core.urls_prestop')
 class ViewTests(SimpleTestCase):
     def test_an_incomplete_answer_says_so(self):
-        with mock.patch.object(sources, 'search_stations', return_value=[]), \
+        with mock.patch.object(sources, 'ranked_stations', return_value=[]), \
                 mock.patch.object(sources, 'geocode_soon', return_value=([place('Tivolska cesta', 'pelias')], False)):
             body = self.client.get('/api/v1/places', {'q': 'tivolska'}).json()
         self.assertEqual(([p['name'] for p in body['data']], body.get('partial')), (['Tivolska cesta'], True))
-        with mock.patch.object(sources, 'search_stations', return_value=[]), \
+        with mock.patch.object(sources, 'ranked_stations', return_value=[]), \
                 mock.patch.object(sources, 'geocode_soon', return_value=([], True)):
             self.assertNotIn('partial', self.client.get('/api/v1/places', {'q': 'tivolska'}).json())
 
     def test_a_station_abroad_found_by_its_slovenian_name_leads_the_addresses(self):
         wien = {'id': 'IJPP:INTL-8103000', 'name': 'Wien Hbf', 'kind': 'station', 'stopId': 'IJPP:INTL-8103000', 'modes': ['rail'], 'latitude': 48.18, 'longitude': 16.38}
         streets = [place(f'Dunajska cesta {n}', 'pelias') for n in range(10)]
-        value = {'abroad': {wien['stopId']: {'r'}}}
-        with mock.patch.object(sources, 'search_stations', return_value=[wien]),                 mock.patch.object(sources.stops, 'get', return_value=mock.Mock(value=value)),                 mock.patch.object(sources, 'geocode_soon', return_value=(streets, True)):
-            names = [p['name'] for p in self.client.get('/api/v1/places', {'q': 'Dunaj'}).json()['data']]
-        self.assertEqual(names[0], 'Wien Hbf')
+        with mock.patch.object(sources, 'ranked_stations', return_value=[(names.EXACT, wien)]), \
+                mock.patch.object(sources, 'geocode_soon', return_value=(streets, True)):
+            shown = [p['name'] for p in self.client.get('/api/v1/places', {'q': 'Dunaj'}).json()['data']]
+        self.assertEqual(shown[0], 'Wien Hbf')

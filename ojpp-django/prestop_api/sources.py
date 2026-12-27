@@ -20,7 +20,7 @@ from zoneinfo import ZoneInfo
 from django.conf import settings
 from django.db import DatabaseError
 
-from . import abroad, coverage, delay_estimate, mapping, stopfix, stopgroups, supplement
+from . import abroad, coverage, delay_estimate, mapping, names, stopfix, stopgroups, supplement
 from .upstream import Cached, Snapshot, UpstreamError, get_json, otp
 
 logger = logging.getLogger(__name__)
@@ -1000,45 +1000,60 @@ def _with_live_platforms(entries: Optional[list[dict]], stop_id: str, kind: str 
 
 # ---------------------------------------------------------------- places
 
-def leads_with(place: dict, needle: str) -> bool:
-    """Whether a stop result's name starts with the folded `needle`; a stop abroad also by the Slovenian name of its place
-    ("Dunaj" for Wien Hbf): the places view puts such stops ahead of the geocoder's addresses."""
-    names = [mapping.fold(place['name'])]
-    if place.get('stopId') in (stops.get().value.get('abroad') or {}):
-        names.append(mapping.fold(abroad.place(place['name'])))
-    return any(n.startswith(needle) for n in names)
+_vocabulary: tuple = (None, None)
+
+
+def vocabulary() -> names.Vocabulary:
+    """The words of every stop's name and of the places we know, built once a timetable snapshot."""
+    global _vocabulary
+    value = stops.get().value
+    if _vocabulary[0] is not value:
+        from . import stopservice
+        _vocabulary = (value, names.Vocabulary(
+            [s['name'] for s in stopservice.markers()] + list(abroad.PLACES.values())
+            + [n for place in names.places() for n in place.names]))
+    return _vocabulary[1]
 
 
 def search_stations(q: str, limit: int) -> list[dict]:
-    """One result per place, best prefix matches first: a bus stop's site (stopgroups.sites, both sides of the road;
-    found by any of its names), and namesake railway stations within stopgroups.MERGE_METERS. A railway station never
-    takes a namesake bus stop here: those in range are one stop already (stopgroups.merge), and one further off is
-    another place (Radovljica's bus stop is 340 m from its station)."""
-    needle = mapping.fold(q.strip())
-    if not needle:
+    """The stations of ranked_stations, without how well each answers."""
+    return [place for _, place in ranked_stations(q, limit)]
+
+
+def ranked_stations(q: str, limit: int) -> list[tuple[int, dict]]:
+    """One result per place with how well it answers (names.EXACT best), best first: a bus stop's site
+    (stopgroups.sites, both sides of the road; found by any of its names), and namesake railway stations within
+    stopgroups.MERGE_METERS. A railway station never takes a namesake bus stop here: those in range are one stop
+    already (stopgroups.merge), and one further off is another place (Radovljica's bus stop is 340 m from its station)."""
+    if not mapping.fold(q.strip()):
         return []
     from . import stopservice
     markers = stopservice.markers()  # without stops that have no trip in the next days
     value = stops.get().value  # the snapshot markers() read
     site_of, site_names = value.get('siteOf') or {}, value.get('siteNames') or {}
     beyond = value.get('abroad') or {}
+    query = names.Query(q, vocabulary())
+    needle = query.needle
     groups: dict[str, list[dict]] = {}  # railway stations by name
     sites: dict[str, list[dict]] = {}   # bus markers by site (alone: their own)
-    found: dict[str, None] = {}         # the sites with a matching name, in marker order
+    found: dict[str, int] = {}          # the sites with a matching name, in marker order, with their best match
     railway = set()  # every railway station's name, so a town's district ("Celje Lava") is not a town of its own
+    quality: dict[str, int] = {}        # railway stations' matches
     for s in markers:
-        name = mapping.fold(s['name'])
         # A stop abroad is also found by the Slovenian name of its place ("Beljak" for Villach, abroad.PLACES).
-        also = mapping.fold(abroad.place(s['name'])) if s['id'] in beyond else name
+        matches = [query.match(n) for n in (s['name'], abroad.place(s['name']) if s['id'] in beyond else None) if n]
+        best = min((m for m in matches if m is not None), default=None)
+        name = query.known.get(s['name']) or mapping.fold(s['name'])
         if 'rail' in s['modes']:
             railway.add(name)
-            if needle in name or needle in also:
+            if best is not None:
                 groups.setdefault(name, []).append(s)
+                quality[s['id']] = best
             continue
         key = site_of.get(s['id'], s['id'])
         sites.setdefault(key, []).append(s)
-        if needle in name or needle in also:
-            found[key] = None
+        if best is not None:
+            found[key] = min(best, found.get(key, best))
     clusters: list[list[dict]] = []
     for members in groups.values():
         near: list[list[dict]] = []
@@ -1050,24 +1065,32 @@ def search_stations(q: str, limit: int) -> list[dict]:
             else:
                 near.append([s])
         clusters += near
+    matched = [min(quality[s['id']] for s in c) for c in clusters] + list(found.values())
     clusters += [sorted(sites[key], key=lambda s: s['id']) for key in found]
     places = []
-    for c in clusters:
+    for c, match in zip(clusters, matched):
         head = c[0]
         name = (site_names.get(site_of.get(head['id'])) if len(c) > 1 else None) or head['name']
         folded = [mapping.fold(n) for n in (name, *(s['name'] for s in c))]
         if head['id'] in beyond:
             folded.append(mapping.fold(abroad.place(head['name'])))
+        rail = 'rail' in head['modes']
+        asked = (query.kind == 'rail' and rail) or \
+            (query.kind == 'bus' and any(stopgroups.BUS_STATION_WORDS.search(n) for n in folded))
         places.append({
             'id': head['id'], 'name': name, 'kind': 'station', 'stopId': head['id'],
             'modes': sorted({m for s in c for m in s.get('modes', [])}),
             'latitude': round(sum(s['latitude'] for s in c) / len(c), 6),
             'longitude': round(sum(s['longitude'] for s in c) / len(c), 6),
-            '_rank': (needle not in folded, not any(n.startswith(needle) for n in folded), 'rail' not in head['modes'], -len(c), len(name)),
-            '_rail': 'rail' in head['modes'], '_members': [s['id'] for s in c],
+            '_rank': (match, needle not in folded, not asked, not any(n.startswith(needle) for n in folded), not rail, -len(c), len(name)),
+            '_rail': rail, '_members': [s['id'] for s in c], '_match': match,
         })
     places.sort(key=lambda p: p.pop('_rank'))
-    return _with_towns(places, railway)[:limit]
+    out = [(p.pop('_match'), p) for p in _with_towns(places, railway)[:limit]]
+    for _, p in out:  # written out in full where certain; never abroad, where the name says it is (journeys._location)
+        if not abroad.is_abroad_stop(p['name'], p['stopId']):
+            p['name'] = names.full_name(p['name'], p['latitude'], p['longitude'])
+    return out
 
 
 TOWN_METERS = 3000  # a town's railway station and its bus station this far apart are still the town (Kranj: 780 m)
@@ -1119,6 +1142,7 @@ def _with_towns(places: list[dict], railway: set[str]) -> list[dict]:
             continue
         bus = bus_of[rail['id']]
         out += [{
+            '_match': min(rail['_match'], bus['_match']),
             'id': f'town:{rail["id"]}', 'name': rail['name'], 'kind': 'station', 'category': 'town', 'stopId': rail['id'],
             # Every pole of both (Kranj AP's other side is another stop): a journey may leave from any of them.
             'stopIds': (rail['_members'] + bus['_members'])[:TOWN_STOPS] if len(rail['_members']) < TOWN_STOPS else [rail['id'], bus['id']], 'modes': sorted(set(rail['modes']) | set(bus['modes'])),
@@ -1137,4 +1161,4 @@ def geocode(q: str, limit: int, language: str, near=None) -> list[dict]:
 def geocode_soon(q: str, limit: int, language: str, near=None) -> tuple[list[dict], bool]:
     """geocode without waiting long for the slower geocoder: (places, complete); see places.search."""
     from . import places
-    return places.search(q, limit, language, near, soft=places.SOFT_WAIT)
+    return places.search(q, limit, language, near, soft=places.SOFT_WAIT, correct=lambda t, seen: names.corrected(t, vocabulary(), seen))
