@@ -24,7 +24,7 @@ from django.views.decorators.http import require_GET, require_POST
 from . import journeys as planner
 from . import places as place_search
 from .citytt import watch
-from . import citynet, citytt, city_feeds, coverage, geometry, gps_habit, mapping, maplinks, names, operator_notices, platforms, sources, stopservice, supplement, sz_list, trips, turnaround, variants, warm
+from . import citynet, citytt, city_feeds, coverage, geometry, gps_habit, mapping, maplinks, names, operator_notices, platforms, searchindex, sources, stopservice, supplement, sz_list, trips, turnaround, variants, warm
 from . import operators as companies
 from .upstream import Cached, UpstreamError, otp
 
@@ -301,7 +301,8 @@ def health(request):
             'maintenance': _maintenance(), 'coverage': coverage.latest(), 'outages': outages(srcs), 'sz': _sz_debug(),
             'bayStations': {'unresolved': platforms.unresolved()}, 'cityFeeds': city_feeds.latest(),
             'cityTimetables': watch.latest(datetime.now(supplement.LOCAL).date()),
-            'ghostTrips': gps_habit.summary()}  # B1: the listed buses that almost never run, removed or labelled
+            'ghostTrips': gps_habit.summary(),  # B1: the listed buses that almost never run, removed or labelled
+            'searchIndex': searchindex.status()}  # our own addresses and institutions (searchbuild.py)
     return JsonResponse(body, status=200 if database == 'ready' else 503)
 
 
@@ -359,6 +360,8 @@ def capabilities(request):
     }
     if data['push']:
         data['pushKey'] = settings.PRESTOP_VAPID_PUBLIC_KEY
+    if register := searchindex.status()['date']:
+        data['addressRegisterDate'] = register  # CC BY 4.0: the app names the register with its date
     return envelope(data, snapshot_status(sources.routes, 2 * 3600))
 
 

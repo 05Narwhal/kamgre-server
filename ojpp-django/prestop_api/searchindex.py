@@ -11,6 +11,7 @@ import os
 import re
 import sqlite3
 import threading
+from functools import lru_cache
 from pathlib import Path
 from typing import NamedTuple, Optional
 
@@ -246,10 +247,19 @@ def search(q: str, near: Optional[tuple[float, float]] = None) -> tuple[list[dic
         return [], []
 
 
+@lru_cache(maxsize=4)
+def _meta(path: str, inode: int, changed: int, size: int) -> Optional[dict]:
+    return searchbuild.read_meta(Path(path))
+
+
 def status() -> dict:
     """What the index holds, for /health and /capabilities: `state` is ok, missing or broken."""
     path = settings.PRESTOP_SEARCH_INDEX
-    meta = searchbuild.read_meta(Path(path)) if path else None
+    try:
+        now = os.stat(path) if path else None
+    except OSError:
+        now = None
+    meta = _meta(path, now.st_ino, now.st_mtime_ns, now.st_size) if now else None
     if not meta or meta.get('schema') != str(searchbuild.SCHEMA):
         return {'state': 'broken' if path and os.path.exists(path) else 'missing', 'date': None, 'addresses': 0, 'institutions': 0}
     return {'state': 'ok', 'date': meta.get('date') or None, 'addresses': int(meta.get('houses') or 0),
