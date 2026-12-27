@@ -1,0 +1,10 @@
+[Unit]
+Description=Look at 01:30 whether the search index is due: missing or four weeks old (a missed night is caught up at the next start)
+
+[Timer]
+OnCalendar=*-*-* 01:30:00
+Persistent=true
+RandomizedDelaySec=10min
+
+[Install]
+WantedBy=timers.target

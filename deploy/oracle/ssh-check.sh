@@ -19,7 +19,7 @@ CONFIG="$HERE/config.local"
 . <(tr -d '\r' < "$CONFIG")
 : "${SSH_TARGET:?set SSH_TARGET in config.local}"
 
-UNITS="prestop-web prestop-collector prestop-push prestop-ingest prestop-szsite prestop-szsite-solver prestop-nightly prestop-shapes prestop-szpdf prestop-citytt-check prestop-egress prestop-backup postgresql caddy cloudflared redis-server"
+UNITS="prestop-web prestop-collector prestop-push prestop-ingest prestop-szsite prestop-szsite-solver prestop-nightly prestop-shapes prestop-szpdf prestop-citytt-check prestop-search prestop-egress prestop-backup postgresql caddy cloudflared redis-server"
 check="${1:-}"; shift || true
 case "$check" in
   status)   remote='sudo prestop-status' ;;

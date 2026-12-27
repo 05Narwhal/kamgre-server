@@ -1,0 +1,23 @@
+[Unit]
+Description=Prestop search index of addresses and institutions (search_index --if-stale: GURS address register; /health searchIndex)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=prestop
+Group=prestop
+EnvironmentFile=/etc/prestop/prestop.env
+WorkingDirectory=/opt/prestop/app
+ExecStart=/opt/prestop/venv/bin/python manage.py search_index --if-stale
+# About 110 MB downloaded (inbound), 45 s and 370 MB of memory on a desktop core. The old index serves until the new
+# one has passed its checks; without any, search answers from the geocoders alone.
+Nice=10
+IOSchedulingClass=idle
+CPUQuota=60%
+MemoryMax=900M
+TimeoutStartSec=20min
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
