@@ -89,7 +89,7 @@ class ShapeRules(SimpleTestCase):
 
     # Points added to a line leave no piece longer than the step, keep every point of it and do not change its length.
     @cases(150)
-    @given(lines, st.sampled_from([5, 30, 100]))
+    @given(lines, st.sampled_from([geometry.DENSE_STEP, geometry.RAIL_DENSE_STEP]))
     def test_a_densified_line_has_no_long_piece_and_is_the_same_line(self, line, step):
         out = geometry.densify(line, step)
         self.assertEqual(breaking(zip(out, out[1:]), lambda ab: geometry.distance(*ab) <= step + 0.2), [])

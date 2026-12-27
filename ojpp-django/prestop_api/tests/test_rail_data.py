@@ -54,7 +54,7 @@ class RailDataTests(SimpleTestCase):
         super().setUpClass()
         cls.data = json.loads(railtrack.ABROAD.read_text(encoding='utf-8'))
         cls.track = railtrack.load()
-        cls.ways, cls.drawn = {}, []
+        cls.ways, cls.drawn, cls.cells = {}, [], []
 
     def way(self, k: int):
         """The k-th station leg along the track, worked out once for all the rules here."""
@@ -69,9 +69,14 @@ class RailDataTests(SimpleTestCase):
             self.drawn.extend(raillines.merge([self.way(k) for k in range(len(self.data['legs']))], min_length=0))
         return self.drawn
 
+    def drawn_cells(self) -> Cells:
+        if not self.cells:
+            self.cells.append(Cells(self.lines()))
+        return self.cells[0]
+
     # No drawn line has a gap: every station leg has a line along all of it (T3's holes, as a rule over the data).
     def test_every_station_leg_has_a_line_along_all_of_it(self):
-        drawn = Cells(self.lines())
+        drawn = self.drawn_cells()
         bare = [(row[0], row[3]) for k, row in enumerate(self.data['legs'])
                 if any(drawn.near(p, raillines.WANDER + 10) is None for p in geometry.densify(self.way(k), 25))]
         self.assertEqual(bare, [])
@@ -90,7 +95,7 @@ class RailDataTests(SimpleTestCase):
 
     # No line breaks off in the open: each of its ends is on another line, or at a station.
     def test_every_line_ends_on_another_line_or_at_a_station(self):
-        drawn = Cells(self.lines())
+        drawn = self.drawn_cells()
         stations = Cells([[row[1:3], row[1:3]] for row in self.data['legs']] + [[row[4:6], row[4:6]] for row in self.data['legs']])
         loose = [p for n, line in enumerate(self.lines()) for p in (line[0], line[-1])
                  if stations.near(p, 300) is None and drawn.near(p, 40, skip=n) is None]
