@@ -1,6 +1,7 @@
 import json
 import os
 import tempfile
+import time
 from unittest import mock
 
 from django.http import JsonResponse
@@ -47,6 +48,32 @@ class TrafficGuardTests(SimpleTestCase):
         codes = [self.get().status_code for _ in range(7)]
         self.assertEqual(codes, [200] * 5 + [429] * 2)
         self.assertEqual(self.get(ip='198.51.100.2').status_code, 200)  # others are unaffected
+
+    def test_a_request_that_waited_too_long_for_a_thread_is_refused_unworked(self):
+        worked = []
+        guard = traffic.TrafficGuardMiddleware(lambda request: worked.append(1) or JsonResponse({}))
+
+        def ask(waited, ip='198.51.100.1'):
+            headers = {'HTTP_X_REQUEST_START': waited} if isinstance(waited, str) else \
+                {'HTTP_X_REQUEST_START': str(int((time.time() - waited) * 1000))}
+            return guard(self.factory.get('/api/v1/stops', HTTP_CF_CONNECTING_IP=ip, **headers))
+
+        late = ask(9)
+        self.assertEqual((late.status_code, error(late)['code'], late['Retry-After']), (503, 'BUSY', '30'))
+        self.assertEqual(worked, [])
+        self.assertEqual([ask(2).status_code, ask('rubbish').status_code, self.get().status_code], [200] * 3)
+        self.assertEqual(guard(self.factory.get('/api/v1/health', HTTP_X_REQUEST_START='0')).status_code, 200)  # the server itself
+
+    def test_addresses_of_one_ipv6_network_are_one_client(self):
+        # One machine holds a whole /64: thousands of addresses in it locked every new visitor out (MAX_ACTIVE).
+        for host in range(1, 10):
+            self.get(ip=f'2001:db8:1:2::{host}')
+        self.assertEqual(self.get(ip='2001:db8:1:2:ffff:ffff:ffff:ffff').status_code, 429)  # one rate for all of them
+        self.assertEqual(self.get(ip='198.51.100.9').status_code, 200)                      # and no crowd
+        self.assertEqual(self.get(ip='2001:db8:1:3::1').status_code, 200)                   # the next network is another
+        self.assertEqual(traffic.network('::ffff:198.51.100.7'), '198.51.100.7')
+        self.assertEqual(traffic.network('198.51.100.7'), '198.51.100.7')
+        self.assertEqual(traffic.network('not an address'), 'not an address')
 
     def test_costly_endpoints_have_their_own_limit_per_client(self):
         # Spec 2026-10-18 A6: planning is limited well below the overall rate.
@@ -129,3 +156,17 @@ class PlanSlotTests(SimpleTestCase):
         self.assertEqual(response.status_code, 503)
         self.assertEqual(error(response)['code'], 'BUSY')
         self.assertTrue(error(response)['retryable'])
+
+    def test_a_plan_that_already_queued_for_a_thread_does_not_wait_for_a_slot_again(self):
+        from prestop_api import views
+        stamp = str(int((time.time() - views.PLAN_WAIT - 1) * 1000))
+        request = RequestFactory().post('/api/v1/journeys', data='{}', content_type='application/json', HTTP_X_REQUEST_START=stamp)
+        taken = [views._plan_slots.acquire(timeout=1) for _ in range(views.PLAN_SLOTS)]
+        started = time.monotonic()
+        try:
+            response = views.journeys(request)
+        finally:
+            for _ in taken:
+                views._plan_slots.release()
+        self.assertEqual(response.status_code, 503)
+        self.assertLess(time.monotonic() - started, 1)

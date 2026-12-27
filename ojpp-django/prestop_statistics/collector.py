@@ -12,7 +12,7 @@ from typing import Optional
 from zoneinfo import ZoneInfo
 
 from django.conf import settings
-from django.db import transaction
+from django.db import InterfaceError, OperationalError, transaction
 from django.utils import timezone
 
 from prestop_api import mapping
@@ -35,11 +35,13 @@ class ScheduleCache:
         self._data: dict[tuple[str, str], Optional[dict]] = {}
         self.updates: dict = {}  # the last poll's trip updates (mapping.trip_update_index)
         self._kept: set[str] = set()  # trips whose stops are in TripStops (this process wrote or tried them)
+        self._waiting: dict = {}  # tripId -> TripStops the database was not there to take
 
     def get_many(self, keys: list[tuple[str, str]]) -> dict[tuple[str, str], Optional[dict]]:
         missing = [k for k in dict.fromkeys(keys) if k not in self._data]
         for i in range(0, len(missing), self.CHUNK):
             self._fetch(missing[i:i + self.CHUNK])
+        self._write_stops()  # also those a database outage held back: their trips are not fetched again
         return {k: self._data.get(k) for k in keys}
 
     def _fetch(self, keys):
@@ -64,22 +66,28 @@ class ScheduleCache:
     def _keep_stops(self, found: list[tuple[str, Optional[dict]]]):
         """Each trip's stops, once (TripStops): the night's bus rollup reads them to know which stop a recorded
         position is. Never fails the poll: without them a bus stop's day is only missing from the statistics."""
-        rows = []
         for trip_id, t in found:
             stoptimes = (t or {}).get('stoptimesForDate') or []
-            if not stoptimes or trip_id in self._kept:
+            if not stoptimes or trip_id in self._kept or trip_id in self._waiting:
                 continue
-            self._kept.add(trip_id)
-            rows.append(TripStops(trip_id=trip_id, route_id=t['route']['gtfsId'], mode=mapping.mode_of(t['route'].get('mode')) or '',
+            self._waiting[trip_id] = (TripStops(trip_id=trip_id, route_id=t['route']['gtfsId'], mode=mapping.mode_of(t['route'].get('mode')) or '',
                                   stops=[[s['stopPosition'], s['stop']['gtfsId'], s['stop'].get('name') or '', s.get('scheduledArrival')]
                                          for s in sorted(stoptimes, key=lambda s: s['stopPosition'])],
                                   seen=datetime.now(LJUBLJANA).date()))
-        if not rows:
+        self._write_stops()
+
+    def _write_stops(self):
+        if not self._waiting:
             return
         try:
-            TripStops.objects.bulk_create(rows, ignore_conflicts=True)
-        except Exception as e:  # noqa: BLE001 - see the docstring
+            TripStops.objects.bulk_create(list(self._waiting.values()), ignore_conflicts=True)
+        except (OperationalError, InterfaceError) as e:  # the database gone: they wait for the next poll
+            logger.warning('Trip stops not kept yet: %r', e)
+            return
+        except Exception as e:  # noqa: BLE001 - see the docstring of _keep_stops
             logger.warning('Trip stops not kept: %r', e)
+        self._kept.update(self._waiting)
+        self._waiting.clear()
 
     def forget_before(self, day: str):
         self._data = {k: v for k, v in self._data.items() if k[1] >= day}

@@ -53,6 +53,7 @@ HOP_BY_HOP = ('connection', 'keep-alive', 'transfer-encoding', 'content-length',
 TIME_KEY = re.compile(r'time|date|day|start|end|stamp|updated|created|arriv|depart|expir|valid|since|until', re.I)
 ISO_DATETIME = re.compile(r'20\d\d-\d\d-\d\d[T ]\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:?\d\d)?')
 ISO_DATE = re.compile(r'20\d\d-\d\d-\d\d')
+TRIP_ASKED = re.compile(r'\b(t\d+): trip\(id: ("(?:[^"\\]|\\.)*")\)')  # one trip of the server's many-trips query
 
 
 def host_refused(host: str) -> bool:
@@ -170,6 +171,21 @@ def moved_body(body: bytes, meta: dict, request_day, now: float) -> bytes:
         return json.dumps(shift(json.loads(body), days, seconds), separators=(',', ':'), ensure_ascii=False).encode()
     except ValueError:
         return body
+
+
+def under_asked_ids(body: bytes, request: bytes) -> bytes:
+    """A recording of the same kind of request holds other trips. A timetable answers `trip(id:)` only with the trip
+    asked for, and the server relies on it: each one gets the id that was asked."""
+    try:
+        query = json.loads(request)['query']
+        answer = json.loads(body)
+        for alias, asked in TRIP_ASKED.findall(query):
+            trip = answer['data'].get(alias)
+            if trip and 'gtfsId' in trip:
+                trip['gtfsId'] = json.loads(asked)
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return body  # not that kind of request, or not that kind of answer
+    return json.dumps(answer, separators=(',', ':'), ensure_ascii=False).encode()
 
 
 class Store:
@@ -338,6 +354,8 @@ class Replay(ThreadingHTTPServer):
         moved = self.cache.get(key)
         if moved is None:
             moved = moved_body(data, meta, day, now)
+            if how == 'fallback':
+                moved = under_asked_ids(moved, body)
             if len(self.cache) > 200:
                 self.cache.clear()
             self.cache[key] = moved

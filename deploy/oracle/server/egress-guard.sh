@@ -51,8 +51,16 @@ next="$(date -u -d "$(date -u +%Y-%m-01) +1 month" +%s)"
 now="$(date -u +%s)"
 pace_gb=$(( limit * (now - start + 86400) / (next - start) ))
 
+# The month the guard tripped in, empty if it has not. Written on a full disk the file holds nothing: then its date
+# says when (else a later, lower reading took it for an earlier month and opened public traffic again).
+tripped_in=""
+if [ -f "$STATE/egress-tripped" ]; then
+  tripped_in="$(cat "$STATE/egress-tripped")"
+  [ -n "$tripped_in" ] || tripped_in="$(date -u -r "$STATE/egress-tripped" +%Y-%m)"
+fi
+
 # Once tripped, stay stopped for the rest of the month, even if a counter later reads lower.
-if [ "$used_gb" -ge "$limit" ] || [ "$(cat "$STATE/egress-tripped" 2>/dev/null)" = "$month" ]; then
+if [ "$used_gb" -ge "$limit" ] || [ "$tripped_in" = "$month" ]; then
   [ -f "$STATE/egress-tripped" ] || echo "egress limit reached: $used_gb GB >= $limit GB; stopping public traffic"
   echo "$month" > "$STATE/egress-tripped"
   touch "$TRAFFIC/stopped" "$TRAFFIC/busy"

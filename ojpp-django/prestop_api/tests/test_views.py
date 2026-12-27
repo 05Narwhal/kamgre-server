@@ -1,6 +1,7 @@
 import time
 from unittest import mock
 
+from django.db import OperationalError
 from django.test import TestCase, override_settings
 
 from prestop_api import sources
@@ -103,6 +104,19 @@ class FacadeTests(TestCase):
         response = self.client.post('/api/v1/journeys', {'origin': {}}, content_type='application/json')
         self.assertEqual(response.status_code, 422)
         self.assertEqual(response.json()['error']['code'], 'INVALID_REQUEST')
+
+    def test_a_database_that_is_gone_is_a_503_to_retry_not_a_500(self):
+        with mock.patch.object(sources, 'alerts_raw') as alerts:
+            alerts.get.side_effect = OperationalError('connection refused')
+            response = self.client.get('/api/v1/alerts')
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual((response.json()['error']['code'], response.json()['error']['retryable']), ('UNAVAILABLE', True))
+
+    def test_a_body_of_endless_brackets_is_a_bad_request_not_a_server_error(self):
+        for path in ('journeys', 'alerts/x/votes', 'hop/presence', 'push/subscriptions'):
+            response = self.client.post(f'/api/v1/{path}', '[' * 100_000 if path != 'hop/presence' else '[' * 4000,
+                                        content_type='application/json')
+            self.assertEqual(response.status_code, 422, path)
 
     def test_journeys_return_paging_cursors(self):
         from prestop_api import views

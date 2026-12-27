@@ -13,6 +13,7 @@ from datetime import date, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import load
 import replay
 import testcopy_outbound
 
@@ -42,6 +43,17 @@ class Refusals(unittest.TestCase):
         self.assertFalse(replay.may_fetch('POST', 'https://arriva.si/wp-json/wp/v2/posts'))
         self.assertFalse(replay.may_fetch('DELETE', otp))
         self.assertFalse(replay.may_fetch('POST', 'https://fcm.googleapis.com/fcm/send/abc'))
+
+
+class LoadOnlyInTheCopy(unittest.TestCase):
+    ALONE = 'Inter-|   Receive\n face |bytes\n    lo: 0 0\n'
+
+    def test_load_runs_nowhere_but_in_a_copy_that_is_cut_off(self):
+        self.assertEqual(load.outside_reason('kamgre-testcopy', self.ALONE, 'run'), '')
+        for hostname, devices, mode in (('kamgre', self.ALONE, 'run'),  # the server
+                                        ('kamgre-testcopy', self.ALONE + '  eth0: 0 0\n', 'run'),  # a way out
+                                        ('kamgre-testcopy', self.ALONE, 'record')):  # its recorder asks the real sources
+            self.assertNotEqual(load.outside_reason(hostname, devices, mode), '', (hostname, devices, mode))
 
 
 class Keys(unittest.TestCase):
@@ -98,6 +110,21 @@ class Times(unittest.TestCase):
     def test_text_that_is_not_json_is_left_alone(self):
         meta = {'recorded_at': 0, 'url': 'https://arriva.si/', 'asked': None}
         self.assertEqual(replay.moved_body(b'<rss>2026-12-27</rss>', meta, None, 10 ** 9), b'<rss>2026-12-27</rss>')
+
+
+class OtherTrips(unittest.TestCase):
+    def test_a_stand_in_recording_answers_with_the_trips_that_were_asked(self):
+        asked = json.dumps({'query': '{ t0: trip(id: "IJPP:1") { gtfsId } t1: trip(id: "x") { gtfsId } t2: trip(id: "IJPP:3") { gtfsId } }'}).encode()
+        recorded = b'{"data":{"t0":{"gtfsId":"IJPP:497256","stoptimes":[]},"t1":{"gtfsId":"IJPP:8"},"t2":null}}'
+        self.assertEqual(json.loads(replay.under_asked_ids(recorded, asked)),
+                         {'data': {'t0': {'gtfsId': 'IJPP:1', 'stoptimes': []}, 't1': {'gtfsId': 'x'}, 't2': None}})
+
+    def test_other_requests_and_answers_are_left_alone(self):
+        trips = json.dumps({'query': '{ t0: trip(id: "b") { gtfsId } }'}).encode()
+        stop = json.dumps({'query': '{ stop(id: "b") { gtfsId } }'}).encode()
+        for answer, request in ((b'{"data":{"t0":{"gtfsId":"a"}}}', b''), (b'<html>', trips), (b'{"testcopy":"failed"}', trips)):
+            self.assertEqual(replay.under_asked_ids(answer, request), answer)
+        self.assertEqual(json.loads(replay.under_asked_ids(b'{"data":{"stop":{"gtfsId":"a"}}}', stop)), {'data': {'stop': {'gtfsId': 'a'}}})
 
 
 class Fake(BaseHTTPRequestHandler):
@@ -222,6 +249,51 @@ class Units(unittest.TestCase):
         command = supervisor.as_user('nobody', ['true'])
         self.assertIn('--no-new-privs', command)
         self.assertIn('--bounding-set=-all', command)
+
+
+class DropIns(unittest.TestCase):
+    """The copy applies what update.sh installs over the package units; both name the same files."""
+
+    @unittest.skipUnless(supervisor, 'the supervisor runs on Linux')
+    def test_every_drop_in_the_copy_applies_is_installed_by_a_deploy(self):
+        update = (UNITS.parent / 'server' / 'update.sh').read_text()
+        for name, files in supervisor.DROPINS.items():
+            for file in files:
+                self.assertTrue((UNITS / file).exists(), file)
+                self.assertIn(f'$DEPLOY/systemd/{file}', update, f'{name}: {file}')
+
+    @unittest.skipUnless(supervisor, 'the supervisor runs on Linux')
+    def test_a_crashed_proxy_comes_back_but_not_while_the_egress_guard_has_tripped(self):
+        saved, supervisor.DEPLOY = supervisor.DEPLOY, UNITS.parent
+        try:
+            self.assertEqual(supervisor.dropin('caddy').get('Restart'), 'on-failure')
+            condition = supervisor.dropin('caddy', 'Unit').get('ConditionPathExists')
+            self.assertEqual(condition, '!/var/lib/prestop/egress-tripped')
+        finally:
+            supervisor.DEPLOY = saved
+        with tempfile.TemporaryDirectory() as folder:
+            flag = Path(folder, 'egress-tripped')
+            self.assertTrue(supervisor.condition_met(f'!{flag}'))
+            flag.touch()
+            self.assertFalse(supervisor.condition_met(f'!{flag}'))
+            service = supervisor.Service('x', ['true'], condition=f'!{flag}')
+            service.start()
+            self.assertFalse(service.wanted or service.active)
+
+    @unittest.skipUnless(supervisor, 'the supervisor runs on Linux')
+    def test_timers_stop_and_start_as_a_restore_needs(self):
+        saved, supervisor.DEPLOY = supervisor.DEPLOY, UNITS.parent
+        try:
+            copy = supervisor.Supervisor(Path('/nowhere'), 'replay')
+            self.assertEqual(copy.systemctl(['is-active', '-q', 'prestop-watchdog.timer']), (0, ''))
+            self.assertEqual(copy.systemctl(['stop', 'prestop-watchdog.timer'])[0], 0)
+            self.assertEqual(copy.systemctl(['is-active', '-q', 'prestop-watchdog.timer'])[0], 3)
+            self.assertEqual(copy.systemctl(['stop', 'prestop-nightly.service'])[0], 0)  # not running: nothing to do
+            self.assertEqual(copy.systemctl(['start', 'prestop-watchdog.timer'])[0], 0)
+            self.assertEqual(copy.systemctl(['is-active', 'prestop-watchdog.timer']), (0, 'active'))
+            self.assertEqual(copy.systemctl(['stop', 'no-such.timer'])[0], 5)
+        finally:
+            supervisor.DEPLOY = saved
 
 
 if __name__ == '__main__':

@@ -12,15 +12,19 @@ data above 10 TB a month. The guard sheds load in three steps, cheapest check fi
    - more than PRESTOP_TRAFFIC_MAX_ACTIVE clients were seen in the last 15 minutes.
    "Existing" means the browser holds the signed `kg_admit` cookie, which the API sets
    on normal responses; Caddy checks the same cookie for the app's static files.
-3. Rate: a client sending more than PRESTOP_TRAFFIC_PER_MINUTE requests a minute gets 429, and so does one
+3. Overload: a request that waited longer than PRESTOP_TRAFFIC_MAX_WAIT s for a thread (Caddy stamps when it
+   passed it on) gets 503 without being worked on: the app has given up on it by then (15 s), and working through
+   such a queue serves nobody and keeps the health check waiting.
+4. Rate: a client sending more than PRESTOP_TRAFFIC_PER_MINUTE requests a minute gets 429, and so does one
    going over ROUTE_LIMITS on an endpoint that costs an upstream call or a database row (spec 2026-10-18 A6).
 
-Clients are counted by a salted hash of their IP (from PRESTOP_CLIENT_IP_HEADER, which
+Clients are counted by a salted hash of their IP, for IPv6 of its /64 network (from PRESTOP_CLIENT_IP_HEADER, which
 Cloudflare sets), kept in Redis for at most two hours. Requests without that header come
 from the server itself (watchdog, SSH tunnel) and are never limited. If Redis fails, the
 guard lets requests through and the egress guard still caps the month.
 """
 import hashlib
+import ipaddress
 import logging
 import os
 import threading
@@ -38,6 +42,8 @@ COOKIE_SALT = 'prestop.traffic'
 COOKIE_AGE = 30 * 86400
 ACTIVE_WINDOW_MINUTES = 15
 DECISION_TTL = 5.0  # seconds a busy/not-busy decision is reused by this worker
+QUEUED_HEADER = 'X-Request-Start'  # set by Caddy: epoch milliseconds
+OVERLOAD_RETRY = 30
 # (path prefix, group, requests, window in s) per client, on top of the overall rate: what a person never needs
 # more of, but a script could use to tie up the planner, flood the geocoders we borrow or fill a table. Several
 # people behind one mobile carrier's address share them, hence the headroom.
@@ -56,6 +62,26 @@ MESSAGES = {
     'RATE_LIMITED': ('Too many requests. Please wait a minute.',
                      'Preveč zahtevkov. Počakajte minuto.'),
 }
+
+
+def network(ip: str) -> str:
+    """What a visitor is counted by. Whoever has an IPv6 address has its whole /64 and can change within it at will:
+    3000 addresses of one such network filled the server for everybody else. IPv4 counts as it is."""
+    try:
+        address = ipaddress.ip_address(ip.strip())
+    except ValueError:
+        return ip
+    if address.version == 6 and not address.ipv4_mapped:
+        return f'{int(address) >> 64:x}/64'
+    return str(getattr(address, 'ipv4_mapped', None) or address)
+
+
+def waited(request) -> float:
+    """Seconds since Caddy passed the request on; 0 without its stamp."""
+    try:
+        return max(0.0, time.time() - int(request.headers.get(QUEUED_HEADER, '')) / 1000)
+    except ValueError:
+        return 0.0
 
 
 def _error(request, status, code, retry_after):
@@ -78,6 +104,7 @@ class TrafficGuardMiddleware:
         self.max_active = getattr(settings, 'PRESTOP_TRAFFIC_MAX_ACTIVE', 3000)
         self.hourly_bytes = getattr(settings, 'PRESTOP_TRAFFIC_HOURLY_MB', 30000) * 1_000_000
         self.route_limits = getattr(settings, 'PRESTOP_TRAFFIC_ROUTE_LIMITS', ROUTE_LIMITS)
+        self.max_wait = getattr(settings, 'PRESTOP_TRAFFIC_MAX_WAIT', 8)
         self.salt = settings.SECRET_KEY.encode()
         url = getattr(settings, 'PRESTOP_TRAFFIC_REDIS_URL', '') or settings.CACHES['default']['LOCATION']
         self.redis = redis.Redis.from_url(url, socket_timeout=0.25, socket_connect_timeout=0.25)
@@ -93,7 +120,9 @@ class TrafficGuardMiddleware:
 
         if self._flag('stopped'):
             return _error(request, 503, 'PAUSED', 3600)
-        client = hashlib.sha256(self.salt + ip.encode()).hexdigest()[:20]
+        if waited(request) > self.max_wait:
+            return _error(request, 503, 'BUSY', OVERLOAD_RETRY)
+        client = hashlib.sha256(self.salt + network(ip).encode()).hexdigest()[:20]
         admitted = self._admitted(request)
         try:
             count = self._count(client)

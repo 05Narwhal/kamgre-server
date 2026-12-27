@@ -28,6 +28,9 @@ MEMORY="${TESTCOPY_MEMORY:-12G}"     # the server: 12 GB
 DISK_GB="${TESTCOPY_DISK_GB:-24}"    # one image for database, /var/lib/prestop and backups; sparse
 LOG_GB=2                             # the services' logs, on an image of their own: a flood or a full disk stays inside
 SPARE_GB=20                          # left free on WSL's disk and on the Windows drive under it, after both images are full
+# The server's Caddy (Ubuntu 24.04's), not WSL's newer one: they do not take the same Caddyfile.
+CADDY_DEB=http://archive.ubuntu.com/ubuntu/pool/universe/c/caddy/caddy_2.6.2-6ubuntu0.24.04.3_amd64.deb
+CADDY_SHA256=3a71aa97c7d85ea7a285717601306bf45d6f701073875ab689e893fabf6a819c
 SAFE_PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 say() { printf '%s\n' "$*"; }
@@ -118,6 +121,16 @@ build() {
     rm -f "$ROOT/.database-ready"
   fi
   [ -f "$ROOT/log.img" ] || image "$ROOT/log.img" "$LOG_GB"
+  if [ ! -x "$ROOT/server-caddy/caddy" ]; then
+    say "==> the server's Caddy"
+    rm -rf "$ROOT/server-caddy"; mkdir -p "$ROOT/server-caddy"
+    curl -fsS -m 300 -o "$ROOT/server-caddy/caddy.deb" "$CADDY_DEB"
+    echo "$CADDY_SHA256  $ROOT/server-caddy/caddy.deb" | sha256sum -c --quiet || die "the Caddy package is not the one expected"
+    dpkg-deb -x "$ROOT/server-caddy/caddy.deb" "$ROOT/server-caddy/unpacked"
+    install -m 0755 "$ROOT/server-caddy/unpacked/usr/bin/caddy" "$ROOT/server-caddy/caddy"
+    chmod 0755 "$ROOT/server-caddy"
+    rm -rf "$ROOT/server-caddy/unpacked" "$ROOT/server-caddy/caddy.deb"
+  fi
   if [ ! -f "$ROOT/venv/.ready" ]; then
     say "==> Python environment (the development one, copied, plus gunicorn)"
     local home shared

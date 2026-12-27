@@ -154,15 +154,18 @@ class DwellTracker:
         with transaction.atomic():
             rows = {(r.service_date, r.trip_id): r for r in VehicleTrip.objects.select_for_update().filter(
                 service_date__in={k[0] for k in keys}, trip_id__in={k[1] for k in keys})}
-            changed = []
+            changed, finished = [], []
             for key in keys:
                 row = rows.get(key)
                 if row:
-                    row.dwell = {**(row.dwell or {}), **self.done.pop(key)}
+                    row.dwell = {**(row.dwell or {}), **self.done[key]}
                     changed.append(row)
-                    self._first_pending.pop(key, None)
+                    finished.append(key)
                 elif now - self._first_pending.setdefault(key, now) > PENDING_FOR:
-                    self.done.pop(key)  # the trip was never recorded (blocks.py): drop its dwells
-                    self._first_pending.pop(key)
+                    finished.append(key)  # the trip was never recorded (blocks.py): drop its dwells
             VehicleTrip.objects.bulk_update(changed, ['dwell'])
+        # Only once committed: with the database gone they stay here for the next poll.
+        for key in finished:
+            self.done.pop(key, None)
+            self._first_pending.pop(key, None)
         return len(changed)

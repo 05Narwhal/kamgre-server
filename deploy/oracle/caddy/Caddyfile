@@ -2,17 +2,37 @@
 # Cloudflare terminates HTTPS, so Caddy serves plain HTTP on localhost. The web app itself is
 # hosted on Vercel. When the egress guard reports busy or stopped, the API answers new visitors
 # with a JSON 503 itself (prestop_api/traffic.py), with CORS headers so the app can show it.
+{
+	servers {
+		# A request that does not finish arriving is dropped: without this it was kept for ever.
+		timeouts {
+			read_header 10s
+			read_body 20s
+		}
+	}
+}
+
 :80 {
 	bind 127.0.0.1 [::1]
 	encode zstd gzip
 
 	handle /api/v1/* {
 		# The app's requests are small (a planned trip, a reminder, at most a few kB): refuse anything big unread.
+		# By the length it declares (100 kB and up), as Caddy 2.6 would hand the API the start of a big body and only
+		# then give up. max_size below limits one that declares none (chunked): its start does reach the API.
+		@big header_regexp Content-Length [0-9][0-9][0-9][0-9][0-9][0-9]
+		respond @big "Request too large." 413
 		request_body {
 			max_size 256KB
 		}
 		reverse_proxy 127.0.0.1:8066 {
+			# The whole body is read here before the API is asked, so a slow one holds none of its few threads.
+			# (the spelling of Ubuntu 24.04's Caddy 2.6; newer ones call it request_buffers and take this too)
+			buffer_requests
+			max_buffer_size 256KB
 			header_up X-Forwarded-Proto https
+			# When it was passed on: one that has waited too long for a thread is refused unworked (traffic.py).
+			header_up X-Request-Start {time.now.unix_ms}
 		}
 	}
 

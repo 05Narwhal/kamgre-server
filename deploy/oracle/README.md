@@ -129,8 +129,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File backend/deploy/oracle/push.p
 
 | What | How |
 | --- | --- |
-| API, collector, push sender, ingestion, Caddy, tunnel, database, cache | systemd services: start at boot, restart on crash |
-| API hangs | `prestop-watchdog.timer` checks `/api/v1/health` every 2 min, restarts the API after 3 failures. A health check keeps the API's caches warm only from 05:00 to midnight (Ljubljana time), so the night's checks let the warming stop; real requests always warm them |
+| API, collector, push sender, ingestion, Caddy, tunnel, database, cache | systemd services: start at boot, restart on crash (Caddy through the bundle's drop-in `caddy-restart.conf`; the database through the watchdog, below) |
+| API hangs or the database is gone | `prestop-watchdog.timer` checks `/api/v1/health` every 2 min and restarts the API after 3 failures. A database that does not answer at all is started at once (PostgreSQL's package gives it no restart of its own), restarted if it is still silent after 6 minutes. A health check keeps the API's caches warm only from 05:00 to midnight (Ljubljana time), so the night's checks let the warming stop; real requests always warm them |
 | Outbound data | API load shedding; `prestop-egress.timer` refuses new visitors at 6000 GB or ahead of pace and stops public traffic at 8000 GB/month, before Oracle bills above 10 TB |
 | Timetables | `prestop-ingest` refreshes GTFS nightly at 04:30 |
 | SŽ replacement timetables | `prestop-szpdf.timer` every 30 min (3 min after boot, and once after each deploy): `prestop-manage szpdf_sync` reads the PDFs SŽ's notices link into `/var/lib/prestop/sz-timetables` (one JSON per PDF plus `index.json`, which the API reads). A PDF is downloaded when its link is new (a link it has is re-checked once a day with a conditional request) and parsed when its checksum or the parser version is new, so most runs take a second or two. A one-shot service with `Nice=10`, `CPUQuota=50%`, `MemoryMax=400M`; a screenshot pasted over a table is read with `tesseract-ocr`, which `update.sh` installs. Files of notices gone for 7 days are deleted. `sudo prestop-manage szpdf_sync --report` shows one line per notice (status ok / unsure / failed / missing) |
@@ -138,7 +138,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File backend/deploy/oracle/push.p
 | Search index | `prestop-search.timer` every night at 01:30 (`Persistent=true`; nothing to do on most nights, and a build that failed is tried again the next one), and once after each deploy without holding it up: `prestop-manage search_index --if-stale` builds `/var/lib/prestop/search/search.sqlite` (about 20 MB: every address of the GURS register, CC BY 4.0, and the institutions of `prestop_api/data/institutions.json`) when it is missing, four weeks old or its institutions changed. It downloads about 110 MB, writes a new file beside the old, checks counts and three known addresses, and only then replaces it; a failed run keeps the old one, and without any the search uses Photon and Pelias alone. `/health` shows `searchIndex` (state, date, rows), and `prestop-status` with it. `sudo systemctl start prestop-search` runs it by hand; `journalctl -u prestop-search` says why a run failed. `Nice=10`, `CPUQuota=60%`, `MemoryMax=900M` |
 | City timetable check | `prestop-citytt-check.timer` at 02:15 (+ up to 2 min, `Persistent=true`; once after each deploy): `prestop-manage citytt_check` looks at the 8 hand-kept city feeds (see "City timetables" below) and writes `/var/lib/prestop/citytt-check.json`, which `/health` serves as `cityTimetables`. A few small requests to the operators' list pages, no PDF downloads. `Nice=10`, `CPUQuota=25%`, `MemoryMax=200M` |
 | Morning shape pass | `prestop-shapes.timer` at 03:20 (+ up to 5 min, `Persistent=false`): `manage.py road_shapes --morning` routes the legs of today's and tomorrow's replacement buses, then the bus legs not yet stored, and works out the shape of trains the feed gives only stops for, all into the `RoadLeg` table, so the map has no straight lines waiting to be routed. Public FOSSGIS Valhalla (free, 1 request/s, at most 1500 a night, each leg once ever). `Nice=10`, `CPUQuota=60%`, `MemoryMax=2G`, done by about 04:30. `journalctl -u prestop-shapes`; by hand: `sudo prestop-manage road_shapes --morning --dry-run` |
-| Backups | `prestop-backup.timer` at 03:00: `pg_dump` to `/var/backups/prestop`, 7 days kept, optional off-server copy |
+| Backups | `prestop-backup.timer` at 03:00: database, state files and settings into `/var/backups/prestop`, 7 days kept, optional off-server copy (see "Backups and restore") |
 | Security updates | unattended-upgrades, with a reboot at 03:30 when needed (services come back on their own) |
 
 ## Day to day
@@ -164,7 +164,7 @@ sudo prestop-top                             # live view: per-service CPU/memory
 journalctl -u prestop-web -f                 # API log (also prestop-collector, prestop-push, prestop-ingest)
 sudo prestop-manage <command>                # any manage.py command, e.g. createsuperuser, import_gtfs
 sudo systemctl start prestop-backup          # back up now
-sudo prestop-restore /var/backups/prestop/prestop-YYYY-MM-DD.dump
+sudo prestop-restore /var/backups/prestop/prestop-YYYY-MM-DD.dump   # see "Backups and restore"
 sudoedit /etc/prestop/prestop.env            # settings; then restart prestop-web prestop-collector prestop-push prestop-ingest
 ```
 
@@ -190,9 +190,29 @@ Reminders and live changes of watched trips reach phones as Web Push, even when 
 - Check it works: `systemctl status prestop-push` and `journalctl -u prestop-push -f` (a `tick: sent N` line every 20 s). In the app, Settings → Notifications → "Send test notification" calls `POST /api/v1/push/test`. From the shell: `sudo prestop-manage shell -c "from prestop_push.models import PushSubscription as S; from prestop_push import sender; print([sender.send(s, {'title': 'KamGre', 'body': 'Test', 'url': '/', 'tag': 'test'}) for s in S.objects.all()])"`.
 - iPhone: push works only in the installed app (iOS 16.4+, added to the home screen), not in a Safari tab.
 
+### Backups and restore
+
+Each run of `server/backup.sh` writes three files into `/var/backups/prestop`:
+
+| File | Holds |
+| --- | --- |
+| `prestop-DATE.dump` | the whole database (`pg_dump -Fc`) |
+| `prestop-state-DATE.tar.gz` | `/var/lib/prestop` without what comes again from the code or must not come back (static and temporary files, the SŽ reader's folders, the egress guard's counter and flags, deploy markers): learned train types and tracks, SŽ's uploaded list, the replacement timetables, the GTFS folder |
+| `prestop-env-DATE` | `/etc/prestop/prestop.env` (secret key, Web Push keys). Readable by `prestop` only, never copied off the server |
+
+A second run on the same day adds the time to the name, so it never writes over the night's copy. A dump less than half the size of an earlier one means rows are gone: the run fails and deletes nothing old, until the large dumps are removed by hand (or the database grows back).
+
+**All of this is on the same disk as the database.** It protects against a bad deploy, a wrong delete or a damaged table, not against losing the disk or the instance: for that, set up the off-server copy below and keep a copy of `prestop.env` somewhere safe yourself.
+
+**Restore** (`sudo prestop-restore <dump>`). The live database is not touched until the dump has been restored beside it, into `prestop_restore`, migrated to the deployed code and checked; then the rows that differ are shown and you type `restore`. The services and timers stop, the two databases are renamed in one transaction and everything starts again. The database that was live stays as `prestop_before_<time>`; drop it by hand when you are sure (`sudo -u postgres dropdb ...`). It needs room for a second copy of the database (it asks for eight times the dump: about 18 GB free with the 2.1 GB dumps of 4 Dec 2026) and takes some minutes. It also works when there is no `prestop` database at all.
+
+State files and settings are restored by hand, only what is needed: `sudo -u prestop tar -xzf prestop-state-DATE.tar.gz -C /var/lib/prestop`, then restart the services. On a new server, deploy first (that makes `prestop.env`), then put the old `prestop-env-DATE` over it **before** people use it, or every phone's notification subscription is lost.
+
+Both scripts are tried on the test copy (`backend/local/testcopy/safety.py backup restore`).
+
 ### Off-server backups (optional, free)
 
-Cloudflare R2 gives 10 GB free. Create a bucket `prestop-backups` and an R2 API token (Object Read & Write), then on the server:
+Cloudflare R2 gives 10 GB free and charges above it, so `backup.sh` copies nothing that would take the bucket past `BACKUP_REMOTE_MAX_GB` (9): the run then fails and says so. With the 2.1 GB dumps of 4 Dec 2026 only four fit, so set `BACKUP_KEEP_DAYS=3` too. Create a bucket `prestop-backups` and an R2 API token (Object Read & Write), then on the server:
 
 ```sh
 sudo tee /etc/prestop/rclone.conf >/dev/null <<'EOF'

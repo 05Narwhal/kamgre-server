@@ -27,7 +27,7 @@ KEEP_AFTER = timedelta(minutes=30)
 def _body(request) -> dict:
     try:
         body = json.loads(request.body or b'{}')
-    except ValueError:
+    except (ValueError, RecursionError):
         raise ApiError(422, 'INVALID_REQUEST', 'Expected a JSON body')
     if not isinstance(body, dict):
         raise ApiError(422, 'INVALID_REQUEST', 'Expected a JSON object')

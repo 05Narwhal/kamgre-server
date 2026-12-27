@@ -20,16 +20,19 @@ ENV_FILE = Path('/etc/prestop/prestop.env')
 CONTROL = '/run/testcopy/control.sock'
 REPLAY = 'http://127.0.0.1:8900'
 LOGS = Path('/var/log/testcopy')  # an image of its own (inside.sh)
+CADDY = str(Path(os.environ.get('ROOT', '/srv/kamgre-testcopy')) / 'server-caddy' / 'caddy')  # testcopy.sh fetches it
 LONG_RUNNING = ('prestop-web', 'prestop-collector', 'prestop-push', 'prestop-ingest')
 STOP_ORDER = ('caddy', 'bridge', 'prestop-web', 'prestop-collector', 'prestop-push', 'prestop-ingest', 'replay', 'redis-server')
+# The drop-ins update.sh installs over the package units, by the file's name in deploy/oracle/systemd.
+DROPINS = {'caddy': ('egress-hold.conf', 'caddy-restart.conf'), 'postgresql': ()}
 
 
 def log(*parts):
     print(time.strftime('%F %T'), 'supervisor:', *parts, flush=True)
 
 
-def parse_unit(text: str) -> dict:
-    """The [Service] section of a unit file: key -> value; repeated keys become a list, `\\` continues a line."""
+def parse_unit(text: str, wanted: str = 'Service') -> dict:
+    """One section of a unit file: key -> value; repeated keys become a list, `\\` continues a line."""
     service, section, pending = {}, None, ''
     for raw in text.splitlines():
         line = pending + raw.strip()
@@ -42,7 +45,7 @@ def parse_unit(text: str) -> dict:
         if line.startswith('['):
             section = line.strip('[]')
             continue
-        if section != 'Service' or '=' not in line:
+        if section != wanted or '=' not in line:
             continue
         key, value = line.split('=', 1)
         if key in service:
@@ -50,6 +53,21 @@ def parse_unit(text: str) -> dict:
         else:
             service[key] = value
     return service
+
+
+def dropin(name: str, section: str = 'Service') -> dict:
+    """What the installed drop-ins of a package unit add to one of its sections."""
+    merged = {}
+    for file in DROPINS.get(name, ()):
+        path = DEPLOY / 'systemd' / file
+        if path.exists():
+            merged.update(parse_unit(path.read_text(), section))
+    return merged
+
+
+def condition_met(path: str) -> bool:
+    """A ConditionPathExists= value; `!` in front means the file must not be there."""
+    return not path or os.path.exists(path.lstrip('!')) != path.startswith('!')
 
 
 def parse_env(text: str) -> dict:
@@ -88,7 +106,9 @@ def run(command: list, user: str = 'root', env: dict = None, cwd: str = '/', che
 
 
 class Service:
-    def __init__(self, name, command, user='root', env=None, cwd='/', restart='no', restart_sec=1.0, stop_timeout=25):
+    def __init__(self, name, command, user='root', env=None, cwd='/', restart='no', restart_sec=1.0, stop_timeout=25,
+                 condition=''):
+        self.condition = condition
         self.name, self.command, self.user, self.env, self.cwd = name, command, user, env or {}, cwd
         self.restart, self.restart_sec, self.stop_timeout = restart, restart_sec, stop_timeout
         self.process, self.wanted, self.restarts, self.since, self.due = None, False, 0, 0.0, 0.0
@@ -98,6 +118,10 @@ class Service:
         return self.process is not None and self.process.poll() is None
 
     def start(self):
+        if not self.active and not condition_met(self.condition):  # as systemd: the start does nothing
+            self.wanted = False
+            log(f'{self.name} not started: condition {self.condition} not met')
+            return
         self.wanted, self.due = True, 0.0
         if self.active:
             return
@@ -212,6 +236,8 @@ class Supervisor:
         self.lock = threading.RLock()
         self.done = threading.Event()
         self.watchdog_next = time.time() + 300  # prestop-watchdog.timer: OnBootSec=5min, then every 2 min
+        # The timers update.sh enables. Only the watchdog's runs by itself here; the others only say whether they are on.
+        self.timers = {p.stem for p in (DEPLOY / 'systemd').glob('*.timer') if p.stem != 'prestop-szsite-guard'}
 
     # -- settings ----------------------------------------------------------------------------------------------------
     def write_env(self):
@@ -272,13 +298,16 @@ class Supervisor:
                   '--recordings', str(root / 'recordings'), '--log', str(LOGS / 'replay/replay.log')]
         if self.mode == 'record':
             replay += ['--recorder', str(root / 'record/recorder.sock')]
+        caddy = dropin('caddy')
         self.services = {
             'redis-server': Service('redis-server', ['redis-server', '/etc/redis/redis.conf', '--daemonize', 'no', '--supervised', 'no',
                                                      '--dir', '/var/lib/redis', '--logfile', ''], user='redis', restart='always'),
             'replay': Service('replay', replay, user='prestop', restart='always'),
-            # No restart: the server's caddy.service (the package's) has none, and the bundle adds only the egress hold.
-            'caddy': Service('caddy', ['caddy', 'run', '--config', '/etc/caddy/Caddyfile'], user='caddy',
-                             env={'XDG_DATA_HOME': '/var/lib/caddy', 'XDG_CONFIG_HOME': '/var/lib/caddy'}),
+            # The package's caddy.service has no Restart=: what the bundle's drop-ins add is all there is.
+            'caddy': Service('caddy', [CADDY, 'run', '--config', '/etc/caddy/Caddyfile'], user='caddy',
+                             env={'XDG_DATA_HOME': '/var/lib/caddy', 'XDG_CONFIG_HOME': '/var/lib/caddy'},
+                             restart=caddy.get('Restart', 'no'), restart_sec=float(caddy.get('RestartSec', '0.1').rstrip('s')),
+                             condition=dropin('caddy', 'Unit').get('ConditionPathExists', '')),
             'bridge': Service('bridge', ['socat', f'UNIX-LISTEN:{root}/run/proxy.sock,fork,mode=666,unlink-early', 'TCP:127.0.0.1:80'],
                               user='nobody', restart='always'),
         }
@@ -353,6 +382,19 @@ class Supervisor:
             return 0, ''
         out, code = [], 0
         for unit in units:
+            if unit.endswith('.timer'):
+                name = unit.removesuffix('.timer')
+                if not (DEPLOY / 'systemd' / unit).exists():
+                    out.append(f'Unit {unit} is not part of the test copy.')
+                    code = 5
+                elif verb in ('start', 'restart'):
+                    self.timers.add(name)
+                elif verb == 'stop':
+                    self.timers.discard(name)
+                elif verb == 'is-active':
+                    out.append('active' if name in self.timers else 'inactive')
+                    code = code if name in self.timers else 3
+                continue
             service = self.find(unit)
             name = unit.removesuffix('.service')
             if service is None:
@@ -361,6 +403,8 @@ class Supervisor:
                 elif verb == 'is-active':
                     out.append('inactive')
                     code = 3
+                elif verb == 'stop' and (DEPLOY / 'systemd' / f'{name}.service').exists():
+                    continue  # a timer's unit that is not running
                 elif name != 'cloudflared':  # there is no tunnel in the copy
                     out.append(f'Unit {unit} is not part of the test copy.')
                     code = 5
@@ -404,7 +448,7 @@ class Supervisor:
             with self.lock:
                 for service in self.services.values():
                     service.watch()
-            if time.time() >= self.watchdog_next:
+            if time.time() >= self.watchdog_next and 'prestop-watchdog' in self.timers:
                 self.watchdog_next = time.time() + 120
                 threading.Thread(target=self.oneshot, args=('prestop-watchdog',), daemon=True).start()
 

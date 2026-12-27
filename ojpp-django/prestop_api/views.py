@@ -16,7 +16,7 @@ from typing import Optional
 from functools import wraps
 
 from django.conf import settings
-from django.db import connection
+from django.db import InterfaceError, OperationalError, connection
 from django.http import HttpResponse, JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST
@@ -26,7 +26,8 @@ from . import places as place_search
 from .citytt import watch
 from . import citynet, citytt, city_feeds, coverage, geometry, gps_habit, mapping, maplinks, names, operator_notices, platforms, searchindex, sources, stopservice, supplement, sz_list, trips, turnaround, variants, warm
 from . import operators as companies
-from .upstream import Cached, UpstreamError, otp
+from . import traffic
+from .upstream import Cached, UpstreamError, otp, otp_outage
 
 logger = logging.getLogger(__name__)
 STOPS_PAGE = 4000
@@ -35,7 +36,7 @@ ALERT_LIST_HORIZON = 45 * 86400  # the list of disruptions, for planning ahead: 
 ARRIVA_UPLOAD_LIVE = 3 * 86400  # s an upload of Arriva's notices counts as live: it comes when someone runs it
 # Planning waits seconds on OTP; with gunicorn's few threads per worker, unbounded plans could take them all and
 # stall every other request. At most PLAN_SLOTS plans per worker at once; one waits PLAN_WAIT s for a slot, then
-# gets a retryable 503 (spec 2026-10-18 A6). Expanding a pasted short link (up to a few hops) gets one slot.
+# gets a retryable 503 (spec 2026-10-18 A6), less what it has already queued for a thread: waiting holds one too. Expanding a pasted short link (up to a few hops) gets one slot.
 PLAN_SLOTS = 2
 PLAN_WAIT = 5.0
 _plan_slots = threading.BoundedSemaphore(PLAN_SLOTS)
@@ -58,7 +59,7 @@ def bounded(slots: threading.BoundedSemaphore):
     def wrap(view):
         @wraps(view)
         def inner(request, *args, **kwargs):
-            if not slots.acquire(timeout=PLAN_WAIT):
+            if not slots.acquire(timeout=max(0.0, PLAN_WAIT - traffic.waited(request))):
                 raise ApiError(503, 'BUSY', 'Many trips are being planned right now. Please try again in a moment.', True)
             try:
                 return view(request, *args, **kwargs)
@@ -82,6 +83,9 @@ def api(view):
         except UpstreamError as e:
             logger.warning('%s: upstream failed: %s', request.path, e)
             return error_response(503, 'UPSTREAM_UNAVAILABLE', 'A transit data source is temporarily unavailable. Please retry.', True)
+        except (OperationalError, InterfaceError) as e:  # the database restarting or gone: not a fault of this request
+            logger.error('%s: database unavailable: %s', request.path, e)
+            return error_response(503, 'UNAVAILABLE', 'KamGre is briefly unavailable. Please retry.', True)
     return wrapper
 
 
@@ -108,9 +112,17 @@ def _collector_source():
             'updatedAt': state.last_success.isoformat().replace('+00:00', 'Z'), 'capabilities': ['statistics']}
 
 
+def _timetables_source():
+    """`unavailable` while no OTP server answers: the line list it is dated by is cached for a day, so it alone said
+    `stale` while every board and journey failed, and the app's launch notice stayed quiet."""
+    source = _source('otp:timetables', 'OpenTripPlanner (OJPP gateway): timetables with realtime, journeys', sources.routes,
+                     ['stops', 'boards', 'journeys'], 2 * 3600)
+    return {**source, 'status': 'unavailable'} if otp_outage.down() else source
+
+
 def all_sources():
     return [
-        _source('otp:timetables', 'OpenTripPlanner (OJPP gateway): timetables with realtime, journeys', sources.routes, ['stops', 'boards', 'journeys'], 2 * 3600),
+        _timetables_source(),
         _source('gtfs-rt:vehicles', 'Combined GTFS-Realtime vehicle positions', sources.positions, ['vehicles'], 60),
         _source('gtfs-rt:trip-updates', 'Combined GTFS-Realtime trip updates', sources.trip_updates, ['vehicles', 'boards'], 120),
         _source('otp:alerts', 'Provider service alerts (incl. SŽ disruptions)', sources.alerts_raw, ['alerts'], 300),
@@ -518,7 +530,7 @@ def board(request, stop_id):
 def journeys(request):
     try:
         body = json.loads(request.body or b'{}')
-    except ValueError:
+    except (ValueError, RecursionError):  # RecursionError: thousands of brackets inside one another
         raise ApiError(422, 'INVALID_REQUEST', 'Expected a JSON body')
     req = planner.parse_request(body, settings.PRESTOP_INSANE_MODE)
     from . import city_journeys
@@ -645,7 +657,7 @@ def alert_votes(request, alert_id):
     from . import detected
     try:
         body = json.loads(request.body or b'{}')
-    except ValueError:
+    except (ValueError, RecursionError):  # RecursionError: thousands of brackets inside one another
         raise ApiError(422, 'INVALID_REQUEST', 'Expected a JSON body')
     if not isinstance(body, dict):
         raise ApiError(422, 'INVALID_REQUEST', 'Expected a JSON object')
@@ -691,7 +703,7 @@ def _hop_body(request) -> dict:
         raise ApiError(413, 'TOO_LARGE', 'At most 4 KB.')
     try:
         body = json.loads(request.body or b'{}')
-    except ValueError:
+    except (ValueError, RecursionError):  # RecursionError: thousands of brackets inside one another
         raise ApiError(422, 'INVALID_REQUEST', 'Expected a JSON body')
     if not isinstance(body, dict):
         raise ApiError(422, 'INVALID_REQUEST', 'Expected a JSON object')

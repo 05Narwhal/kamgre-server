@@ -43,11 +43,18 @@ if [ -f /etc/systemd/system/prestop-floor.service ]; then
   rm -f /etc/systemd/system/prestop-floor.service
 fi
 install -m 0644 "$DEPLOY"/systemd/*.service "$DEPLOY"/systemd/*.timer /etc/systemd/system/
-install -m 0644 "$DEPLOY/caddy/Caddyfile" /etc/caddy/Caddyfile
+# The server's Caddy (Ubuntu's, older than the newest) is asked first: a file it refuses would leave it unable to start.
+if caddy validate --adapter caddyfile --config "$DEPLOY/caddy/Caddyfile" >/dev/null 2>&1; then
+  install -m 0644 "$DEPLOY/caddy/Caddyfile" /etc/caddy/Caddyfile
+else
+  echo "THE NEW CADDYFILE IS REFUSED by Caddy $(caddy version): the old one stays. See: caddy validate --adapter caddyfile --config $DEPLOY/caddy/Caddyfile" >&2
+fi
 # Caddy and the tunnel stay off while the egress guard has tripped this month, even after a reboot.
 for unit in caddy cloudflared; do
   install -D -m 0644 "$DEPLOY/systemd/egress-hold.conf" "/etc/systemd/system/$unit.service.d/prestop-egress-hold.conf"
 done
+# A proxy that crashes comes back by itself (the package's unit does not say so).
+install -D -m 0644 "$DEPLOY/systemd/caddy-restart.conf" /etc/systemd/system/caddy.service.d/prestop-restart.conf
 if ! cmp -s "$DEPLOY/postgres/prestop.conf" /etc/postgresql/18/main/conf.d/prestop.conf; then
   install -m 0644 "$DEPLOY/postgres/prestop.conf" /etc/postgresql/18/main/conf.d/prestop.conf
   systemctl restart postgresql

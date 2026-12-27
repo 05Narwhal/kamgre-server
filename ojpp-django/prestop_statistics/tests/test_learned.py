@@ -1,13 +1,15 @@
 """Learned running and dwell times (spec 2026-10-18 A5): dwell.py records, learned.py learns and looks up."""
 from datetime import date, datetime, timedelta
+from unittest import mock
 
+from django.db import OperationalError
 from django.test import TestCase
 from django.utils import timezone
 
 from prestop_api import trips
 from prestop_statistics import dwell, learned
-from prestop_statistics.collector import LJUBLJANA
-from prestop_statistics.models import LearnedTime, TripDelay, VehicleTrip
+from prestop_statistics.collector import LJUBLJANA, ScheduleCache
+from prestop_statistics.models import LearnedTime, TripDelay, TripStops, VehicleTrip
 from prestop_statistics.tests.test_blocks import FakeSchedules
 from prestop_statistics.tests.test_statistics import DAY, NOW
 
@@ -58,6 +60,39 @@ class DwellRecorderTests(TestCase):
         self.feed(silent)
         self.tracker.write(now=t + 200)
         self.assertEqual(VehicleTrip.objects.get().dwell, {})
+
+    def test_dwells_stay_when_the_database_will_not_take_them(self):
+        # The database gone while writing: they were dropped from memory before the commit, and lost.
+        t = NOW
+        self.feed(report(t, 14.5110, 9, 'LPP:s3'), report(t + 30, 14.5135, 9, 'LPP:s4'))
+        with mock.patch.object(VehicleTrip.objects, 'bulk_update', side_effect=OperationalError('gone')):
+            with self.assertRaises(OperationalError):
+                self.tracker.write(now=t + 60)
+        self.assertEqual(self.tracker.write(now=t + 120), 1)
+        self.assertEqual(VehicleTrip.objects.get().dwell, {'LPP:s3': 0})
+        self.assertEqual(self.tracker.done, {})
+
+    def test_the_collector_outlives_a_database_restart(self):
+        from prestop_statistics.management.commands import collect_delays
+        later = ('get_json', 'platforms', 'stays', 'learned', 'train_stays', 'analytics', 'coverage', 'blocks', 'detected')
+        patches = [mock.patch.object(collect_delays, name) for name in later]
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+        with mock.patch.object(collect_delays, 'collect_once', side_effect=OperationalError('server closed the connection')), \
+                mock.patch.object(collect_delays, 'connection') as connection, \
+                mock.patch.object(collect_delays, 'close_old_connections'):
+            collect_delays.Command().handle(once=True, interval=60)  # raised, and the process died with what it held
+        connection.close.assert_called_once()
+
+    def test_trip_stops_the_database_would_not_take_are_written_later(self):
+        cache = ScheduleCache()  # the trip is not fetched a second time, so what was not written has to wait here
+        stoptime = {'stopPosition': 1, 'scheduledArrival': 100, 'stop': {'gtfsId': 'IJPP:s1', 'name': 'A'}}
+        with mock.patch.object(TripStops.objects, 'bulk_create', side_effect=OperationalError('gone')):
+            cache._keep_stops([('IJPP:t1', {'route': {'gtfsId': 'IJPP:r1', 'mode': 'BUS'}, 'stoptimesForDate': [stoptime]})])
+        self.assertFalse(TripStops.objects.exists())
+        cache.get_many([])  # the next poll
+        self.assertEqual(TripStops.objects.get().trip_id, 'IJPP:t1')
 
     def test_a_long_stand_is_a_layover_not_a_dwell(self):
         t = NOW

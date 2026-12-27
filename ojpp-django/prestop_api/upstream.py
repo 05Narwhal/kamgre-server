@@ -16,6 +16,7 @@ from typing import Any, Callable, Generic, Optional, TypeVar
 
 import requests
 from django.conf import settings
+from django.core.cache import cache
 
 logger = logging.getLogger(__name__)
 
@@ -105,6 +106,50 @@ class Mirrors:
         raise UpstreamError(f'{self.setting}: every URL failed ({last!r})' if last else f'{self.setting}: no URL')
 
 
+class Outage:
+    """Whether a source has given nothing but failures for a while: `failures` in a row over at least `after` s, the
+    latest one less than `forget` s ago (with nobody asking since, nothing is known). Shared by the web workers and the
+    collector through the cache; with that unreachable, by this process alone."""
+
+    def __init__(self, key: str, after: float = 60, failures: int = 3, forget: float = 15 * 60):
+        self.key, self.after, self.failures, self.forget = key, after, failures, forget
+        self._local: Optional[tuple] = None  # (first failure, how many, latest), epoch seconds
+
+    def _state(self) -> Optional[tuple]:
+        try:
+            return cache.get(self.key)
+        except Exception:  # noqa: BLE001 - the cache is an extra, never a reason to fail
+            return self._local
+
+    def failed(self, now: Optional[float] = None):
+        now = time.time() if now is None else now
+        since, count, _ = self._state() or (now, 0, now)
+        self._local = (since, count + 1, now)
+        try:
+            cache.set(self.key, self._local, self.forget)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def answered(self):
+        self._local = None
+        try:
+            cache.delete(self.key)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def down(self, now: Optional[float] = None) -> bool:
+        now = time.time() if now is None else now
+        state = self._state()
+        if not state:
+            return False
+        since, count, latest = state
+        return count >= self.failures and latest - since >= self.after and now - latest < self.forget
+
+
+# Every OTP server failing: boards and journeys do not work, though the cached stop and line lists are still served.
+otp_outage = Outage('prestop:otp:outage')
+
+
 class Otp:
     """GraphQL client that fails over between the configured OTP servers."""
 
@@ -129,10 +174,12 @@ class Otp:
                 self._down_until[url] = time.monotonic() + self.cooldown
                 logger.warning('OTP %s failed: %r', url, e)
                 continue
+            otp_outage.answered()
             if body.get('errors') and not body.get('data'):
                 # A query error is not a server failure; another server would answer the same.
                 raise UpstreamError(f'OTP query error: {body["errors"][0].get("message", "")[:200]}')
             return body['data']
+        otp_outage.failed()
         raise UpstreamError(f'All OTP servers failed: {last!r}')
 
 

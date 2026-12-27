@@ -3,6 +3,7 @@ import time
 
 from django.conf import settings
 from django.core.management import BaseCommand
+from django.db import InterfaceError, OperationalError, close_old_connections, connection
 
 from prestop_api import analytics, coverage, detected, platforms
 from prestop_api.upstream import UpstreamError, get_json
@@ -27,9 +28,14 @@ class Command(BaseCommand):
         backoff = interval
         while True:
             started = time.monotonic()
+            close_old_connections()  # one the database has closed meanwhile is opened again
             try:
                 logger.info('collected %s', collect_once(schedules))
                 backoff = interval
+            except (OperationalError, InterfaceError) as e:
+                # Restarting or gone: the process stays, with the dwells and first stops it has not written yet.
+                logger.warning('database unavailable (%s); trying again at the next poll', e)
+                connection.close()
             except UpstreamError as e:
                 backoff = min(backoff * 2, 15 * 60)
                 logger.warning('trip updates unavailable (%s); retrying in %ss', e, backoff)
