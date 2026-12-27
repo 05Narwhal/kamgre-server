@@ -1,0 +1,17 @@
+#!/usr/bin/env python3
+"""The test copy's `systemctl`: hands the command to supervisor.py (which only the copy runs)."""
+import json
+import socket
+import sys
+
+with socket.socket(socket.AF_UNIX) as conn:
+    conn.settimeout(900)
+    try:
+        conn.connect('/run/testcopy/control.sock')
+    except OSError as error:
+        sys.exit(f'no test copy supervisor: {error}')
+    conn.sendall(json.dumps(sys.argv[1:]).encode() + b'\n')
+    answer = json.loads(conn.makefile('rb').readline())
+if answer['out']:
+    print(answer['out'])
+sys.exit(answer['code'])
