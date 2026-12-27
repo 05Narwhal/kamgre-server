@@ -32,7 +32,8 @@ def mode_of(otp_mode: Optional[str]) -> str:
 
 
 def fold(text: str) -> str:
-    return unicodedata.normalize('NFD', text).encode('ascii', 'ignore').decode().lower()
+    # đ has no accent to take off: without this "Đurmanec" would read "urmanec".
+    return unicodedata.normalize('NFD', text.replace('đ', 'd').replace('Đ', 'D')).encode('ascii', 'ignore').decode().lower()
 
 
 def qualify(value: str, prefix: str) -> str:

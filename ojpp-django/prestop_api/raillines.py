@@ -4,7 +4,8 @@ A line counts when the timetable has a train on it on any day of the coming week
 no train on a Sunday or a holiday, and the Koroška line none on a Saturday, and they are lines all the same. A closure
 does not take a line off the map either, while the feed still lists its trains: that is a disruption, not a line gone.
 A train that calls in Slovenia is drawn along its whole way, to its last station abroad (KG2, abroad.py): every station
-the map shows lies on a line. One that never calls here is not drawn.
+the map shows lies on a line. One that goes abroad counts with a train as far ahead as a station abroad is shown
+(abroad.AHEAD_DAYS), so a diversion starting in six weeks leaves no station floating. One that never calls here is not drawn.
 
 All operators share one network for now, so a track two operators use is one line, all drawn in the railway's blue.
 Neighbouring countries' services (an S-Bahn, a Maribor - Graz train) will want a line of their own beside it: give each
@@ -101,7 +102,7 @@ def merge(shapes: list[list], index: dict | None = None, wander=WANDER, min_leng
 
 def _query(day) -> str:
     dates = ' '.join(f'd{n}: tripsForDate(serviceDate: "{day + timedelta(days=n):%Y%m%d}") {{ gtfsId }}' for n in range(DAYS))
-    return '{ routes(transportModes: [RAIL]) { gtfsId shortName mode agency { gtfsId } patterns { code stops { gtfsId name } %s } } }' % dates
+    return '{ routes(transportModes: [RAIL]) { gtfsId shortName mode agency { gtfsId } patterns { code stops { gtfsId name } trips { activeDates } %s } } }' % dates
 
 
 def _gap(a: list, b: list) -> float:
@@ -117,7 +118,9 @@ def _kind(shape: dict, stops: list[dict]) -> str:
 
 
 def _running(routes: list[dict], shapes: dict):
-    """(operator, stops, shape) of each train pattern with a train in the coming week and a shape to place its stops on."""
+    """(operator, stops, shape) of each train pattern with a shape to place its stops on and a train in the coming week,
+    or, going abroad, within abroad.AHEAD_DAYS."""
+    today = scheduled.service_day()
     for route in routes:
         if mapping.is_replacement(route):
             continue
@@ -126,7 +129,12 @@ def _running(routes: list[dict], shapes: dict):
             shape = shapes.get(pattern['code'])
             stops = pattern.get('stops') or []
             # Stops that do not match the shape's cannot be placed on it.
-            if shape and len(shape['distances']) == len(stops) and any(pattern.get(f'd{n}') for n in range(DAYS)):
+            if not shape or len(shape['distances']) != len(stops):
+                continue
+            # A day wider than the stations' own look ahead (stopservice.py), which is taken at another time: a
+            # station that is shown always has its line.
+            if any(pattern.get(f'd{n}') for n in range(DAYS)) or (abroad.runs_ahead(pattern, today, abroad.AHEAD_DAYS + 1)
+                    and any(abroad.is_abroad_stop(s.get('name'), s.get('gtfsId')) for s in stops)):
                 yield operator, stops, shape
 
 
@@ -248,6 +256,7 @@ _built: dict = {'key': None, 'lines': []}
 def _load() -> list[dict]:
     """The coming week's lines. The merge takes seconds, so it runs again only when the stretches have changed."""
     routes = otp().query(_query(scheduled.service_day()), timeout=(5, 90))['routes']
+    abroad.check_dates([p for route in routes for p in route.get('patterns') or []])
     shapes = feed_shapes.get().value
     followed: dict = {}
     track: list = []  # loaded for a rebuild only, and let go after it

@@ -23,6 +23,7 @@ from zoneinfo import ZoneInfo
 from . import geometry, mapping
 from .mapping import fold, iso, route_name as _route_name
 from .sz import station_key, train_parts
+from .upstream import UpstreamError
 
 T = TypeVar('T')
 TRAINS_CSV = os.path.join(os.path.dirname(__file__), 'data', 'international_trains.csv')
@@ -45,7 +46,7 @@ PLACES = {
     'wien': 'Dunaj / Wien', 'dunaj': 'Dunaj / Wien',
     'munchen': 'München', 'monakovo': 'München', 'salzburg': 'Salzburg', 'zurich': 'Zürich',
     'zagreb': 'Zagreb', 'rijeka': 'Reka / Rijeka', 'reka': 'Reka / Rijeka', 'pula': 'Pulj / Pula', 'pulj': 'Pulj / Pula',
-    'split': 'Split', 'buzet': 'Buzet', 'cakovec': 'Čakovec', 'durmanec': 'Durmanec',
+    'split': 'Split', 'buzet': 'Buzet', 'cakovec': 'Čakovec', 'durmanec': 'Đurmanec',
     'budapest': 'Budimpešta / Budapest', 'budimpesta': 'Budimpešta / Budapest',
 }
 
@@ -62,6 +63,7 @@ HOME_UIC = '79'
 _BORDER = re.compile(r'dr[zž]avna meja', re.IGNORECASE)
 # 'Stuttgart Hauptbahnhof' is the town of Stuttgart as a train's end.
 _MAIN_STATION = re.compile(r'\s+(?:hauptbahnhof|hbf|glavni kolodvor)$', re.IGNORECASE)
+AHEAD_DAYS = 60  # a station abroad with no train or bus this far ahead is not shown (KG3); its line is drawn that far too
 MAX_GAP = 3600  # s: the longest stand at a border station between two legs of one train; longer, they aren't joined
 
 
@@ -106,6 +108,20 @@ def reached(stops: Sequence[dict], runs: Sequence[dict]) -> dict[str, set[str]]:
             if i in foreign and not _BORDER.search(foreign[i] or ''):
                 out.setdefault(i, set()).add(run.get('routeId'))
     return out
+
+
+def runs_ahead(pattern: dict, today: date, days: int = AHEAD_DAYS) -> bool:
+    """A pattern ({'trips': [{'activeDates': ['YYYYMMDD']}]}) with a trip today or on one of the `days` after."""
+    first, last = f'{today:%Y%m%d}', f'{today + timedelta(days=days):%Y%m%d}'
+    return any(first <= d <= last for trip in pattern.get('trips') or [] for d in trip.get('activeDates') or [])
+
+
+def check_dates(patterns: Sequence[dict]) -> None:
+    """Raises when patterns were asked for their trips' dates and no trip has any: that is the timetable server not
+    saying, never "no train", so the caller keeps its last good answer."""
+    asked = [p['trips'] for p in patterns if 'trips' in p]
+    if asked and not any(trip.get('activeDates') for trips in asked for trip in trips or []):
+        raise UpstreamError('OTP gave no active dates')
 
 
 def touches_slovenia(items: Sequence[T], name_of: Callable[[T], Optional[str]],

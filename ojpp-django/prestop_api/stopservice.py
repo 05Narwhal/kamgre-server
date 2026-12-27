@@ -9,16 +9,16 @@ of OTP time for the whole country, so it runs in the cache warmer every few hour
 stop back with the next one.
 
 Its board still answers (saved stops and links keep working) and `/stops?stopId=` still finds it. Until the first
-check, and for stops the check has not seen yet, nothing is hidden; railway stations and `keep` rows in
-stop_overrides.csv never are.
+check, and for stops the check has not seen yet, nothing is hidden; railway stations in Slovenia and `keep` rows in
+stop_overrides.csv never are. Abroad, railway stations are hidden too, and the look ahead is abroad.AHEAD_DAYS.
 """
 import json
 import time
 from datetime import timedelta
 from typing import Optional
 
-from . import sources, stopfix, supplement, trips
-from .upstream import Cached, otp
+from . import abroad, sources, stopfix, supplement, trips
+from .upstream import Cached, UpstreamError, otp
 
 SERVICE_DAYS = 7
 BATCH = 200  # stops per OTP query (200 boards of one departure: ~0.4 s)
@@ -50,16 +50,47 @@ def live_routes() -> set[str]:
     return set(TripDelay.objects.filter(service_date__gte=since).values_list('route_id', flat=True).distinct())
 
 
+def served_abroad(beyond: dict, today) -> set[str]:
+    """The stations abroad a service that calls in Slovenia stops at within abroad.AHEAD_DAYS (a seasonal train, a
+    diversion next month). `beyond`: abroad.reached's stop id -> route ids."""
+    routes = sorted({r for ids in beyond.values() for r in ids if r})
+    if not routes:
+        return set()
+    q = f'{{ routes(ids: {json.dumps(routes)}) {{ patterns {{ stops {{ gtfsId name }} trips {{ activeDates }} }} }} }}'
+    answered = otp().query(q, timeout=(5, 120))['routes'] or []
+    # None for a line it lacks: a feed read here always, any other only when its ids changed under us (no answer).
+    unknown = [i for i, route in zip(routes, answered) if route is None and not supplement.owns(i)]
+    if unknown:
+        raise UpstreamError(f'OTP lacks {len(unknown)} lines abroad, e.g. {unknown[0]}')
+    patterns = [p for route in answered if route for p in route.get('patterns') or []]
+    # Nothing at all about lines we know stop there is no answer: the last good check stays (Cached).
+    if not any('trips' in p for p in patterns):
+        raise UpstreamError('OTP gave no patterns for the lines abroad')
+    abroad.check_dates(patterns)
+    out: set = set()
+    for pattern in patterns:
+        stops = pattern.get('stops') or []
+        if abroad.touches_slovenia(stops, lambda x: x.get('name'), lambda x: x.get('gtfsId')) and abroad.runs_ahead(pattern, today):
+            out |= {x['gtfsId'] for x in stops if x['gtfsId'] in beyond}
+    return out
+
+
 def served_stops(snap: dict) -> tuple[set, dict]:
     """(stop ids with a trip in the next SERVICE_DAYS days, stop id -> why one has none)."""
     today = trips.service_day()
     by_stop = sources.patterns.get().value['by_stop']
     ids = [s['id'] for s in snap['all']]
     served = supplement.running_stops(today + timedelta(days=i) for i in range(SERVICE_DAYS))
-    counts = departures([i for i in ids if i in by_stop and not supplement.owns(i)], 1)
+    # A station abroad counts only by a service that calls in Slovenia (served_abroad), the ones that draw its line:
+    # not by a purely foreign train at its board, nor by a line of ours seen on its way somewhere else.
+    beyond = snap.get('abroad') or {}
+    counts = departures([i for i in ids if i in by_stop and not supplement.owns(i) and i not in beyond], 1)
     served |= {i for i, n in counts.items() if n}
+    served |= served_abroad(beyond, today)
+    # The feeds read here (the Trieste bus) look as far ahead over the border.
+    served |= supplement.running_stops(today + timedelta(days=i) for i in range(abroad.AHEAD_DAYS + 1)) & set(beyond)
     seen = live_routes()
-    served |= {i for i in ids if (snap['routes'].get(i) or set()) & seen}
+    served |= {i for i in ids if i not in beyond and (snap['routes'].get(i) or set()) & seen}
     # SŽ's replacement buses (closures.py, sztimetables.py) are not in OTP: today's and tomorrow's plans, kept warm.
     from . import scheduled
     for day in (today, today + timedelta(days=1)):
@@ -93,8 +124,9 @@ _memo: dict = {'of': None, 'ids': frozenset()}
 
 def empty_markers(markers: list[dict], unserved: set, keep: set) -> set[str]:
     """Ids of the markers all of whose member stops were checked and have no trip, none of them kept. A railway
-    station stays: SŽ's replacement buses can stop there with no trip in OTP (sztimetables.py, closures.py)."""
-    return {m['id'] for m in markers if 'rail' not in m['modes'] and all(i in unserved for i in members(m)) and not keep & set(members(m))}
+    station in Slovenia stays: SŽ's replacement buses can stop there with no trip in OTP (sztimetables.py,
+    closures.py). One abroad with nothing for abroad.AHEAD_DAYS goes, as a bus stop does."""
+    return {m['id'] for m in markers if ('rail' not in m['modes'] or m.get('country')) and all(i in unserved for i in members(m)) and not keep & set(members(m))}
 
 
 def hidden() -> frozenset:

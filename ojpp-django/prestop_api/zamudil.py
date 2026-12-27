@@ -28,6 +28,7 @@ import json
 import logging
 import os
 import re
+import unicodedata
 import threading
 import time
 from datetime import date, datetime, timedelta
@@ -530,7 +531,9 @@ def relation(title: str) -> str:
 def notice_number(pdf_url: str, line: str) -> str:
     """A stable notice number (digits, like SŽ's own `ID_ovire`) from the timetable's address and the line: two
     notices sharing one PDF (Ljubljana - Jesenice and Lesce Bled - Jesenice) stay two notices."""
-    key = f'{pdf_url.strip()}\n{" ".join(re.findall(r"[a-z0-9]+", fold(line)))}'
+    # Not mapping.fold: the numbers were made when it dropped đ, and a notice keeps its number.
+    plain = unicodedata.normalize('NFD', line).encode('ascii', 'ignore').decode().lower()
+    key = f'{pdf_url.strip()}\n{" ".join(re.findall(r"[a-z0-9]+", plain))}'
     return str(10 ** 9 + int(hashlib.sha256(key.encode()).hexdigest()[:12], 16) % (9 * 10 ** 9))
 
 

@@ -18,6 +18,8 @@ import requests
 from django.conf import settings
 from django.core.cache import cache
 
+from . import station_names
+
 logger = logging.getLogger(__name__)
 
 T = TypeVar('T')
@@ -43,7 +45,7 @@ def session() -> requests.Session:
     return s
 
 
-def _read_json(resp: requests.Response, limit: int) -> Any:
+def _read_json(resp: requests.Response, limit: int, hook: Optional[Callable[[dict], dict]] = None) -> Any:
     size, chunks = 0, []
     for chunk in resp.iter_content(256 * 1024):
         size += len(chunk)
@@ -51,7 +53,7 @@ def _read_json(resp: requests.Response, limit: int) -> Any:
             raise UpstreamError(f'{resp.url} exceeds {limit} bytes')
         chunks.append(chunk)
     try:
-        return json.loads(b''.join(chunks))
+        return json.loads(b''.join(chunks), object_hook=hook)
     except ValueError as e:
         raise UpstreamError(f'{resp.url} returned invalid JSON') from e
 
@@ -168,7 +170,7 @@ class Otp:
                                     headers={'Content-Type': 'application/json'}) as resp:
                     if resp.status_code != 200:
                         raise UpstreamError(f'OTP {url} returned HTTP {resp.status_code}')
-                    body = _read_json(resp, limit)
+                    body = _read_json(resp, limit, station_names.spell)
             except (requests.RequestException, UpstreamError) as e:
                 last = e
                 self._down_until[url] = time.monotonic() + self.cooldown
