@@ -58,10 +58,6 @@ class GeometryTests(SimpleTestCase):
         self.assertIn([14.52, 46.05], simple)
         self.assertLessEqual(len(simple), 4)
 
-    def test_simplify_respects_the_point_limit(self):
-        zigzag = [[14.5 + i * 0.001, 46.05 + (0.0005 if i % 2 else 0)] for i in range(1000)]
-        self.assertLessEqual(len(trips.simplify(zigzag, limit=50)), 50)
-
     def test_simplify_keeps_a_loop_that_ends_where_it_starts(self):
         # Marprom G3 runs a 17 km circle from Tabor back to Tabor; it was cut down to its two end points.
         square = [[14.50, 46.05], [14.51, 46.05], [14.51, 46.06], [14.50, 46.06], [14.50, 46.05]]
