@@ -137,9 +137,13 @@ def from_photon(feature: dict) -> Optional[dict]:
     category = category_for(key, value, name)
     detail = _join(street, town if fold(town or '') != fold(name) else None)
     kind = 'address' if category in ('address', 'street', 'town', None) else 'poi'
-    return {'id': f'osm:{(p.get("osm_type") or "")[:1]}{p.get("osm_id", "")}', 'name': name, 'detail': detail or None,
-            'category': category or ('address' if kind == 'address' else 'place'), 'kind': kind,
-            'latitude': round(lat, 6), 'longitude': round(lon, 6)}
+    place = {'id': f'osm:{(p.get("osm_type") or "")[:1]}{p.get("osm_id", "")}', 'name': name, 'detail': detail or None,
+             'category': category or ('address' if kind == 'address' else 'place'), 'kind': kind,
+             'latitude': round(lat, 6), 'longitude': round(lon, 6), '_town': town or ''}
+    # Many addresses exist only as tags of the shop or office there (merge offers them as addresses).
+    if p.get('name') and p.get('street') and p.get('housenumber'):
+        place['_address'] = f'{p["street"]} {p["housenumber"]}'
+    return place
 
 
 def from_pelias(feature: dict) -> Optional[dict]:
@@ -163,7 +167,7 @@ def from_pelias(feature: dict) -> Optional[dict]:
         category, kind = category_for(None, None, name) or 'place', 'poi'
         detail = _join(_join(p.get('street'), p.get('housenumber')).replace(', ', ' '), town)
     return {'id': f'pelias:{p.get("gid") or p.get("id")}', 'name': name, 'detail': detail or None, 'category': category, 'kind': kind,
-            'latitude': round(lat, 6), 'longitude': round(lon, 6)}
+            'latitude': round(lat, 6), 'longitude': round(lon, 6), '_town': town or ''}
 
 
 def _meters(a: dict, b: dict) -> float:
@@ -171,27 +175,92 @@ def _meters(a: dict, b: dict) -> float:
     return math.hypot((a['longitude'] - b['longitude']) * kx, (a['latitude'] - b['latitude']) * 110_574)
 
 
+# A house letter typed apart ("12 a"). a to h only: v, k, s, z and o are words of their own.
+_SPLIT_NUMBER = re.compile(r'\b(\d+)\s+([a-hA-H])(?=$|[\s,.])')
+_HOUSE_NUMBER = re.compile(r'\b(\d+)([a-z]?)\b')
+
+
+def tidy(q: str) -> str:
+    """The query as the geocoders understand it: a house letter joined to its number."""
+    return _SPLIT_NUMBER.sub(r'\1\2', q.strip())
+
+
+def _words(text: str) -> list[str]:
+    return [w for w in re.split(r'\W+', fold(text)) if w]
+
+
+def _house_number(words: list[str]) -> Optional[tuple[str, str]]:
+    """The house number asked for and its letter: the last one, as a street's own number comes first ("Ulica 25. maja 3").
+    A postcode (four digits) is not one."""
+    for word in reversed(words):
+        match = _HOUSE_NUMBER.fullmatch(word)
+        if match and len(match[1]) < 4:
+            return match[1], match[2]
+    return None
+
+
+def _has_word(word: str, words: list[str], text: str) -> bool:
+    """Whether a result has a query word: a number as a whole number, with or without its letter ("12a" in "12"),
+    other words anywhere."""
+    match = _HOUSE_NUMBER.fullmatch(word)
+    if not match:
+        return word in text
+    return any(m and m[1] == match[1] for m in map(_HOUSE_NUMBER.fullmatch, words))
+
+
+def _addresses_of(places: list[dict], asked: tuple[str, str], words: list[str]) -> list[dict]:
+    """The asked address where only a shop or an institution carries it."""
+    out = []
+    for p in places:
+        address = p.get('_address')
+        if not address:
+            continue
+        own = _words(address)
+        number = _house_number(own)
+        street = [w for w in words if len(w) >= 3 and not w[0].isdigit()]
+        if not number or number[0] != asked[0] or not any(o.startswith(w) for w in street for o in own):
+            continue
+        out.append({'id': f'{p["id"]}/address', 'name': address, 'detail': p.get('_town') or None, 'category': 'address',
+                    'kind': 'address', 'latitude': p['latitude'], 'longitude': p['longitude'], '_town': p.get('_town', '')})
+    return out
+
+
 def merge(q: str, photon: list[dict], pelias: list[dict], near: Optional[tuple[float, float]], limit: int) -> list[dict]:
     """One list without duplicates (same name within 150 m), best matches first.
 
-    Ranking: names that start with the query, then names containing it, then the rest;
-    within a tier, a query with a house number prefers addresses; then nearer to `near`;
-    then the upstream's own order.
+    Ranking: names that start with the query, names containing it, results having all its words, the rest;
+    then those in a town the query names (half typed will do); then the asked house number, then the same
+    number with another letter or none; then nearer to `near`; then each service's own order, taken in turns.
     """
-    needle = fold(q.strip())
-    words = [w for w in re.split(r'\W+', needle) if w]
-    wants_number = bool(re.search(r'\d', q))
+    needle = fold(tidy(q)).strip(' ,.')
+    words = _words(needle)
+    asked = _house_number(words)
+    # (turn, result), Photon's first: of two rows for one place its richer one is kept, at the better turn.
+    found = [(2 * i, p) for i, p in enumerate(photon)] + [(2 * i + 1, p) for i, p in enumerate(pelias)]
+    if asked:
+        found += [(2 * len(found) + i, p) for i, p in enumerate(_addresses_of([p for _, p in found], asked, words))]
     out: list[dict] = []
-    for order, place in enumerate(photon + pelias):
-        place = {**place}  # answers are shared by the requests waiting on one lookup
+    for order, source in found:
+        place = {**source}  # answers are shared by the requests waiting on one lookup
+        place.pop('_address', None)
+        town = _words(place.pop('_town', ''))
 
         # Same name close by is the same place; a town and its municipality (or another source's centre) can lie km apart.
-        if any(fold(place['name']) == fold(other['name']) and _meters(place, other) < (15000 if place['category'] == other['category'] == 'town' else 150) for other in out):
+        same = next((other for other in out if fold(place['name']) == fold(other['name'])
+                     and _meters(place, other) < (15000 if place['category'] == other['category'] == 'town' else 150)), None)
+        if same:
+            same['_rank'] = min(same['_rank'], (*same['_rank'][:-1], order))
             continue
         name = fold(place['name'])
-        tier = 0 if name.startswith(needle) else 1 if needle in name else 2 if words and all(w in fold(_join(place['name'], place.get('detail'))) for w in words) else 3
+        full = fold(_join(place['name'], place.get('detail')))
+        every = _words(full)
+        tier = 0 if name.startswith(needle) else 1 if needle in name else 2 if words and all(_has_word(w, every, full) for w in words) else 3
+        # Words that are not the result's name and begin its town's: "Mar" after an address in Maribor.
+        named = sum(1 for w in words if len(w) >= 2 and not w[0].isdigit() and w not in name and any(t.startswith(w) for t in town))
+        number = _house_number(_words(name)) if asked else None
+        house = 2 if not number or number[0] != asked[0] or place['category'] != 'address' else 0 if number == asked else 1
         distance = _meters(place, {'latitude': near[0], 'longitude': near[1]}) if near else 0
-        place['_rank'] = (tier, not (wants_number and place['category'] == 'address'), round(math.log1p(distance / 500), 1), order)
+        place['_rank'] = (tier, -named, house, round(math.log1p(distance / 500), 1), order)
         out.append(place)
     out.sort(key=lambda p: p.pop('_rank'))
     return out[:limit]
@@ -266,12 +335,18 @@ def search(q: str, limit: int, language: str, near: Optional[tuple[float, float]
     """Both services at once, merged, and whether the answer is complete. Either may fail alone; UpstreamError
     only if both do. Answers are kept for GEOCODE_TTL. Photon (public, 0.6-1.8 s a query) is far slower than
     Pelias (~0.1 s): with `soft`, once one has answered the search waits until `soft` s after it began, and a
-    geocoder still asking by then finishes into the cache for the next request (the answer is not complete)."""
+    geocoder still asking by then finishes into the cache for the next request (the answer is not complete).
+    A house number with a letter is also asked without it, for the many letters no service knows."""
     start = time.monotonic()
-    keys = {name: _key(name, q, limit, language, near) for name in GEOCODERS}
-    hits = _cached(list(keys.values()))
-    results = {name: hits[key] for name, key in keys.items() if key in hits}
-    waiting = {_start(name, keys[name], q, limit, language, near): name for name in GEOCODERS if name not in results}
+    q = tidy(q)
+    texts = [q]
+    plain = _HOUSE_NUMBER.sub(lambda m: m[1], q.lower())
+    if plain != q.lower():
+        texts.append(plain)
+    asks = {(name, text): _key(name, text, limit, language, near) for text in texts for name in GEOCODERS}
+    hits = _cached(list(asks.values()))
+    results = {ask: hits[key] for ask, key in asks.items() if key in hits}
+    waiting = {_start(ask[0], key, ask[1], limit, language, near): ask for ask, key in asks.items() if ask not in results}
     errors = []
     while waiting:
         answered = len(results) > len(errors)
@@ -280,18 +355,19 @@ def search(q: str, limit: int, language: str, near: Optional[tuple[float, float]
         if not done:
             break
         for job in done:
-            name = waiting.pop(job)
+            ask = waiting.pop(job)
             try:
-                results[name] = job.result()
+                results[ask] = job.result()
             except Exception as e:  # noqa: BLE001 — one geocoder failing must not hide the other
-                logger.info('%s failed: %r', name, e)
+                logger.info('%s failed: %r', ask[0], e)
                 errors.append(e)
-                results[name] = []
-    if len(errors) == len(GEOCODERS):
+                results[ask] = []
+    if len(errors) == len(asks):
         raise UpstreamError(f'Geocoders failed: {errors[0]!r}')
     if waiting and not soft:
-        logger.info('Geocoders timed out: %s', ', '.join(waiting.values()))
-    return merge(q, results.get('photon', []), results.get('pelias', []), near, limit), not waiting
+        logger.info('Geocoders timed out: %s', ', '.join(ask[0] for ask in waiting.values()))
+    found = {name: [p for text in texts for p in results.get((name, text), [])] for name in GEOCODERS}
+    return merge(q, found['photon'], found['pelias'], near, limit), not waiting
 
 
 def geocode(q: str, limit: int, language: str, near: Optional[tuple[float, float]] = None) -> list[dict]:
