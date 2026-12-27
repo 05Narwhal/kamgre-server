@@ -130,3 +130,6 @@ Kept by hand, written once by a throw-away script from the table below. Julian's
 - Planner: the gateway does not know Trieste, so a journey to or from it is planned to (from) Koper's station on every
   page, first or later, and each connection is joined to the bus there (`city_journeys.hub_only` / `hub_query` /
   `add(hub=...)`): OTP's own cursors page it, a day with no bus is an empty answer with cursors on to the next day.
+- Fare: `data/tariffs.json` `transit.lines`, from Arriva's own price list for the line (PDF linked there, valid from 1. 6. 2023,
+  read 2026-12-27): single tickets by boarding stop, to Trieste only. The way back has no published fare: "price unknown".
+  A new stop before Trieste needs its fare there too.

@@ -21,7 +21,8 @@ from .sztimetables import holiday
 REGULATED = ('petrol', 'diesel')  # fuels with a government price (gov.si); LPG: the usual station price (goriva.si)
 MONTHS = ('Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec')
 TEXT = {
-    'en': {'unknown': 'Price unknown', 'covered': 'Covered by your {card}', 'routeBound': 'Covered by your pass, if it is for this route',
+    'en': {'unknown': 'Price unknown', 'line': '{name}, single ticket (under 6 free, 6 to 15 half price; luggage {luggage} a piece)',
+           'lineUnknown': '{name} publishes fares only to {to}', 'covered': 'Covered by your {card}', 'routeBound': 'Covered by your pass, if it is for this route',
            'ijpp': 'Integrated ticket (IJPP), {km} km', 'sz': 'SŽ train ticket, {km} km', 'szRank': 'SŽ train ticket, {km} km, with the {rank} supplement',
            'supplement': '{rank} supplement', 'sameTicket': 'On the same ticket',
            'tipThrough': 'One ticket for all {rides} rides: {amount} (bought separately {separate})',
@@ -39,7 +40,8 @@ TEXT = {
            'parking': 'parking {name}', 'parkingUnknown': 'parking {name} (fee unknown)', 'parkingFree': 'parking {name} (free)',
            'parkingHour': 'parking {name}, first hour', 'parkRide': 'Included in the P+R parking ticket',
            'fuels': {'petrol': 'petrol', 'diesel': 'diesel', 'lpg': 'LPG, price unknown', 'electric': 'public charging, estimate'}},
-    'sl': {'unknown': 'Cena ni znana', 'covered': 'Velja tvoja vozovnica: {card}', 'routeBound': 'Velja tvoja vozovnica, če je za to relacijo',
+    'sl': {'unknown': 'Cena ni znana', 'line': '{name}, enkratna vozovnica (do 6 let brezplačno, od 6 do 15 let polovična cena; prtljaga {luggage} na kos)',
+           'lineUnknown': '{name} objavlja cene le za vožnjo do postaje {to}', 'covered': 'Velja tvoja vozovnica: {card}', 'routeBound': 'Velja tvoja vozovnica, če je za to relacijo',
            'ijpp': 'Enotna vozovnica IJPP, {km} km', 'sz': 'Vozovnica SŽ, {km} km', 'szRank': 'Vozovnica SŽ, {km} km, z doplačilom za {rank}',
            'supplement': 'Doplačilo za {rank}', 'sameTicket': 'Na isti vozovnici',
            'tipThrough': 'Ena vozovnica za vseh {rides} voženj: {amount} (posamezne skupaj {separate})',
@@ -179,7 +181,7 @@ def price_journey(journey: dict, profile: Optional[dict], language: str = 'en') 
     included: dict[str, list] = {}  # city system -> [bus rides left on a P+R parking ticket, the car park's tariff]
 
     def put(leg, cents, basis, source, **extra):
-        leg['price'] = {'amountCents': cents, 'currency': 'EUR', 'basis': basis, 'source': source['source'], 'checked': data['checked'],
+        leg['price'] = {'amountCents': cents, 'currency': 'EUR', 'basis': basis, 'source': source['source'], 'checked': source.get('checked') or data['checked'],
                         **({'sourceUrl': source['sourceUrl']} if source.get('sourceUrl') else {}), **extra}
 
     # Driving: fuel, the 7-day vignette once when motorways are used without one, and the car park's fee.
@@ -283,6 +285,16 @@ def price_journey(journey: dict, profile: Optional[dict], language: str = 'en') 
     for i, leg in enumerate(legs):
         system = system_of(leg)
         if system in (None, 'ijpp'):
+            continue
+        line = data['transit']['lines'].get(leg.get('routeId'))
+        if line:
+            to_end = (leg.get('destination') or {}).get('stopId') == line['to']
+            cents = line['fromCents'].get((leg.get('origin') or {}).get('stopId')) if to_end else None
+            if cents is None:
+                # No published fare for this ride (the way back among them): unknown, never a guess from the other way.
+                put(leg, None, text['lineUnknown'].format(name=line['name'], to=line['toName'][language if language in TEXT else 'en']), line)
+            else:
+                put(leg, cents, text['line'].format(name=line['name'], luggage=_euro(line['luggageCents'])), line)
             continue
         if system == 'unknown':
             leg['price'] = {'amountCents': None, 'currency': 'EUR', 'basis': text['unknown'], 'source': '—', 'checked': data['checked']}

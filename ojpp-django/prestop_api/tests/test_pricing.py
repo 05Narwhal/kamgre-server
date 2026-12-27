@@ -272,3 +272,32 @@ class CatalogTests(SimpleTestCase):
         bolt = by_id['bolt-unlimited-unlocks']
         self.assertEqual((bolt['kind'], bolt['system'], bolt['networks'], bolt['period'], bolt['priceCents'], bolt['regions']),
                          ('scooter', 'bolt_359', ['bolt_359'], 'month', 99, ['ljubljana']))
+
+
+class KoperTriesteFareTests(SimpleTestCase):
+    """S5: Arriva's published single fares (price list from 1. 6. 2023), to Trieste only."""
+
+    def bus(self, origin, destination, minute=60, **extra):
+        stop = lambda s: {'stopId': f'ArrivaKoperTrst:{s}'}
+        return leg('ArrivaKoperTrst', minute, km=15, route='ArrivaKoperTrst:A22', name='A22', origin=stop(origin), destination=stop(destination), **extra)
+
+    def test_the_fare_goes_by_the_boarding_stop_and_adds_to_a_longer_journey(self):
+        cents, total, j = price(leg('IJPP', 0, km=12), walk(20), self.bus('1121103', 'osm36146012'))
+        self.assertEqual((cents, total), ([pricing.ijpp_cents(12), '-', 440], pricing.ijpp_cents(12) + 440))
+        fare = j['legs'][2]['price']
+        self.assertEqual(fare['checked'], '2026-12-27')
+        self.assertTrue(fare['source'].startswith('Arriva') and fare['sourceUrl'].endswith('.pdf'))
+        self.assertEqual([price(self.bus(s, 'osm36146012'))[1] for s in ('1123279', '1123098', '1129974', 'osmw36418545')], [360, 320, 290, 260])
+
+    def test_a_ride_without_a_published_fare_is_unknown_not_guessed(self):
+        for origin, destination in (('osm36146012', '1121103'), ('1121103', '1129974'), ('osmw36418409', 'osm36146012')):
+            cents, total, j = price(self.bus(origin, destination), language='sl')
+            self.assertEqual((cents, total), ([None], None), (origin, destination))
+            self.assertIn('objavlja cene le', j['legs'][0]['price']['basis'])
+
+    def test_every_fare_names_a_stop_the_line_serves(self):
+        from prestop_api import supplement
+        feed = supplement.parse('ArrivaKoperTrst', supplement._local_zip(str(supplement.LOCAL_GTFS / 'ArrivaKoperTrst')))
+        line = pricing.tariffs()['transit']['lines']['ArrivaKoperTrst:A22']
+        served = {s['stopId'] for t in feed['trips'].values() if t['stops'][-1]['stopId'] == line['to'] for s in t['stops']}
+        self.assertLessEqual(set(line['fromCents']), served)

@@ -307,7 +307,7 @@
   }
  },
  "transit": {
-  "about": "Single fares in cents. Systems by feed (routeId prefix). ijpp: integrated tariff for intercity buses (and bus + train on one ticket): baseCents up to the first step, stepCents per further started stepKm, over150Cents beyond 150 km. sz: SŽ train-only tickets by distance band [up to km, cents]; supplement on higher-rank trains. city: one fare, free changes within transferMinutes (0: a ticket per ride; fareCents 0: free). city.operators: agencies of that system in other feeds (LPP lines in the IJPP feed); city.lines: IJPP lines (by number) that are this town's line; city.zones: fare by the furthest point from the centre. cards.covers: the systems a card is valid on; routeBound: only on the route it was bought for.",
+  "about": "Single fares in cents. Systems by feed (routeId prefix). ijpp: integrated tariff for intercity buses (and bus + train on one ticket): baseCents up to the first step, stepCents per further started stepKm, over150Cents beyond 150 km. sz: SŽ train-only tickets by distance band [up to km, cents]; supplement on higher-rank trains. city: one fare, free changes within transferMinutes (0: a ticket per ride; fareCents 0: free). city.operators: agencies of that system in other feeds (LPP lines in the IJPP feed); city.lines: IJPP lines (by number) that are this town's line; lines: a line with fares of its own by boarding stop, to one stop (no other ride on it has a price). city.zones: fare by the furthest point from the centre. cards.covers: the systems a card is valid on; routeBound: only on the route it was bought for.",
   "ijpp": {
    "baseCents": 150,
    "stepKm": 5,
@@ -461,6 +461,28 @@
    "source": "SŽ Potniška tarifa ST 700.04, cenik, valid from 1. 7. 2026",
    "sourceUrl": "https://potniski.sz.si/wp-content/uploads/2026/07/PT-ST-700.04-veljavnost-01.07.2026-popravek-st.-2_.pdf",
    "checked": "2026-10-18"
+  },
+  "lines": {
+   "ArrivaKoperTrst:A22": {
+    "name": "Arriva Koper – Trst",
+    "to": "ArrivaKoperTrst:osm36146012",
+    "toName": {
+     "sl": "Trst (avtobusna postaja)",
+     "en": "Trieste bus station"
+    },
+    "luggageCents": 130,
+    "fromCents": {
+     "ArrivaKoperTrst:1121103": 440,
+     "ArrivaKoperTrst:1123279": 360,
+     "ArrivaKoperTrst:1123098": 320,
+     "ArrivaKoperTrst:1129974": 290,
+     "ArrivaKoperTrst:osmw36418545": 260
+    },
+    "note": "Single fares by boarding stop, to Trieste's bus station only: the list has no fare for the way back, between two stops before Trieste, or a return ticket, and does not say where tickets are sold. Under 6 free, 6 to 15 half price, luggage 1.30 EUR a piece.",
+    "source": "Arriva, price list of the international line Koper - Trst, valid from 1. 6. 2023",
+    "sourceUrl": "https://arriva.si/wp-content/uploads/2026/07/Cenik_Koper-Trst_1.7.2024.pdf",
+    "checked": "2026-12-27"
+   }
   },
   "city": {
    "LjubljanaBRT": {
