@@ -154,6 +154,27 @@ def _real_ends(name: Optional[str], origin: Optional[str], destination: Optional
     return comes or origin or None, goes or destination or None
 
 
+SAME_DEPARTURE = 30 * 60  # s: a train keeps its number in a new timetable when its ends and about its time stay
+
+
+def renumbered(rows: list[tuple], today: date) -> tuple[date, set[str]]:
+    """(the current timetable's first day, the numbers another train had before it): a number most of whose earlier
+    runs had other ends or another departure than any run since. `rows`: (number, service_date, origin, destination,
+    departure) of rollups; a number with no run since keeps its history."""
+    start = sz.timetable_start(today - timedelta(days=1))
+    now: dict[str, set] = {}
+    for number, day, origin, destination, departure in rows:
+        if day >= start:
+            now.setdefault(number, set()).add((origin, destination, departure))
+    matched: dict[str, list[bool]] = {}
+    for number, day, origin, destination, departure in rows:
+        if day < start and number in now:
+            matched.setdefault(number, []).append(any(
+                o == origin and d == destination and (departure is None or t is None or abs(t - departure) <= SAME_DEPARTURE)
+                for o, d, t in now[number]))
+    return start, {number for number, same in matched.items() if sum(same) * 2 < len(same)}
+
+
 def history(number: str, days: int, today: date) -> dict:
     """The train's last `days` days from the rollups (up to yesterday), newest first, and a summary: mean delay, and
     the share of runs that reached their last reported station on time. Spec 2026-10-31 H2 adds, for the per-train
@@ -163,6 +184,9 @@ def history(number: str, days: int, today: date) -> dict:
     from prestop_statistics.models import TrainDay
     rows = list(TrainDay.objects.filter(number=number, service_date__gte=today - timedelta(days=days), service_date__lt=today)
                 .order_by('-service_date'))
+    start, changed = renumbered([(r.number, r.service_date, r.origin, r.destination, r.departure) for r in rows], today)
+    if changed:  # the number is another train's now: its earlier runs are not this one's
+        rows = [r for r in rows if r.service_date >= start]
     ran = [r for r in rows if _ran(r)]
     out = [{'date': r.service_date.isoformat(), 'avgDelaySeconds': r.avg_delay, 'maxDelaySeconds': r.max_delay,
             'finalDelaySeconds': r.final_delay, 'onTimeShare': r.on_time_share,
@@ -298,7 +322,9 @@ def trends(days: int, today: date) -> dict:
     categories = sorted(({'category': r['category'] or None, 'trains': f['trains'], 'onTimeShare': f['onTimeShare'], 'avgDelaySeconds': f['avgDelaySeconds']}
                          for r in period.values('category').annotate(**figures) for f in [_figures(r)] if f['trains']),
                         key=lambda c: (-c['trains'], c['category'] or '~'))
-    worst_rows = list(period.values('number').annotate(runs=Count('id', filter=measured), mean=Avg('avg_delay', filter=measured),
+    since, changed = renumbered(list(period.values_list('number', 'service_date', 'origin', 'destination', 'departure')), today) \
+        if start < sz.timetable_start(today - timedelta(days=1)) else (start, set())
+    worst_rows = list(period.exclude(number__in=changed, service_date__lt=since).values('number').annotate(runs=Count('id', filter=measured), mean=Avg('avg_delay', filter=measured),
                                                        on_time=Count('id', filter=measured & Q(final_delay__lt=ON_TIME_LATE)),
                                                        worst=Max('max_delay', filter=measured))
                       .filter(runs__gte=WORST_RUNS, mean__isnull=False).order_by('-mean', 'number')[:WORST])

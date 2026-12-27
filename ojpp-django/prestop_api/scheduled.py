@@ -105,7 +105,7 @@ def _trips_for(day) -> list[dict]:
         for p in route.get('patterns') or []:
             for t in p.get('tripsForDate') or []:
                 st = t.get('stoptimesForDate') or []
-                if len(st) < 2 or all(s.get('realtimeState') == 'CANCELED' for s in st):
+                if len(st) < 2:
                     continue
                 live = [bool(s.get('realtime')) for s in st]
                 out.append({
@@ -117,7 +117,15 @@ def _trips_for(day) -> list[dict]:
                     'scheduledArrivals': [s['serviceDay'] + s['scheduledArrival'] for s in st],
                     'scheduledDepartures': [s['serviceDay'] + s['scheduledDeparture'] for s in st],
                     'serviceDay': st[0]['serviceDay'],
+                    'canceled': all(s.get('realtimeState') == 'CANCELED' for s in st),
                 })
+    return _one_each(out)
+
+
+def _one_each(trips: list[dict]) -> list[dict]:
+    """The trips that run, each train once (abroad.own_runs, before cancelled ones go, or a cancelled SŽ train would
+    live on as its foreign copy)."""
+    out = [t for t in abroad.own_runs(trips) if not t.get('canceled')]
     abroad.learn(out)
     return out
 
@@ -138,6 +146,7 @@ def _load_timetable() -> list[dict]:
     """Today's trains and yesterday's (for those still running after midnight)."""
     today = service_day()
     trips = _trips_for(today) + _trips_for(today - timedelta(days=1))
+    abroad.learn(trips)  # a night train is only whole across the two days
     closures.warm()
     return trips
 
@@ -510,6 +519,8 @@ def vehicles(now: Optional[float] = None, skip_trips: frozenset = frozenset(), l
             coverage.note(drops, 'has a live vehicle' if trip['id'] in skip_trips else 'run by a replacement timetable' if trip['id'] in suppressed else 'listed twice', trip)
             continue
         shape = shape_index.get(trip['pattern'])
+        if trip.get('cut') and shape:  # a foreign copy cut to its part abroad: its own stops along the same line
+            shape = {**shape, 'distances': geometry.stop_distances(shape['coords'], trip['stops'])}
         replacement = mapping.is_replacement(trip['route'])
         run = trainlive.train_of(derived, trip) if replacement else trip
         own = trainlive.of(derived, trip, updates, live) if run else None
@@ -578,7 +589,7 @@ def vehicles(now: Optional[float] = None, skip_trips: frozenset = frozenset(), l
             'latitude': round(lat, 6), 'longitude': round(lon, 6), 'mode': 'bus' if replacement else 'rail',
             'operatorId': (route.get('agency') or {}).get('gtfsId') or f'{feed}:unknown',
             'routeId': route['gtfsId'], 'routeName': mapping.route_name(route) or '?',
-            'destination': ends[1] or _end_name(stops[-1]) or trip.get('headsign') or '',
+            'destination': ends[1] or trip.get('to') or _end_name(stops[-1]) or trip.get('headsign') or '',
             **({'comesFrom': ends[0]} if ends[0] else {'comesFrom': abroad.place(stops[0].get('name'))}
                if abroad.is_abroad_stop(stops[0].get('name'), stops[0].get('gtfsId')) else {}),
             'nextStop': stops[i].get('name'), 'nextStopId': stops[i]['gtfsId'],

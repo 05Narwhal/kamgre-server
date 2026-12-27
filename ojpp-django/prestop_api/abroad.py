@@ -15,11 +15,13 @@ import csv
 import logging
 import os
 import re
+from datetime import datetime, timedelta
 from functools import lru_cache
 from typing import Callable, Optional, Sequence, TypeVar
+from zoneinfo import ZoneInfo
 
 from .mapping import fold, iso, route_name as _route_name
-from .sz import train_parts
+from .sz import station_key, train_parts
 
 T = TypeVar('T')
 TRAINS_CSV = os.path.join(os.path.dirname(__file__), 'data', 'international_trains.csv')
@@ -157,6 +159,7 @@ def train_ends(route_name: Optional[str], first: Optional[str] = None, last: Opt
 
 # ---------------------------------------------------------------- the whole run, from the feed's legs
 
+LOCAL = ZoneInfo('Europe/Ljubljana')
 _feed_ends: dict[str, tuple[Optional[str], Optional[str]]] = {}  # train number -> its places abroad (learn)
 _carriers: dict[str, str] = {}  # through coaches' number -> the number of the train that carries them in Slovenia (learn)
 
@@ -181,6 +184,209 @@ def main_run(runs: Sequence[dict]) -> Optional[dict]:
     (their ids have no INTL). None: no leg in Slovenia."""
     best = max(runs, key=lambda t: (_inside(t), 'INTL' not in t['id']), default=None)
     return best if best and _inside(best) else None
+
+
+# ---------------------------------------------------------------- one run listed twice
+#
+# The gateway carries a cross-border train twice: SŽ's own trip (its stops in Slovenia, its times) and the run in a
+# foreign operator's feed (id INTL-), with other times and some stations left out ('RG 318' 06:42 and 06:50 at
+# Ljubljana, 27 Dec 2026). SŽ's is the train in Slovenia: the copy keeps only what SŽ's trips do not reach.
+
+SZ_AGENCY = 'IJPP:1161'
+COPY_TIME = 30 * 60  # s: the furthest the copy's time at a station is from SŽ's (the foreign feeds are up to 15 min off)
+COPY_STATIONS = 2    # stations at SŽ's times that make a run a copy; a run that only goes on shares the border station
+EARLY = 3 * 3600     # SŽ files a train's minutes after midnight under the next day (see _running_through)
+_TIMES = ('arrivals', 'departures', 'delays', 'scheduledArrivals', 'scheduledDepartures')
+# (copy's trip id, its service day) -> what SŽ says of that run (_learn_copy). Only a run that was cut has an entry:
+# anything unknown is left as the gateway lists it, a second row being better than a missing train.
+_copies: dict[tuple[str, int], dict] = {}
+COPIES_KEPT = 4000  # entries, the oldest days go first: some 15 copies run a day
+
+
+def _is_copy(trip: dict) -> bool:
+    return 'INTL' in trip['id']
+
+
+def _station(stop: Optional[dict]) -> str:
+    return station_key((stop or {}).get('name') or '')
+
+
+def _rail_number(trip: dict) -> Optional[str]:
+    return _number(_route_name(trip['route'])) if trip['route'].get('mode') == 'RAIL' else None
+
+
+def _shift_of(copy: dict, own: dict) -> Optional[int]:
+    """How far SŽ's trip `own` is moved to be the run `copy` lists; None: it is another run. Moved by a day only when
+    it is filed around midnight."""
+    times = {_station(s): at for s, at in zip(own['stops'], own['scheduledDepartures'])}
+    midnight = own['scheduledDepartures'][0] - own['serviceDay']
+    for shift in (0, -86400, 86400) if midnight < EARLY or midnight >= 86400 else (0,):
+        if sum(_station(s) in times and abs(at - times[_station(s)] - shift) <= COPY_TIME
+               for s, at in zip(copy['stops'], copy['scheduledDepartures'])) >= COPY_STATIONS:
+            return shift
+    return None
+
+
+def _calls(trip: dict, i: int, shift: int = 0) -> tuple:
+    """One stop of a timetable trip: (stop, *its _TIMES), moved by `shift` s."""
+    return (trip['stops'][i], *(trip[k][i] if k == 'delays' else trip[k][i] + shift for k in _TIMES))
+
+
+def _piece(copy: dict, calls: list[tuple]) -> Optional[dict]:
+    """The part of `copy` that SŽ's trips do not reach, from or to the border station; None when its times would not
+    run forwards."""
+    scheduled = [t for c in calls for t in (c[4], c[5])]
+    if any(b < a for a, b in zip(scheduled, scheduled[1:])):
+        return None
+    return {**copy, 'cut': True, 'stops': [c[0] for c in calls], **{k: [c[j + 1] for c in calls] for j, k in enumerate(_TIMES)}}
+
+
+def _cut(copy: dict, owns: list[tuple[int, dict]]) -> Optional[list[dict]]:
+    """`copy` without what SŽ's trips `owns` ((shift, trip) of its run) reach: nothing, the part before, the part
+    after, or both, each joined to SŽ's own end station at SŽ's times. None: the times do not fit, keep it whole."""
+    covered = {_station(s) for _, own in owns for s in own['stops']}
+    at = [i for i, s in enumerate(copy['stops']) if _station(s) in covered]
+    first = min(owns, key=lambda o: o[1]['scheduledDepartures'][0] + o[0])
+    last = max(owns, key=lambda o: o[1]['scheduledArrivals'][-1] + o[0])
+    parts = []
+    if at[0] > 0:
+        parts.append([*(_calls(copy, i) for i in range(at[0])), _calls(first[1], 0, first[0])])
+    if at[-1] < len(copy['stops']) - 1:
+        parts.append([_calls(last[1], len(last[1]['stops']) - 1, last[0]), *(_calls(copy, i) for i in range(at[-1] + 1, len(copy['stops'])))])
+    pieces = [_piece(copy, calls) for calls in parts]
+    if any(p is None for p in pieces):
+        return None
+    if at[0] > 0:  # the part coming in goes on with SŽ's train, not just to the border
+        pieces[0]['to'] = last[1]['stops'][-1].get('name')
+    return pieces
+
+
+def _learn_copy(copy: dict, owns: list[tuple[int, dict]]) -> None:
+    """Keeps, for the boards and the planner: 'stations' {station: (arrival, departure) after the copy's service day, by
+    SŽ}, 'ends' (SŽ's first and last station), 'sz', 'route', 'first', 'stops' (SŽ's longest trip of the run, its route,
+    first departure and stops) and 'cancelled' (SŽ runs none of it)."""
+    stations: dict[str, tuple[int, int]] = {}
+    for shift, own in owns:
+        for i, stop in enumerate(own['stops']):
+            stations.setdefault(_station(stop), tuple(own[k][i] + shift - copy['serviceDay'] for k in ('scheduledArrivals', 'scheduledDepartures')))
+    order = sorted(stations, key=lambda key: stations[key])
+    _, own = max(owns, key=lambda o: _inside(o[1]))
+    _copies[(copy['id'], copy['serviceDay'])] = {
+        'stations': stations, 'ends': (order[0], order[-1]), 'sz': own['id'], 'route': own['route'], 'stops': own['stops'],
+        'first': own['scheduledDepartures'][0] - own['serviceDay'], 'cancelled': all(o.get('canceled') for _, o in owns),
+    }
+    if len(_copies) > COPIES_KEPT:
+        for key in sorted(_copies, key=lambda key: key[1])[:len(_copies) - COPIES_KEPT]:
+            del _copies[key]
+
+
+def own_runs(trips: Sequence[dict]) -> list[dict]:
+    """A timetable (scheduled._trips_for, cancelled trips still in it) with each foreign copy of an SŽ run cut to what
+    SŽ's trips do not reach (_cut); what was copied is remembered for the boards and the planner (listed_by_sz,
+    sz_leg). A cancelled SŽ train does not live on in Slovenia as its copy."""
+    owns: dict[str, list[dict]] = {}
+    for t in trips:
+        if not _is_copy(t) and (t['route'].get('agency') or {}).get('gtfsId') == SZ_AGENCY and (number := _rail_number(t)):
+            owns.setdefault(number, []).append(t)
+    out = []
+    for t in trips:
+        if _is_copy(t):
+            _copies.pop((t['id'], t.get('serviceDay')), None)  # this reading of the day is what holds now
+        number = _rail_number(t) if _is_copy(t) else None
+        if number not in owns:
+            out.append(t)
+            continue
+        found = [(shift, own) for own in owns[number] if (shift := _shift_of(t, own)) is not None]
+        unshifted = [f for f in found if not f[0]]
+        found = unshifted or found
+        pieces = _cut(t, found) if found else None
+        if pieces is None:
+            if found:
+                logging.getLogger(__name__).warning('%s %s is listed twice and cannot be cut', _route_name(t['route']), t['id'])
+            out.append(t)
+            continue
+        _learn_copy(t, found)
+        out += pieces
+    return out
+
+
+def listed_by_sz(trip_id: Optional[str], service_day: int, stop_name: Optional[str], kind: str) -> bool:
+    """A board row of a foreign copy that SŽ's own row stands for: the station is one SŽ's train leaves from (`kind`
+    'departure') or arrives at."""
+    info = _copies.get((trip_id, service_day))
+    if not info:
+        return False
+    key = station_key(stop_name or '')
+    return key in info['stations'] and key != info['ends'][1 if kind == 'departure' else 0]
+
+
+def sz_time(trip_id: Optional[str], service_day: int, stop_name: Optional[str], kind: str) -> Optional[int]:
+    """SŽ's time at a station of a foreign copy's run, epoch s: where SŽ's train ends, the copy's departure onward is
+    the only row and reads SŽ's time there, as the planner and the whole run do."""
+    info = _copies.get((trip_id, service_day))
+    times = info and info['stations'].get(station_key(stop_name or ''))
+    return service_day + times[1 if kind == 'departure' else 0] if times else None
+
+
+def _service_day_of(leg: dict) -> Optional[int]:
+    """The service day of the trip a planner's leg rides (noon less 12 h, as OTP counts it), by its first departure."""
+    first = ((leg.get('trip') or {}).get('departureStoptime') or {}).get('scheduledDeparture')
+    if first is None:
+        return None
+    began = datetime.fromisoformat(leg['start']['scheduledTime']).astimezone(LOCAL) - timedelta(seconds=first - 7200)
+    return int(began.replace(hour=12, minute=0, second=0, microsecond=0).timestamp()) - 43200
+
+
+def _copy_of_leg(leg: dict) -> tuple[Optional[dict], int]:
+    day = _service_day_of(leg)
+    return _copies.get(((leg.get('trip') or {}).get('gtfsId'), day)), day or 0
+
+
+def sz_ride(leg: dict) -> Optional[dict]:
+    """The part of a planner's leg on a foreign copy that is SŽ's train: {'tripId', 'from', 'to' (station names),
+    'tripStart', 'cancelled'}; None when the leg has none of it."""
+    info, _ = _copy_of_leg(leg)
+    if not info:
+        return None
+    places = [leg['from'], *(leg.get('intermediatePlaces') or []), leg['to']]
+    if not any(_station(p) in info['stations'] for p in places):
+        return None
+    names = {_station(s): s.get('name') for s in info['stops']}
+    start, end = (p['name'] if _station(p) in info['stations'] else names.get(info['ends'][i], p['name'])
+                  for i, p in enumerate((leg['from'], leg['to'])))
+    return {'tripId': info['sz'], 'from': start, 'to': end, 'tripStart': info['first'], 'cancelled': info['cancelled']}
+
+
+def sz_leg(leg: dict) -> dict:
+    """A planner's rail leg on a foreign copy (OTP's `planConnection`) with SŽ's times at its stations in Slovenia;
+    ridden wholly within SŽ's train it is SŽ's trip, with that trip's stops."""
+    info, day = _copy_of_leg(leg)
+    if not info:
+        return leg
+    out = {**leg}
+    for end, place, i in (('start', 'from', 1), ('end', 'to', 0)):
+        times = info['stations'].get(_station(leg[place]))
+        if times is None:
+            continue
+        moved = day + times[i] - datetime.fromisoformat(leg[end]['scheduledTime']).timestamp()
+        out[end] = {k: ({**v, 'time': _moved(v['time'], moved)} if k == 'estimated' and v else _moved(v, moved) if k == 'scheduledTime' else v)
+                    for k, v in leg[end].items()}
+    keys = [_station(s) for s in info['stops']]
+    a, b = _station(leg['from']), _station(leg['to'])
+    if a in keys and b in keys[keys.index(a) + 1:]:
+        i, j = keys.index(a), keys.index(b, keys.index(a) + 1)
+        for place, stop in (('from', info['stops'][i]), ('to', info['stops'][j])):
+            out[place] = {**leg[place], 'stop': {**(leg[place].get('stop') or {}), 'gtfsId': stop['gtfsId'], 'platformCode': None}}
+        out['intermediatePlaces'] = [{'name': s.get('name'), 'lat': s.get('lat'), 'lon': s.get('lon'), 'stop': {'gtfsId': s['gtfsId']}}
+                                     for s in info['stops'][i + 1:j]]
+        out['trip'] = {**leg['trip'], 'gtfsId': info['sz'], 'departureStoptime': {'scheduledDeparture': info['first']},
+                       'stoptimes': [{'stop': {'gtfsId': s['gtfsId'], 'name': s.get('name')}} for s in info['stops']]}
+        out['route'] = info['route']
+    return out
+
+
+def _moved(stamp: str, seconds: float) -> str:
+    return (datetime.fromisoformat(stamp) + timedelta(seconds=round(seconds))).isoformat()
 
 
 def legs_of(route_name: Optional[str], trips: Sequence[dict]) -> list[dict]:
@@ -293,10 +499,8 @@ def kept_delays(legs: Sequence[dict]) -> dict[tuple[str, int], dict[str, int]]:
     by stop sequence; TripStops says which stop that is), so a delay outlives the feed's report of it. By day: the
     timetable in memory holds several service days, so one trip id comes once per day. A kept 0 is left out, as
     in _row: the feed's bulk 0 abroad is no measurement. Optional: without the database the live delays still stand."""
-    from datetime import datetime
-    from zoneinfo import ZoneInfo
     from prestop_statistics.models import TripDelay, TripStops
-    days = {(t['id'], datetime.fromtimestamp(t['serviceDay'] + 12 * 3600, ZoneInfo('Europe/Ljubljana')).date()): t['serviceDay'] for t in legs}
+    days = {(t['id'], datetime.fromtimestamp(t['serviceDay'] + 12 * 3600, LOCAL).date()): t['serviceDay'] for t in legs}
     try:
         rows = [r for r in TripDelay.objects.filter(trip_id__in={k[0] for k in days}, service_date__in={k[1] for k in days}) if (r.trip_id, r.service_date) in days]
         stops = {s.trip_id: s.stops for s in TripStops.objects.filter(trip_id__in=[r.trip_id for r in rows])} if rows else {}
@@ -325,8 +529,11 @@ def learn(trips: Sequence[dict]) -> None:
         if number:
             days.setdefault((t['serviceDay'], number), []).append(t)
     runs = [t for t in trips if t['route'].get('mode') == 'RAIL' and _inside(t) > 1]
-    for (_, number), legs in sorted(days.items(), key=lambda item: item[0][0]):
-        ride = carrier(legs, runs)  # through coaches: the train they ride in here
+    for (day, number), legs in sorted(days.items(), key=lambda item: item[0][0]):
+        # Through coaches ride in the train here. A night train's leg to the border is filed the day before the one
+        # from the other border (EN 40465 from Zürich and on to Zagreb), so yesterday's legs count too.
+        before = next((days[key] for hours in (24, 23, 25) if (key := (day - hours * 3600, number)) in days), [])
+        ride = carrier([*legs, *before], runs)
         legs = [*legs, ride] if ride else legs
         if ride and _number(_route_name(ride['route'])) != number:
             _carriers[number] = _number(_route_name(ride['route']))

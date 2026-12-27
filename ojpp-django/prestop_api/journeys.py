@@ -1126,6 +1126,65 @@ def by_arrival(journeys: list[dict]) -> list[dict]:
     return sorted(journeys, key=lambda j: (_ts(j['effectiveArrival']), -_ts(j['effectiveDeparture'])))
 
 
+def sz_times(edges: list[dict], plan_for=None) -> list[dict]:
+    """OTP's connections with SŽ's times on the rail legs of a foreign feed's copy of its train (abroad.sz_leg). One
+    whose change those times break, or that SŽ's own listing already gives, goes; its walks move with its rides. One
+    riding a copy of a train SŽ cancels goes too, as does one that stays on the copy (abroad) over a stretch SŽ's
+    train does by bus (`plan_for`, as in build_journeys): the copy has no replacement of its own."""
+    def rides(node: dict) -> tuple:
+        return tuple(((l.get('trip') or {}).get('gtfsId'), _ts(l['start']['scheduledTime'])) for l in node['legs'] if l.get('transitLeg'))
+
+    def gone(leg: dict, moved: dict) -> bool:
+        ride = abroad.sz_ride(leg) if leg.get('transitLeg') else None
+        if not ride or ride['cancelled']:
+            return bool(ride)
+        if plan_for is None or (moved.get('trip') or {}).get('gtfsId') == ride['tripId']:  # SŽ's trip: journey_legs rides the bus
+            return False
+        sz_part = {'tripId': ride['tripId'], 'mode': 'rail', 'origin': {'name': ride['from']}, 'destination': {'name': ride['to']},
+                   'scheduledDeparture': moved['start']['scheduledTime']}
+        return journey_legs.replaced(sz_part, {'tripStart': ride['tripStart']}, plan_for)
+
+    out = []
+    for edge in edges:
+        raw = edge['node'].get('legs') or []
+        legs = [abroad.sz_leg(l) if l.get('transitLeg') and _leg_mode(l) == 'rail' else l for l in raw]
+        if any(gone(l, m) for l, m in zip(raw, legs)):
+            out.append(None)
+        else:
+            out.append(edge if all(a is b for a, b in zip(raw, legs)) else _rewalked(edge, legs))
+    seen = {rides(e['node']) for e, was in zip(out, edges) if e is was and e['node'].get('legs')}
+    kept = []
+    for edge, was in zip(out, edges):
+        if edge is None or (edge is not was and rides(edge['node']) in seen):
+            continue
+        if edge is not was:
+            seen.add(rides(edge['node']))
+        kept.append(edge)
+    return kept
+
+
+def _rewalked(edge: dict, legs: list[dict]) -> Optional[dict]:
+    """`edge` with `legs`, each walk moved to just before the ride after it or just after the one before it; None when a
+    ride now leaves before the one before it (and the walk between) is done."""
+    def moved(leg: dict, start: float) -> dict:
+        by = start - _ts(leg['start']['scheduledTime'])
+        return {**leg, **{k: {**leg[k], 'scheduledTime': _shift(leg[k]['scheduledTime'], by)} for k in ('start', 'end')}}
+
+    out = list(legs)
+    rides = [i for i, l in enumerate(out) if l.get('transitLeg')]
+    for i in range(rides[0] - 1, -1, -1):  # to the first ride: leave in time for it
+        length = _ts(out[i]['end']['scheduledTime']) - _ts(out[i]['start']['scheduledTime'])
+        if _ts(out[i]['end']['scheduledTime']) > _ts(out[i + 1]['start']['scheduledTime']):
+            out[i] = moved(out[i], _ts(out[i + 1]['start']['scheduledTime']) - length)
+    for i in range(rides[0] + 1, len(out)):
+        done = _ts(out[i - 1]['end']['scheduledTime'])
+        if _ts(out[i]['start']['scheduledTime']) < done:
+            if out[i].get('transitLeg'):
+                return None
+            out[i] = moved(out[i], done)
+    return {**edge, 'node': {**edge['node'], 'legs': out}}
+
+
 def build_journeys(data: dict, req: dict, alerts: list[dict], plan_for=None) -> list[dict]:
     """`plan_for(when)`: the replacement plan of the service day at `when` (scheduled.plan_at); with it,
     train legs over a stretch a bus replaces that day ride the bus there (journey_legs.py)."""
@@ -1139,7 +1198,7 @@ def build_journeys(data: dict, req: dict, alerts: list[dict], plan_for=None) -> 
     from_site, to_site = site_stops(req['origin']), site_stops(req['destination'])
     from . import trainlive
     updates = trainlive.trip_updates()
-    for edge in (data.get('planConnection') or {}).get('edges') or []:
+    for edge in sz_times((data.get('planConnection') or {}).get('edges') or [], plan_for):
         node = edge['node']
         raw = node.get('legs') or []
         if not raw:

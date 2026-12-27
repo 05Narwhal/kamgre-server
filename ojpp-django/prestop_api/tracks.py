@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Optional
 from zoneinfo import ZoneInfo
 
+from .sz import timetable_start
 from .upstream import Mirrors, UpstreamError
 
 logger = logging.getLogger(__name__)
@@ -41,6 +42,18 @@ def usual_file() -> Path:
     from django.conf import settings
     path = getattr(settings, 'PRESTOP_SZ_USUAL_TRACKS_FILE', '')
     return Path(path) if path else USUAL
+
+
+def _of_this_timetable(path: Path, start: str) -> Optional[tuple[dict, dict]]:
+    """(usual, common) tracks of a usual-track file, unless it was built from days before `start` (the current
+    timetable's first day): those say little now."""
+    try:
+        loaded = json.loads(path.read_text(encoding='utf-8'))
+        if str(loaded.get('from') or start) < start:
+            return None
+        return loaded.get('trains') or {}, loaded.get('common') or {}
+    except (OSError, ValueError, AttributeError):
+        return None
 
 
 def _readable_usual() -> Path:
@@ -116,17 +129,14 @@ class Tracks:
             return self._usual['value']
         try:
             source = _readable_usual()
-            stamp = (str(source), source.stat().st_mtime)
+            start = timetable_start(datetime.now(LOCAL).date()).isoformat()
+            stamp = (str(source), source.stat().st_mtime, start)
         except OSError:
             return {}
         with self._lock:
             self._usual['checked'] = time.monotonic()
             if self._usual['stamp'] != stamp:
-                try:
-                    loaded = json.loads(source.read_text(encoding='utf-8'))
-                    value, common = loaded.get('trains') or {}, loaded.get('common') or {}
-                except (OSError, ValueError, AttributeError):
-                    value, common = {}, {}
+                value, common = _of_this_timetable(source, start) or _of_this_timetable(USUAL, start) or ({}, {})
                 self._usual.update(stamp=stamp, value=value, common=common)
             return self._usual['value']
 

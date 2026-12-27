@@ -1,6 +1,7 @@
 """SŽ's live sources (sz.py): derp-si's sz-platform-scraper under two host names, then modra.ninja, tried in order with
 the one that answered last first, so no single upstream takes live trains away (2026-10-26: modra.ninja died)."""
 import json
+from datetime import date
 from pathlib import Path
 from unittest import mock
 
@@ -177,7 +178,8 @@ class UsualTrackFileTests(SimpleTestCase):
         with tempfile.TemporaryDirectory() as d:
             target = Path(d) / 'sz_tracks.json'
             t = tracks.Tracks()
-            with self.settings(PRESTOP_SZ_USUAL_TRACKS_FILE=str(target)):
+            with self.settings(PRESTOP_SZ_USUAL_TRACKS_FILE=str(target)), \
+                    mock.patch.object(tracks, 'timetable_start', return_value=date.min):  # whatever year the app's copy is of
                 self.assertEqual(tracks.usual_file(), target)
                 self.assertEqual(t.usual(), json.loads(tracks.USUAL.read_text(encoding='utf-8'))['trains'])
                 target.write_text(json.dumps({'trains': {'1897': {'IJPP:1': '2'}}}), encoding='utf-8')

@@ -1,7 +1,7 @@
 """Each SŽ train's usual track at each station, from the track scraper's history, into data/sz_tracks.json, or
 PRESTOP_SZ_USUAL_TRACKS_FILE when set (see tracks.usual_file; the server's night window rebuilds it on Sundays).
 
-    manage.py sz_tracks              # the last 60 days
+    manage.py sz_tracks              # the last 60 days, none before this timetable started
     manage.py sz_tracks --days 120
 
 Days the scraper has nothing for (its source was down) are skipped. The app's copy is checked in: re-run it
@@ -16,6 +16,7 @@ from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 
 from prestop_api import tracks
+from prestop_api.sz import timetable_start
 from prestop_api.upstream import USER_AGENT, url_list
 
 
@@ -31,7 +32,9 @@ class Command(BaseCommand):
         if not urls:
             raise CommandError('No track scraper URL (PRESTOP_SZ_TRACKS_URL).')
         rows, used = [], []
-        for back in range(days, 0, -1):
+        # Never a day of an earlier timetable: SŽ moves trains to other tracks with it (Ljubljana, 13 Dec 2026).
+        start = timetable_start(date.today() - timedelta(days=1))
+        for back in range(min(days, (date.today() - start).days), 0, -1):
             day = (date.today() - timedelta(days=back)).isoformat()
             found = None
             for url in list(urls):  # the scraper's host names in turn; the one that answered stays first

@@ -764,6 +764,7 @@ def _member_board(stop_id: str, kind: str, start: int, alert_list: list[dict], d
             shown = [st for st in shown if (((st.get('trip') or {}).get('route') or {}).get('gtfsId')) in beyond]
         rows = mapping.build_board(stop_id, shown, kind, alert_list, live, updates, noted if drops is not None else None,
                                    foreign=beyond is not None)
+        rows = _without_copies(rows, kind, noted if drops is not None else None)
         kept = [r for r in rows if (r['effectiveAt'] or r['scheduledAt']) >= mapping.iso(start)] if back else rows
         if len(page) < n or len(kept) >= BOARD_MAX:
             break
@@ -777,6 +778,37 @@ def _member_board(stop_id: str, kind: str, start: int, alert_list: list[dict], d
     # A train with nothing of its own: the delay of the train whose set it is (H8); a train whose set goes on as
     # another: "continues as" (I12).
     return trainlive.stay_rows(trainlive.carried_rows(kept))
+
+
+def _without_copies(rows: list[dict], kind: str, drops: Optional[list]) -> list[dict]:
+    """`rows` without a foreign feed's copy of a train SŽ's own row stands for (abroad.listed_by_sz); the copy that
+    stays where SŽ's train ends or starts reads SŽ's time. Another date's trains are loaded first (today's never
+    waits), so its copies are known."""
+    copies = [(r, _row_day(r)) for r in rows if r.get('mode') == 'rail' and 'INTL' in (r.get('tripId') or '')]
+    if not copies:
+        return rows
+    from . import scheduled
+    for day in {day for _, day in copies}:
+        try:
+            scheduled.plan_at(datetime(day.year, day.month, day.day, 12, tzinfo=ZoneInfo('Europe/Ljubljana')).timestamp(), wait=6)
+        except UpstreamError as e:
+            logger.warning('Copies of SŽ trains unknown on %s: %r', day, e)
+    names = stop_names()
+    gone, moved = set(), {}
+    for row, _ in copies:
+        day = row['id'].partition('@')[2].split('/')[0]
+        if not day.isdigit():
+            continue
+        name = names.get(row.get('stopId'))
+        if abroad.listed_by_sz(row['tripId'], int(day), name, kind):
+            gone.add(id(row))
+        elif (at := abroad.sz_time(row['tripId'], int(day), name, kind)) is not None:
+            by = at - datetime.fromisoformat(row['scheduledAt'].replace('Z', '+00:00')).timestamp()
+            effective = row.get('effectiveAt')
+            moved[id(row)] = {**row, 'scheduledAt': mapping.iso(at), 'effectiveAt': mapping.iso(
+                datetime.fromisoformat(effective.replace('Z', '+00:00')).timestamp() + by) if effective else None}
+    coverage.note(drops, 'same run from another stop or feed', *(r for r in rows if id(r) in gone))
+    return [moved.get(id(r), r) for r in rows if id(r) not in gone]
 
 
 _late: tuple = (None, {})  # the trip updates last indexed, and their index (mapping.late_by_stop)

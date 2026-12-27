@@ -14,6 +14,7 @@ import logging
 import re
 import threading
 import time
+from datetime import date, timedelta
 from typing import Any, Callable, Optional
 
 from .mapping import fold
@@ -25,6 +26,17 @@ POLL = 20            # s between polls while the feed works
 FRESH = 180          # s a train's report stays usable
 BACKOFF = (30, 600)  # s, doubling while the feed fails
 CATEGORY = re.compile(r'^([A-Za-zŠŽČšžč]+)\s*(\d+)$')
+
+
+def timetable_start(day: date) -> date:
+    """The first day of the SŽ timetable `day` is in: a new one starts on the Sunday after the second Saturday of
+    December, and a train number or its track says little about the one before."""
+    for year in (day.year, day.year - 1):
+        december = date(year, 12, 1)
+        start = december + timedelta(days=(5 - december.weekday()) % 7 + 8)
+        if day >= start:
+            break
+    return start
 
 
 def train_parts(route_name: str) -> tuple[Optional[str], Optional[str]]:
