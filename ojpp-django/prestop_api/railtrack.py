@@ -120,27 +120,36 @@ class Track:
 
     def way(self, a: int, b: int, limit: float) -> list[int] | None:
         """The track points from `a` to `b` along the track (A*), or None when that is longer than `limit` metres."""
-        goal = self.xy[b]
-        h = lambda i: math.dist(self.xy[i], goal)  # noqa: E731
-        best = {a: 0.0}
+        return self._search({a: 0.0}, {b: 0.0}, self.xy[b], limit)
+
+    def _search(self, starts: dict, goals: dict, to: tuple, limit: float) -> list[int] | None:
+        """A* from any of `starts` to any of `goals` (point -> what choosing it costs) towards `to`."""
+        h = lambda i: math.dist(self.xy[i], to)  # noqa: E731
+        best = dict(starts)
         came: dict[int, int] = {}
-        queue = [(h(a), 0.0, a)]
+        queue = [(cost + h(i), cost, i) for i, cost in starts.items()]
+        heapq.heapify(queue)
+        found = None  # (cost with the goal's, goal)
         while queue:
-            _, cost, i = heapq.heappop(queue)
-            if i == b:
-                path = [b]
-                while path[-1] != a:
-                    path.append(came[path[-1]])
-                return path[::-1]
+            guess, cost, i = heapq.heappop(queue)
+            if found and guess >= found[0]:
+                break
             if cost > best.get(i, math.inf):
                 continue
+            if i in goals and (not found or cost + goals[i] < found[0]):
+                found = (cost + goals[i], i)
             for j, d in self.links[i]:
                 c = cost + d
                 if c < best.get(j, math.inf) and c + h(j) <= limit:
                     best[j] = c
                     came[j] = i
                     heapq.heappush(queue, (c + h(j), c, j))
-        return None
+        if not found:
+            return None
+        path = [found[1]]
+        while path[-1] in came:
+            path.append(came[path[-1]])
+        return path[::-1]
 
     def lies(self, coords: list) -> bool:
         """`coords` are on the track all the way."""
@@ -149,10 +158,12 @@ class Track:
     def between(self, a: list, b: list, length: float | None = None) -> list | None:
         """The way along the track from the station at `a` to the one at `b`; None when either has no track within END
         or the way is longer than DETOUR allows (of `length`, the straight line when not given)."""
-        i, j = self.nearest(*_xy(a), END), self.nearest(*_xy(b), END)
-        if i is None or j is None:
+        # Any track of the station, the nearer the better: its one nearest point may be a siding's end, or the track
+        # the way would have to turn back from.
+        starts, goals = ({i: 2 * math.dist(self.xy[i], q) for i in self._around(*q, END)} for q in (_xy(a), _xy(b)))
+        if not starts or not goals:
             return None
-        path = self.way(i, j, DETOUR * (length or geometry.distance(a, b)) + SLACK)
+        path = self._search(starts, goals, _xy(b), DETOUR * (length or geometry.distance(a, b)) + SLACK)
         return None if path is None or len(path) < 2 else [self.points[k] for k in path]
 
     def _straighten(self, coords: list) -> list:

@@ -65,13 +65,12 @@ def _spacing(shape: list) -> float:
 def merge(shapes: list[list], index: dict | None = None, wander=WANDER, min_length: float = MIN_LENGTH) -> list[list]:
     """Lines covering `shapes` once: each shape adds only what lies off the lines kept so far (`index`, which it adds
     to), joined to them where it leaves and comes back. The most detailed shapes go first, so the lines follow them.
-    `wander`: metres, or a function of the shape that gives them."""
+    `wander`: metres, or a function that gives them for one stretch off the lines."""
     index = {} if index is None else index
     out = []
     for shape in sorted(shapes, key=_spacing):
         points = geometry.densify(shape, STEP)
         local = [(p[0] * _KX, p[1] * geometry.KY) for p in points]
-        stray = wander(shape) if callable(wander) else wander
         off = [not _near(index, x, y) for x, y in local]
         kept = []
         i = 0
@@ -83,8 +82,9 @@ def merge(shapes: list[list], index: dict | None = None, wander=WANDER, min_leng
             while j + 1 < len(points) and off[j + 1]:
                 j += 1
             joined = i > 0 and j + 1 < len(points)
-            away = any(not _near(index, *local[k], stray) for k in range(i, j + 1))
             run = points[i:j + 1]
+            stray = wander(run) if callable(wander) else wander
+            away = any(not _near(index, *local[k], stray) for k in range(i, j + 1))
             if away and (joined or geometry.cumulative(run)[-1] >= min_length):
                 # Where it leaves or rejoins a kept line, it starts from that line, so no gap shows at a junction.
                 before = [_nearest(index, *local[i - 1])] if i > 0 else []
@@ -273,9 +273,10 @@ def _load() -> list[dict]:
             legs[key] = line and follow(line)
         return legs[key]
 
-    def wander(shape: list) -> float:
-        # A thinned shape that the track took up again is as good as a detailed one, and hides no branch.
-        return WANDER if loaded().lies(shape) else THINNED_WANDER
+    def wander(run: list) -> float:
+        # A stretch of a thinned shape that lies on the track is a line of its own, not a corner cut: the Zimmerberg
+        # tunnel runs within 1.5 km of the lake line.
+        return WANDER if loaded().lies(run) else THINNED_WANDER
 
     def along(add):
         return lambda parts, index: add([follow(part) for part in parts], index)
