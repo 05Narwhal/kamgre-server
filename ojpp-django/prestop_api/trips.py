@@ -15,7 +15,7 @@ from typing import Optional
 from zoneinfo import ZoneInfo
 
 from . import abroad, closures, mapping, platforms, railtrack, roads, stopfix, stopgroups, supplement, tracks
-from .geometry import MAX_POINTS, SHAPE_POINTS, cumulative, simplify, slice_between, stop_distances, trim_spurs  # noqa: F401
+from .geometry import MAX_POINTS, SHAPE_POINTS, cumulative, mend, simplify, slice_between, stop_distances, trim_spurs  # noqa: F401
 from .upstream import UpstreamError, otp
 
 logger = logging.getLogger(__name__)
@@ -99,8 +99,8 @@ def road_shape(raw: list, stops: list[dict], mode: str, deadline: Optional[float
     if mode == 'bus':
         raw, complete = roads.repair_in_bays(raw, stops, deadline, road_only=replacement, from_bay=from_bay)
     elif mode == 'rail':
-        raw = trim_spurs(raw)  # no sideways step onto the station's point (geometry.trim_spurs)
         from . import raillines
+        raw = mend(trim_spurs(raw), stops, railtrack.between)  # no sideways step onto a station's point, no leg elsewhere
         if len(raw) <= raillines.SPARSE * len(stops):  # no shape, or only its stops joined: station to station
             raw = raillines.shape_from_others(stops, railtrack.between) or raw
     if len(raw) < 2:

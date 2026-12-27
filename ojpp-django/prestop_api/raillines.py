@@ -178,6 +178,7 @@ def _load_shapes() -> dict[str, dict]:
         for p in route.get('patterns') or []:
             stops = p.get('stops') or []
             coords = geometry.trim_spurs(mapping.decode_polyline((p.get('patternGeometry') or {}).get('points') or ''))
+            coords = geometry.mend(coords, stops, railtrack.between)
             if len(coords) < 2:
                 coords = [[s['lon'], s['lat']] for s in stops]
             if len(coords) < 2:

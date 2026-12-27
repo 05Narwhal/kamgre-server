@@ -17,7 +17,7 @@ import time
 from datetime import date, datetime, timedelta
 from typing import Optional
 
-from . import abroad, closures, geometry, mapping, roads, sz, sztimetables, tracks, trainlive, usual_sets, zamudil
+from . import abroad, closures, geometry, mapping, railtrack, roads, sz, sztimetables, tracks, trainlive, usual_sets, zamudil
 from . import replacement as replaced_by
 from .trips import service_day
 from .upstream import Cached, otp
@@ -60,7 +60,7 @@ def _load_shapes() -> dict[str, dict]:
             stops = p.get('stops') or []
             coords = mapping.decode_polyline((p.get('patternGeometry') or {}).get('points') or '')
             if n < rail:
-                coords = geometry.trim_spurs(coords)
+                coords = geometry.mend(geometry.trim_spurs(coords), stops, railtrack.between)
             if len(coords) < 2:
                 coords = [[s['lon'], s['lat']] for s in stops]
             if len(coords) < 2:

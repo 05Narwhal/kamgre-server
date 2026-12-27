@@ -81,3 +81,37 @@ class KinkTests(SimpleTestCase):
         # A reversal (out and back on one track) is a turn of the route, not a kink.
         reversal = [east(0, 0), east(30, 0), east(60, 0), east(30, 0.5), east(0, 0.5)]
         self.assertEqual(geometry.smooth_kinks(reversal), reversal)
+
+
+def at(x, y=0.0):
+    lon, lat = east(x, y)
+    return {'lon': lon, 'lat': lat}
+
+
+class MendTests(SimpleTestCase):
+    """RG 1897: from Borovnica to Ljubljana, 19 km apart, the feed files 388 km through Italy."""
+
+    STOPS = [at(0), at(10_000), at(29_000)]
+    GOOD = [east(x) for x in range(0, 10_001, 500)]
+    AWAY = [east(10_000), east(10_000, -100_000), east(29_000, -100_000), east(29_000)]
+
+    def test_a_leg_that_leaves_for_elsewhere_is_joined_straight(self):
+        mended = geometry.mend(self.GOOD + self.AWAY[1:], self.STOPS)
+        self.assertLess(geometry.cumulative(mended)[-1], 29_100)
+        self.assertEqual(mended[:len(self.GOOD)], self.GOOD)
+        self.assertEqual(mended[-1], east(29_000))
+
+    def test_or_taken_the_way_given(self):
+        round_ = [east(10_000), east(20_000, 2000), east(29_000)]
+        mended = geometry.mend(self.GOOD + self.AWAY[1:], self.STOPS, lambda a, b: round_)
+        self.assertIn(east(20_000, 2000), mended)
+
+    def test_a_winding_mountain_leg_stays(self):
+        # The Semmering runs about twice the straight line between its ends.
+        line = [east(0), east(0, 6000), east(10_000, 6000), east(10_000)]
+        self.assertIs(geometry.mend(line, [at(0), at(10_000)]), line)
+
+    def test_stops_without_a_place_and_a_bare_line_are_left_alone(self):
+        line = self.GOOD + self.AWAY[1:]
+        self.assertIs(geometry.mend(line, [{'name': 'a'}, {'name': 'b'}]), line)
+        self.assertEqual(geometry.mend(line[:2], self.STOPS), line[:2])
