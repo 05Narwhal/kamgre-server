@@ -149,12 +149,13 @@ def rewrite(legs: list[dict], meta: list[dict], plan_for: PlanFor,
             out_meta.append(m)
             continue
         shift_after = 0.0
-        timed = timetable_ride(legs, n, plan_for, road, m)
+        came, goes = _same_train(meta, n, n - 1), _same_train(meta, n, n + 1)
+        timed = timetable_ride(legs, n, plan_for, road, m, came, goes)
         if timed is not None:
             pieces = timed
         else:
             pieces = _split(leg, m, plan_for, road) if leg['mode'] == 'rail' and leg.get('tripId') else None
-            if pieces and not _connects(pieces, legs[n - 1] if n else None, legs[n + 1] if n + 1 < len(legs) else None):
+            if pieces and not _connects(pieces, legs[n - 1] if n else None, legs[n + 1] if n + 1 < len(legs) else None, came, goes):
                 pieces = None
         if not pieces:
             if replaced(leg, m, plan_for):
@@ -169,6 +170,9 @@ def rewrite(legs: list[dict], meta: list[dict], plan_for: PlanFor,
         if timed and _deadline(legs, n) is None:
             shift_after = _ts(pieces[-1]['effectiveArrival']) - _ts(leg['effectiveArrival'])
         for k, piece in enumerate(pieces):
+            if k and piece['mode'] == 'rail':  # boarded further on: the leg's track was at the station it started from
+                piece.pop('platform', None)
+                piece.pop('platformUsual', None)
             out.append(piece)
             # A held change: SŽ holds the bus for the train and the train for the bus (rated, not counted; build_journeys).
             # Two of a train's buses meeting is a change like any other.
@@ -275,28 +279,35 @@ def _shift(leg: dict, seconds: float) -> dict:
                       for k in ('scheduledDeparture', 'scheduledArrival', 'effectiveDeparture', 'effectiveArrival')}}
 
 
-def _ready(legs: list[dict], n: int) -> Optional[float]:
+def _same_train(meta: list[dict], n: int, k: int) -> bool:
+    """Leg `k` beside leg `n` is the same train, cut at the border by journeys.sz_times (abroad.sz_parts). The two are
+    held to each other by the timetable: the part abroad has no live time, so a train a minute off would miss itself."""
+    return 0 <= k < len(meta) and bool(meta[n].get('cut')) and meta[k].get('cut') == meta[n]['cut']
+
+
+def _ready(legs: list[dict], n: int, timetabled: bool = False) -> Optional[float]:
     """When the rider can board leg `n`: the ride before it arrives, plus the walks between; None when only walks
-    come before (they can start earlier)."""
+    come before (they can start earlier). `timetabled`: by that ride's timetable (_same_train)."""
     walked = 0.0
     for prev in reversed(legs[:n]):
         if prev['mode'] != 'walk':
-            return _ts(prev['effectiveArrival']) + walked
+            return _ts(prev['scheduledArrival' if timetabled else 'effectiveArrival']) + walked
         walked += _ts(prev['effectiveArrival']) - _ts(prev['effectiveDeparture'])
     return None
 
 
-def _deadline(legs: list[dict], n: int) -> Optional[float]:
-    """When leg `n` must have arrived to make the next ride; None when only walks follow."""
+def _deadline(legs: list[dict], n: int, timetabled: bool = False) -> Optional[float]:
+    """When leg `n` must have arrived to make the next ride; None when only walks follow. `timetabled`: as in _ready."""
     walked = 0.0
     for nxt in legs[n + 1:]:
         if nxt['mode'] != 'walk':
-            return _ts(nxt['effectiveDeparture']) - walked
+            return _ts(nxt['scheduledDeparture' if timetabled else 'effectiveDeparture']) - walked
         walked += _ts(nxt['effectiveArrival']) - _ts(nxt['effectiveDeparture'])
     return None
 
 
-def timetable_ride(legs: list[dict], n: int, plan_for: PlanFor, road, m: Optional[dict] = None) -> Optional[list[dict]]:
+def timetable_ride(legs: list[dict], n: int, plan_for: PlanFor, road, m: Optional[dict] = None, came: bool = False,
+                   goes: bool = False) -> Optional[list[dict]]:
     """Leg `n` on the buses of SŽ's replacement timetable that day, or None when none concerns it. A train leg over
     a stretch they replace rides, from where it boards to where it alights, the bus or chain of the train's buses
     (and train stretches that still run) arriving first: Ljubljana - Jesenice on 318 is bus 318/1, Ljubljana -
@@ -308,7 +319,7 @@ def timetable_ride(legs: list[dict], n: int, plan_for: PlanFor, road, m: Optiona
     plan = _plan_of(leg, m, plan_for)
     if not plan:
         return None
-    ready, deadline = _ready(legs, n), _deadline(legs, n)
+    ready, deadline = _ready(legs, n, came), _deadline(legs, n, goes)
     instead = (plan.get('suppressed') or {}).get(leg['tripId'])
     if leg.get('replacement') and instead:
         bus = plan['by_id'].get(instead)
@@ -332,7 +343,7 @@ def timetable_ride(legs: list[dict], n: int, plan_for: PlanFor, road, m: Optiona
     if not any(a < end and b > start for a, b, s in crossed if (buses.get(s['busTripId']) or {}).get('source') == 'timetable'):
         return None
     path = _fastest(train, start, end, [b for b in buses.values() if b], {i for a, b, _ in crossed for i in range(a, b)},
-                    ready, deadline)
+                    ready, deadline, came, goes)
     if not path:
         return []
     pieces = []
@@ -346,26 +357,32 @@ MAX_PIECES = 4
 
 
 def _fastest(train: dict, start: int, end: int, buses: list[dict], replaced: set[int], ready: Optional[float],
-             deadline: Optional[float]) -> Optional[list[tuple]]:
+             deadline: Optional[float], came: bool = False, goes: bool = False) -> Optional[list[tuple]]:
     """The ride from the train's stop `start` to `end` arriving first (then leaving last, then with the fewest
     pieces), on the train where it runs (hop i → i+1 not in `replaced`) and on `buses`: [('train', i, j) |
-    ('bus', bus, p, q)], or None."""
+    ('bus', bus, p, q)], or None. `came` / `goes`: `ready` / `deadline` is this train itself (_same_train), so the
+    first piece leaves / the last arrives by its timetable."""
     train_keys = [sz.station_key(s.get('name') or '') for s in train['stops']]
     target = train_keys[end]
     stretch = set(train_keys[start:end + 1])
     bus_keys = [[sz.station_key(s.get('name') or '') for s in b.get('stations') or b['stops']] for b in buses]
     best: list = [None, None]  # score, path
 
+    def departs(run: dict, i: int, path: list[tuple]) -> float:
+        return (run.get('scheduledDepartures') or run['departures'])[i] if came and not path else run['departures'][i]
+
     def offer(path: list[tuple], arrive: float, leave: float):
         score = (arrive, -leave, len(path))
-        if (deadline is None or arrive <= deadline) and (best[0] is None or score < best[0]):
+        run, i = (train, path[-1][2]) if path[-1][0] == 'train' else (path[-1][1], path[-1][3])
+        by = (run.get('scheduledArrivals') or run['arrivals'])[i] if goes else arrive
+        if (deadline is None or by <= deadline) and (best[0] is None or score < best[0]):
             best[0], best[1] = score, list(path)
 
     def search(key: str, at: Optional[float], path: list[tuple], seen: set[str], leave: Optional[float]):
         if len(path) >= MAX_PIECES:
             return
         for i in (i for i in range(start, end) if train_keys[i] == key):
-            if at is not None and train['departures'][i] < at:
+            if at is not None and departs(train, i, path) < at:
                 continue
             for j in range(i + 1, end + 1):
                 if j - 1 in replaced:
@@ -374,7 +391,7 @@ def _fastest(train: dict, start: int, end: int, buses: list[dict], replaced: set
                 go(train_keys[j], train['arrivals'][j], path + [ride], seen, train['departures'][i] if leave is None else leave)
         for bus, keys in zip(buses, bus_keys):
             for p in (p for p in range(len(keys) - 1) if keys[p] == key):
-                if at is not None and bus['departures'][p] < at:
+                if at is not None and departs(bus, p, path) < at:
                     continue
                 for q in range(p + 1, len(keys)):
                     if keys[q] in stretch:
@@ -414,12 +431,17 @@ def _bus_ride(leg: dict, bus: dict, p: int, q: int, road: Callable[[list[dict]],
     return _own_bay(piece, part[0])
 
 
-def _connects(pieces: list[dict], before: Optional[dict], after: Optional[dict]) -> bool:
-    """The pieces run in order and still meet the legs around them (a real bus has its own times)."""
+def _connects(pieces: list[dict], before: Optional[dict], after: Optional[dict], came: bool = False, goes: bool = False) -> bool:
+    """The pieces run in order and still meet the legs around them (a real bus has its own times). `came` / `goes`:
+    that leg is this train itself (_same_train), met by the timetable."""
     ends = [(_ts(p['effectiveDeparture']), _ts(p['effectiveArrival'])) for p in pieces]
     in_order = all(d <= a for d, a in ends) and all(ends[i][1] <= ends[i + 1][0] + 60 for i in range(len(ends) - 1))
-    first_ok = before is None or before['mode'] == 'walk' or _ts(before['effectiveArrival']) <= ends[0][0]
-    last_ok = after is None or after['mode'] == 'walk' or ends[-1][1] <= _ts(after['effectiveDeparture'])
+    def meets(a: dict, b: dict, timetabled: bool) -> bool:
+        clock = 'scheduled' if timetabled else 'effective'
+        return _ts(a[f'{clock}Arrival']) <= _ts(b[f'{clock}Departure'])
+
+    first_ok = before is None or before['mode'] == 'walk' or meets(before, pieces[0], came)
+    last_ok = after is None or after['mode'] == 'walk' or meets(pieces[-1], after, goes)
     return in_order and first_ok and last_ok
 
 

@@ -20,6 +20,7 @@ from functools import lru_cache
 from typing import Callable, Optional, Sequence, TypeVar
 from zoneinfo import ZoneInfo
 
+from . import geometry, mapping
 from .mapping import fold, iso, route_name as _route_name
 from .sz import station_key, train_parts
 
@@ -347,8 +348,8 @@ def _copy_of_leg(leg: dict) -> tuple[Optional[dict], int]:
 
 def sz_ride(leg: dict) -> Optional[dict]:
     """The part of a planner's leg on a foreign copy that is SŽ's train: {'tripId', 'from', 'to' (station names),
-    'tripStart', 'cancelled'}; None when the leg has none of it."""
-    info, _ = _copy_of_leg(leg)
+    'departs' (SŽ's time at 'from'), 'tripStart', 'cancelled'}; None when the leg has none of it."""
+    info, day = _copy_of_leg(leg)
     if not info:
         return None
     places = [leg['from'], *(leg.get('intermediatePlaces') or []), leg['to']]
@@ -357,15 +358,18 @@ def sz_ride(leg: dict) -> Optional[dict]:
     names = {_station(s): s.get('name') for s in info['stops']}
     start, end = (p['name'] if _station(p) in info['stations'] else names.get(info['ends'][i], p['name'])
                   for i, p in enumerate((leg['from'], leg['to'])))
-    return {'tripId': info['sz'], 'from': start, 'to': end, 'tripStart': info['first'], 'cancelled': info['cancelled']}
+    departs = datetime.fromtimestamp(day + info['stations'][station_key(start)][1], LOCAL).isoformat()
+    return {'tripId': info['sz'], 'from': start, 'to': end, 'departs': departs, 'tripStart': info['first'], 'cancelled': info['cancelled']}
 
 
 def sz_leg(leg: dict) -> dict:
     """A planner's rail leg on a foreign copy (OTP's `planConnection`) with SŽ's times at its stations in Slovenia;
     ridden wholly within SŽ's train it is SŽ's trip, with that trip's stops."""
     info, day = _copy_of_leg(leg)
-    if not info:
-        return leg
+    return _sz_leg(leg, info, day) if info else leg
+
+
+def _sz_leg(leg: dict, info: dict, day: int) -> dict:
     out = {**leg}
     for end, place, i in (('start', 'from', 1), ('end', 'to', 0)):
         times = info['stations'].get(_station(leg[place]))
@@ -390,6 +394,53 @@ def sz_leg(leg: dict) -> dict:
 
 def _moved(stamp: str, seconds: float) -> str:
     return (datetime.fromisoformat(stamp) + timedelta(seconds=round(seconds))).isoformat()
+
+
+def sz_parts(leg: dict) -> Optional[list[dict]]:
+    """A planner's leg on a foreign copy that rides on past SŽ's train, cut at SŽ's end stations: the copy up to the
+    first, SŽ's trip (sz_leg), the copy from the last, so a bus that runs part of SŽ's stretch can be put in
+    (journeys.sz_times). Each part has its own stops and stretch of the line, SŽ's time at the border and none of
+    another part's estimate; `_cut` marks them as one train's. None: nothing to cut off, the leg does not call at the
+    border station, SŽ has no one trip between its two ends there, or the times would run backwards."""
+    info, day = _copy_of_leg(leg)
+    if not info:
+        return None
+    places = [leg['from'], *(leg.get('intermediatePlaces') or []), leg['to']]
+    keys = [_station(p) for p in places]
+    at = [i for i, key in enumerate(keys) if key in info['stations']]
+    last = len(places) - 1
+    if not at:
+        return None
+    a, b = at[0], at[-1]
+    if a >= b or (a, b) == (0, last) or (a and keys[a] != info['ends'][0]) or (b < last and keys[b] != info['ends'][1]):
+        return None
+
+    def border(end: str, i: int, departing: bool) -> dict:
+        stamp = leg[end]['scheduledTime']
+        sz_at = day + info['stations'][keys[i]][1 if departing else 0]
+        return {'scheduledTime': _moved(stamp, sz_at - datetime.fromisoformat(stamp).timestamp()), 'estimated': None}
+
+    coords = mapping.decode_polyline((leg.get('legGeometry') or {}).get('points') or '')
+    along = geometry.stop_distances(coords, places)
+    cum = geometry.cumulative(coords)
+    spans = [(i, j) for i, j in ((0, a), (a, b), (b, last)) if i < j]
+    parts = []
+    for i, j in spans:
+        part = {
+            **leg, '_cut': leg['trip']['gtfsId'], 'from': places[i], 'to': places[j], 'intermediatePlaces': places[i + 1:j],
+            'start': border('start', i, True) if i else leg['start'], 'end': border('end', j, False) if j < last else leg['end'],
+            'legGeometry': {'points': mapping.encode_polyline(geometry.slice_between(coords, cum, along[i], along[j])) if coords else ''},
+        }
+        if parts:
+            part['interlineWithPreviousLeg'] = False
+        if (i, j) == (a, b):
+            part = _sz_leg(part, info, day)
+            if part['trip']['gtfsId'] != info['sz']:
+                return None
+        part['duration'] = (datetime.fromisoformat(part['end']['scheduledTime']) - datetime.fromisoformat(part['start']['scheduledTime'])).total_seconds()
+        parts.append(part)
+    times = [datetime.fromisoformat(p[end]['scheduledTime']) for p in parts for end in ('start', 'end')]
+    return None if any(later < earlier for earlier, later in zip(times, times[1:])) else parts
 
 
 def legs_of(route_name: Optional[str], trips: Sequence[dict]) -> list[dict]:

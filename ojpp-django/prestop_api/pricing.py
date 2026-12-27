@@ -16,6 +16,7 @@ from functools import lru_cache
 from typing import Optional
 
 from . import abroad, driving, geometry, sharing
+from .sz import train_parts
 from .sztimetables import holiday
 
 REGULATED = ('petrol', 'diesel')  # fuels with a government price (gov.si); LPG: the usual station price (goriva.si)
@@ -221,10 +222,19 @@ def price_journey(journey: dict, profile: Optional[dict], language: str = 'en') 
         leg['price'] = {'amountCents': cents, 'currency': 'EUR', 'basis': ' + '.join(parts), 'source': source['source'],
                         'sourceUrl': source['sourceUrl'], 'checked': checked}
 
+    # A train to or from abroad can ride part of the way at home by SŽ's bus: that is the same ride, the same fare.
+    number = lambda leg: train_parts(leg.get('replacesTrain') or leg.get('routeName') or '')[1]
+    foreign = {number(leg) for leg in legs if leg.get('mode') == 'rail' and system_of(leg) == 'unknown'} - {None}
+
+    def fare_system(leg):
+        found = system_of(leg)
+        by_train = leg.get('mode') == 'rail' or leg.get('replacement')
+        return 'unknown' if found == 'ijpp' and by_train and number(leg) in foreign else found
+
     # Intercity tickets: consecutive IJPP legs (walks between them do not break a ticket).
     groups, current = [], []
     for leg in legs:
-        system = system_of(leg)
+        system = fare_system(leg)
         if system == 'ijpp':
             current.append(leg)
         elif system is not None and current:
@@ -283,7 +293,7 @@ def price_journey(journey: dict, profile: Optional[dict], language: str = 'en') 
     # City buses: one fare, free changes within the window from the first boarding (none where a ticket is for one ride).
     windows: dict[str, tuple[float, str, int]] = {}
     for i, leg in enumerate(legs):
-        system = system_of(leg)
+        system = fare_system(leg)
         if system in (None, 'ijpp'):
             continue
         line = data['transit']['lines'].get(leg.get('routeId'))

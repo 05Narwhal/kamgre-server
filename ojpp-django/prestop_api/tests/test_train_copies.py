@@ -4,13 +4,16 @@ from unittest import mock
 
 from django.test import SimpleTestCase
 
-from prestop_api import abroad, journeys, mapping, scheduled, sources
+from prestop_api import abroad, journeys, mapping, pricing, scheduled, sources, trainlive
 
 DAY = 1_798_326_000  # 27 Dec 2026, local midnight
+WHERE = {'Villach Hauptbahnhof': (46.61, 13.85), 'Jesenice': (46.43, 14.05), 'Ljubljana Šiška': (46.07, 14.48),
+         'Ljubljana': (46.05, 14.51), 'Dobova': (45.89, 15.66), 'Zagreb': (45.80, 15.98)}
 
 
 def _stop(name):
-    return {'gtfsId': f'IJPP:{name}', 'name': name, 'lat': 46.0, 'lon': 14.5}
+    lat, lon = WHERE.get(name, (46.0, 14.5))
+    return {'gtfsId': f'IJPP:{name}', 'name': name, 'lat': lat, 'lon': lon}
 
 
 def _run(trip_id, name, *calls, agency='IJPP:1161', day=DAY, canceled=False):
@@ -28,6 +31,43 @@ def _sz():
 def _copy(*calls):
     return _run('IJPP:INTL-18', 'RG 18', *(calls or (('Ljubljana', '19:29'), ('Jesenice', '20:31'), ('Villach Hauptbahnhof', '21:22'))),
                 agency='IJPP:INTL-OBB')
+
+
+def _iso(t):
+    return datetime.fromtimestamp(DAY + int(t[:2]) * 3600 + int(t[3:]) * 60, journeys.LOCAL).isoformat()
+
+
+def _ride(trip_id, number, *calls):
+    """OTP's connection riding a foreign copy: `calls` are (station, 'HH:MM'), its line drawn through them."""
+    uic = {'Villach Hauptbahnhof': '81', 'Zagreb': '78'}  # the feed's international ids, their country first; 79: here
+    places = [{'name': s, 'lat': WHERE[s][0], 'lon': WHERE[s][1], 'stop': {'gtfsId': f'IJPP:INTL-{uic.get(s, "79")}{len(s):05}'}} for s, _ in calls]
+    first = int(calls[0][1][:2]) * 3600 + int(calls[0][1][3:]) * 60
+    leg = {'mode': 'RAIL', 'transitLeg': True, 'route': {'gtfsId': 'r', 'shortName': number, 'mode': 'RAIL'},
+           'trip': {'gtfsId': trip_id, 'departureStoptime': {'scheduledDeparture': first}},
+           'from': places[0], 'to': places[-1], 'intermediatePlaces': places[1:-1],
+           'start': {'scheduledTime': _iso(calls[0][1]), 'estimated': None}, 'end': {'scheduledTime': _iso(calls[-1][1]), 'estimated': None},
+           'legGeometry': {'points': mapping.encode_polyline([[p['lon'], p['lat']] for p in places])}}
+    return {'node': {'legs': [leg]}}
+
+
+def _late(train, seconds):
+    """`train` with live times `seconds` s off its timetable."""
+    return {**train, 'arrivals': [t + seconds for t in train['arrivals']], 'departures': [t + seconds for t in train['departures']],
+            'delays': [seconds] * len(train['delays'])}
+
+
+def _bus_plan(train, a, b, late=0, source=None):
+    """A day's plan where a bus runs SŽ's `train` from its stop `a` to `b`, arriving `late` s after the train would.
+    `source` 'timetable': a bus of SŽ's replacement timetable, else one guessed from a notice (the train's live times)."""
+    leaves, arrives = train['departures'][a:b + 1], [t + late for t in train['arrivals'][a:b + 1]]
+    timed = [t + late for t in train['scheduledArrivals'][a:b + 1]]
+    bus = {'id': 'IJPP:sub-bus', 'route': {'shortName': 'BUS 1', 'mode': 'BUS', 'gtfsId': 'IJPP:r-bus', 'agency': {'gtfsId': 'IJPP:1161'}},
+           'stops': train['stops'][a:b + 1], 'departures': leaves, 'arrivals': arrives,
+           'scheduledDepartures': train['scheduledDepartures'][a:b + 1], 'scheduledArrivals': timed,
+           'delays': [None] * len(leaves), 'synthetic': True, 'source': source, 'serviceDate': '20261227'}
+    section = {'start': leaves[0], 'end': arrives[-1], 'fromIndex': a, 'toIndex': b, 'busTripId': bus['id']}
+    return {'sections': {train['id']: [section]}, 'by_id': {bus['id']: bus}, 'trips': {train['id']: [train]}, 'synthetic': [bus],
+            'suppressed': {}, 'decided': {}}
 
 
 def _calls(trip):
@@ -172,3 +212,129 @@ class TrainCopies(SimpleTestCase):
         with mock.patch.dict(abroad._carriers, clear=True), mock.patch.dict(abroad._feed_ends, clear=True):
             abroad.learn(trips)
             self.assertEqual(abroad._carriers, {'40465': '415'})
+
+
+class CopyAroundABus(SimpleTestCase):
+    """A ride that stays on a foreign copy across a stretch SŽ does by bus (abroad.sz_parts)."""
+
+    def setUp(self):
+        for patch in (mock.patch.dict(abroad._copies, clear=True), mock.patch.object(trainlive, 'trip_updates', return_value={}),
+                      mock.patch.object(trainlive, 'live_bus', return_value=None),
+                      mock.patch.object(scheduled, 'road_shape_of', return_value=None),
+                      mock.patch.object(journeys.predictions, 'annotate'), mock.patch.object(journeys.predictions, 'note_pattern'),
+                      mock.patch.object(journeys.predictions, 'stay_info', return_value=None)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def journeys(self, edge, plan, plan_for=None):
+        leg = edge['node']['legs'][0]
+        ends = [{'name': p['name'], 'latitude': p['lat'], 'longitude': p['lon']} for p in (leg['from'], leg['to'])]
+        req = journeys.parse_request({'origin': ends[0], 'destination': ends[1], 'dateTime': _iso('08:00'), 'timeMode': 'departAt',
+                                      'modes': ['walk', 'rail']}, False)
+        return journeys.build_journeys({'planConnection': {'edges': [edge]}}, req, [], plan_for=plan_for or (lambda when: plan))
+
+    def assert_rides(self, journey, *expected):
+        at = lambda stamp: datetime.fromisoformat(stamp).astimezone(journeys.LOCAL).strftime('%H:%M')  # noqa: E731
+        self.assertEqual([(l['mode'], l['origin']['name'], at(l['scheduledDeparture']), l['destination']['name'], at(l['scheduledArrival']))
+                          for l in journey['legs'] if l['mode'] != 'walk'], list(expected))
+        self.assertEqual((journey['transferCount'], [t.get('held') for t in journey['transfers']]), (0, [True] * (len(expected) - 1)))
+
+    def test_boarding_in_slovenia_the_bus_goes_in_and_the_train_runs_on_abroad_as_one_ride(self):
+        sz = _sz()
+        abroad.own_runs([_copy(), sz])
+        edge = _ride('IJPP:INTL-18', 'RG 18', ('Ljubljana', '19:29'), ('Ljubljana Šiška', '19:33'), ('Jesenice', '20:31'),
+                     ('Villach Hauptbahnhof', '21:22'))
+        [journey] = self.journeys(edge, _bus_plan(sz, 0, 1))
+        self.assert_rides(journey, ('bus', 'Ljubljana', '19:35', 'Ljubljana Šiška', '19:38'),
+                          ('rail', 'Ljubljana Šiška', '19:38', 'Villach Hauptbahnhof', '21:22'))
+        train = journey['legs'][-1]
+        self.assertEqual((train['tripId'], *([round(v, 3) for v in train['geometry'][i]] for i in (0, -1))),
+                         ('IJPP:496504', [14.48, 46.07], [13.85, 46.61]))
+
+    def test_boarding_abroad_the_bus_takes_over_at_the_end(self):
+        sz = _run('IJPP:496499', 'RG 313', ('Jesenice', '11:00'), ('Ljubljana Šiška', '11:57'), ('Ljubljana', '12:00'))
+        calls = (('Villach Hauptbahnhof', '10:10'), ('Jesenice', '10:55'), ('Ljubljana Šiška', '11:55'), ('Ljubljana', '12:05'))
+        copy = _copy(*calls)
+        abroad.own_runs([{**copy, 'route': {**copy['route'], 'shortName': 'RG 313'}}, sz])
+        [journey] = self.journeys(_ride('IJPP:INTL-18', 'RG 313', *calls), _bus_plan(sz, 1, 2))
+        self.assert_rides(journey, ('rail', 'Villach Hauptbahnhof', '10:10', 'Ljubljana Šiška', '11:57'),
+                          ('bus', 'Ljubljana Šiška', '11:57', 'Ljubljana', '12:00'))
+
+    def test_across_slovenia_from_abroad_to_abroad(self):
+        sz = _run('IJPP:7', 'RG 18', ('Jesenice', '10:00'), ('Ljubljana Šiška', '11:00'), ('Dobova', '12:30'))
+        calls = (('Villach Hauptbahnhof', '09:00'), ('Jesenice', '09:55'), ('Ljubljana Šiška', '10:55'), ('Dobova', '12:25'), ('Zagreb', '13:10'))
+        abroad.own_runs([_copy(*calls), sz])
+        [journey] = self.journeys(_ride('IJPP:INTL-18', 'RG 18', *calls), _bus_plan(sz, 0, 1))
+        self.assert_rides(journey, ('rail', 'Villach Hauptbahnhof', '09:00', 'Jesenice', '10:00'),
+                          ('bus', 'Jesenice', '10:00', 'Ljubljana Šiška', '11:00'), ('rail', 'Ljubljana Šiška', '11:00', 'Zagreb', '13:10'))
+
+    def test_a_bus_up_to_the_border_is_a_change_to_the_train_there(self):
+        sz = _sz()
+        abroad.own_runs([_copy(), sz])
+        edge = _ride('IJPP:INTL-18', 'RG 18', ('Ljubljana', '19:29'), ('Ljubljana Šiška', '19:33'), ('Jesenice', '20:31'),
+                     ('Villach Hauptbahnhof', '21:22'))
+        [journey] = self.journeys(edge, _bus_plan(sz, 1, 2))
+        self.assert_rides(journey, ('rail', 'Ljubljana', '19:35', 'Ljubljana Šiška', '19:38'),
+                          ('bus', 'Ljubljana Šiška', '19:38', 'Jesenice', '20:41'), ('rail', 'Jesenice', '20:41', 'Villach Hauptbahnhof', '21:22'))
+
+    def test_no_journey_when_it_cannot_be_cut_or_the_bus_misses_the_train(self):
+        sz = _sz()
+        abroad.own_runs([_copy(), sz])
+        calls = (('Ljubljana', '19:29'), ('Ljubljana Šiška', '19:33'), ('Villach Hauptbahnhof', '21:22'))  # no border station
+        self.assertEqual(self.journeys(_ride('IJPP:INTL-18', 'RG 18', *calls), _bus_plan(sz, 0, 1)), [])
+        calls = (*calls[:2], ('Jesenice', '20:31'), calls[2])
+        self.assertEqual(self.journeys(_ride('IJPP:INTL-18', 'RG 18', *calls), _bus_plan(sz, 1, 2, late=600)), [])
+
+    def test_the_parts_keep_no_estimate_of_another_station(self):
+        abroad.own_runs([_copy(), _sz()])
+        leg = _ride('IJPP:INTL-18', 'RG 18', ('Ljubljana', '19:29'), ('Jesenice', '20:31'), ('Villach Hauptbahnhof', '21:22'))['node']['legs'][0]
+        leg['start']['estimated'], leg['end']['estimated'] = {'time': _iso('19:33')}, {'time': _iso('21:27')}
+        home, out = abroad.sz_parts(leg)
+        self.assertEqual((home['end']['estimated'], out['start']['estimated'], out['end']['estimated']), (None, None, {'time': _iso('21:27')}))
+        self.assertEqual((home['duration'], out['duration']), (66 * 60, 41 * 60))
+
+    def test_a_late_or_early_train_is_still_itself_across_the_cut(self):
+        calls = (('Ljubljana', '19:29'), ('Ljubljana Šiška', '19:33'), ('Jesenice', '20:31'), ('Villach Hauptbahnhof', '21:22'))
+        abroad.own_runs([_copy(), _sz()])
+        for source in (None, 'timetable'):  # a bus guessed from a notice, and one of SŽ's replacement timetable
+            with self.subTest(source=source):
+                [journey] = self.journeys(_ride('IJPP:INTL-18', 'RG 18', *calls), _bus_plan(_late(_sz(), 300), 0, 1, source=source))
+                self.assertEqual([l['mode'] for l in journey['legs'] if l['mode'] != 'walk'], ['bus', 'rail'])
+        sz = _run('IJPP:496499', 'RG 313', ('Jesenice', '11:00'), ('Ljubljana Šiška', '11:57'), ('Ljubljana', '12:00'))
+        calls = (('Villach Hauptbahnhof', '10:10'), ('Jesenice', '10:55'), ('Ljubljana Šiška', '11:55'), ('Ljubljana', '12:05'))
+        copy = _copy(*calls)
+        abroad.own_runs([{**copy, 'route': {**copy['route'], 'shortName': 'RG 313'}}, sz])
+        for source in (None, 'timetable'):
+            with self.subTest(source=source, coming=True):
+                [journey] = self.journeys(_ride('IJPP:INTL-18', 'RG 313', *calls), _bus_plan(_late(sz, -60), 1, 2, source=source))
+                self.assertEqual([l['mode'] for l in journey['legs'] if l['mode'] != 'walk'], ['rail', 'bus'])
+
+    def test_boarded_abroad_hours_before_szs_train_starts_the_bus_is_that_days(self):
+        sz = _run('IJPP:496499', 'RG 313', ('Jesenice', '16:00'), ('Ljubljana Šiška', '16:57'), ('Ljubljana', '17:00'))
+        calls = (('Villach Hauptbahnhof', '08:20'), ('Jesenice', '15:55'), ('Ljubljana Šiška', '16:55'), ('Ljubljana', '17:05'))
+        copy = _copy(*calls)
+        abroad.own_runs([{**copy, 'route': {**copy['route'], 'shortName': 'RG 313'}}, sz])
+        plan = _bus_plan(sz, 1, 2)
+        today = lambda when: plan if datetime.fromtimestamp(when, journeys.LOCAL).day == 27 else {}  # noqa: E731
+        [journey] = self.journeys(_ride('IJPP:INTL-18', 'RG 313', *calls), plan, today)
+        self.assertEqual([l['mode'] for l in journey['legs'] if l['mode'] != 'walk'], ['rail', 'bus'])
+
+    def test_the_bus_of_a_train_to_abroad_has_no_domestic_price_of_its_own(self):
+        sz = _sz()
+        abroad.own_runs([_copy(), sz])
+        edge = _ride('IJPP:INTL-18', 'RG 18', ('Ljubljana', '19:29'), ('Ljubljana Šiška', '19:33'), ('Jesenice', '20:31'),
+                     ('Villach Hauptbahnhof', '21:22'))
+        for a, b in ((0, 1), (1, 2)):  # the bus first; a domestic train and then the bus to the border
+            [journey] = self.journeys(edge, _bus_plan(sz, a, b))
+            priced = pricing.price_journey(journey, None)
+            self.assertEqual({l['price']['amountCents'] for l in priced['legs'] if l['mode'] != 'walk'}, {None})
+            self.assertNotIn('tips', priced['price'])
+
+    def test_no_leg_after_the_bus_shows_the_track_of_the_station_before_it(self):
+        sz = _sz()
+        abroad.own_runs([_copy(), sz])
+        edge = _ride('IJPP:INTL-18', 'RG 18', ('Ljubljana', '19:29'), ('Ljubljana Šiška', '19:33'), ('Jesenice', '20:31'),
+                     ('Villach Hauptbahnhof', '21:22'))
+        edge['node']['legs'][0]['from']['stop']['platformCode'] = '7'
+        [journey] = self.journeys(edge, _bus_plan(sz, 0, 1))
+        self.assertEqual([l.get('platform') for l in journey['legs'] if l['mode'] == 'rail'], [None])

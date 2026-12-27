@@ -1141,29 +1141,38 @@ def by_arrival(journeys: list[dict]) -> list[dict]:
 def sz_times(edges: list[dict], plan_for=None) -> list[dict]:
     """OTP's connections with SŽ's times on the rail legs of a foreign feed's copy of its train (abroad.sz_leg). One
     whose change those times break, or that SŽ's own listing already gives, goes; its walks move with its rides. One
-    riding a copy of a train SŽ cancels goes too, as does one that stays on the copy (abroad) over a stretch SŽ's
-    train does by bus (`plan_for`, as in build_journeys): the copy has no replacement of its own."""
+    riding a copy of a train SŽ cancels goes too. One that stays on the copy (abroad) over a stretch SŽ's train does
+    by bus (`plan_for`, as in build_journeys) is cut at the border (abroad.sz_parts), as the copy has no replacement
+    of its own; it goes when it cannot be cut."""
     def rides(node: dict) -> tuple:
         return tuple(((l.get('trip') or {}).get('gtfsId'), _ts(l['start']['scheduledTime'])) for l in node['legs'] if l.get('transitLeg'))
 
-    def gone(leg: dict, moved: dict) -> bool:
-        ride = abroad.sz_ride(leg) if leg.get('transitLeg') else None
-        if not ride or ride['cancelled']:
-            return bool(ride)
-        if plan_for is None or (moved.get('trip') or {}).get('gtfsId') == ride['tripId']:  # SŽ's trip: journey_legs rides the bus
-            return False
+    def ridden(leg: dict) -> Optional[list[dict]]:
+        """`leg` as it is ridden, in one part or cut; None: no journey rides it."""
+        if not leg.get('transitLeg'):
+            return [leg]
+        moved = abroad.sz_leg(leg) if _leg_mode(leg) == 'rail' else leg
+        ride = abroad.sz_ride(leg)
+        if ride and ride['cancelled']:
+            return None
+        if not ride or plan_for is None or (moved.get('trip') or {}).get('gtfsId') == ride['tripId']:  # SŽ's trip: journey_legs rides the bus
+            return [moved]
+        # SŽ's own departure: a leg boarded abroad hours before it would be looked up in the day before's plan.
         sz_part = {'tripId': ride['tripId'], 'mode': 'rail', 'origin': {'name': ride['from']}, 'destination': {'name': ride['to']},
-                   'scheduledDeparture': moved['start']['scheduledTime']}
-        return journey_legs.replaced(sz_part, {'tripStart': ride['tripStart']}, plan_for)
+                   'scheduledDeparture': ride['departs']}
+        if not journey_legs.replaced(sz_part, {'tripStart': ride['tripStart']}, plan_for):
+            return [moved]
+        return abroad.sz_parts(leg)
 
     out = []
     for edge in edges:
         raw = edge['node'].get('legs') or []
-        legs = [abroad.sz_leg(l) if l.get('transitLeg') and _leg_mode(l) == 'rail' else l for l in raw]
-        if any(gone(l, m) for l, m in zip(raw, legs)):
+        found = [ridden(l) for l in raw]
+        if None in found:
             out.append(None)
-        else:
-            out.append(edge if all(a is b for a, b in zip(raw, legs)) else _rewalked(edge, legs))
+            continue
+        legs = [part for parts in found for part in parts]
+        out.append(edge if len(legs) == len(raw) and all(a is b for a, b in zip(raw, legs)) else _rewalked(edge, legs))
     seen = {rides(e['node']) for e, was in zip(out, edges) if e is was and e['node'].get('legs')}
     kept = []
     for edge, was in zip(out, edges):
@@ -1195,6 +1204,19 @@ def _rewalked(edge: dict, legs: list[dict]) -> Optional[dict]:
                 return None
             out[i] = moved(out[i], done)
     return {**edge, 'node': {**edge['node'], 'legs': out}}
+
+
+def held_at_cuts(legs: list[dict], meta: list[dict]) -> list[dict]:
+    """SŽ holds its bus for its train and the train for its bus, also where the two are either side of a cut sz_times
+    made in that train (abroad.sz_parts): such a change is held, as journey_legs marks the ones inside one part."""
+    out, previous = list(meta), None
+    for i, (leg, m) in enumerate(zip(legs, meta)):
+        if leg['mode'] == 'walk':
+            continue
+        if previous and m.get('cut') and m['cut'] == previous[1].get('cut') and {leg['mode'], previous[0]['mode']} == {'rail', 'bus'}:
+            out[i] = {**m, 'held': True}
+        previous = (leg, m)
+    return out
 
 
 def through_trains(legs: list[dict], meta: list[dict]) -> tuple[list[dict], list[dict]]:
@@ -1355,7 +1377,7 @@ def build_journeys(data: dict, req: dict, alerts: list[dict], plan_for=None) -> 
                 predictions.note_pattern(trip.get('gtfsId'), [(s.get('stop') or {}).get('gtfsId') or '' for s in trip.get('stoptimes') or []])
             meta.append({'transit': transit, 'interline': bool(l.get('interlineWithPreviousLeg')), 'duration': l.get('duration') or 0,
                          'realtime': bool(start_est), 'platform': platform, 'blockId': trip.get('blockId'),
-                         'tripStart': (trip.get('departureStoptime') or {}).get('scheduledDeparture')})
+                         'tripStart': (trip.get('departureStoptime') or {}).get('scheduledDeparture'), 'cut': l.get('_cut')})
         if ghost:
             continue
         # Contract 2: live, the vehicle's previous trip, or how late the departure usually is (predictions.py).
@@ -1368,7 +1390,7 @@ def build_journeys(data: dict, req: dict, alerts: list[dict], plan_for=None) -> 
             legs, meta = rewritten
             journey_legs.unreplaced_notices(legs, plan_for, by_id)
             journey_legs.name_replaced_trains(legs, plan_for)
-        legs, meta = through_trains(legs, meta)  # after the buses: a replaced stretch is looked up per leg
+        legs, meta = through_trains(legs, held_at_cuts(legs, meta))  # after the buses: a replaced stretch is looked up per leg
         walked = sum(m['duration'] for leg, m in zip(legs, meta) if leg['mode'] == 'walk')
         legs, meta = replacement_walks(legs, meta)
         walks_reach_bays(legs)
