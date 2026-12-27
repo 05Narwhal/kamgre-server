@@ -40,7 +40,7 @@ def run(kind: str, lead: int, steps: list) -> list[tuple]:
     """(now, payload, departure then, send result) of every message the watcher tried to send."""
     sub = SimpleNamespace(pk=1, language='sl', failures=0, last_ok=None, delete=lambda: None)
     watch = SimpleNamespace(subscription=sub, kind=kind, trip_ids=['A', 'B'] if kind == 'journey' else ['A'], stay_trip_ids=[],
-                            stop_id='a', exit_stop_id='c' if kind == 'journey' else '', notify_at=DEPARTS - timedelta(minutes=lead),
+                            stop_id='a', exit_stop_id='c' if kind == 'journey' else '', notify_at=DEPARTS - timedelta(minutes=lead), scheduled_at=DEPARTS,
                             title='t', body='b', url='/', client_id='x', sent_reminder=False, last_delay=None, last_status='',
                             last_sent=None, journey_state={}, save=lambda: None)
     sent, now = [], START

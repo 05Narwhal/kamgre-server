@@ -286,13 +286,15 @@ def _learn_copy(copy: dict, owns: list[tuple[int, dict]]) -> None:
     SŽ}, 'ends' (SŽ's first and last station), 'sz', 'route', 'first', 'stops' (SŽ's longest trip of the run, its route,
     first departure and stops) and 'cancelled' (SŽ runs none of it)."""
     stations: dict[str, tuple[int, int]] = {}
+    names: dict[str, Optional[str]] = {}
     for shift, own in owns:
         for i, stop in enumerate(own['stops']):
+            names.setdefault(_station(stop), stop.get('name'))
             stations.setdefault(_station(stop), tuple(own[k][i] + shift - copy['serviceDay'] for k in ('scheduledArrivals', 'scheduledDepartures')))
     order = sorted(stations, key=lambda key: stations[key])
     shift, own = max(owns, key=lambda o: _inside(o[1]))
     _copies[(copy['id'], copy['serviceDay'])] = {
-        'stations': stations, 'ends': (order[0], order[-1]), 'sz': own['id'], 'route': own['route'], 'stops': own['stops'], 'shift': shift,
+        'stations': stations, 'names': names, 'ends': (order[0], order[-1]), 'sz': own['id'], 'route': own['route'], 'stops': own['stops'], 'shift': shift,
         'first': own['scheduledDepartures'][0] - own['serviceDay'], 'cancelled': all(o.get('canceled') for _, o in owns),
     }
     if len(_copies) > COPIES_KEPT:
@@ -371,8 +373,7 @@ def sz_ride(leg: dict) -> Optional[dict]:
     places = [leg['from'], *(leg.get('intermediatePlaces') or []), leg['to']]
     if not any(_station(p) in info['stations'] for p in places):
         return None
-    names = {_station(s): s.get('name') for s in info['stops']}
-    start, end = (p['name'] if _station(p) in info['stations'] else names.get(info['ends'][i], p['name'])
+    start, end = (p['name'] if _station(p) in info['stations'] else info['names'][info['ends'][i]]
                   for i, p in enumerate((leg['from'], leg['to'])))
     departs = datetime.fromtimestamp(day + info['stations'][station_key(start)][1], LOCAL).isoformat()
     return {'tripId': info['sz'], 'from': start, 'to': end, 'departs': departs, 'tripStart': info['first'], 'cancelled': info['cancelled']}

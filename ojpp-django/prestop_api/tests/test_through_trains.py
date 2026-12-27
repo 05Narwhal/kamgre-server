@@ -228,6 +228,15 @@ class WholeRunTests(SimpleTestCase):
         dobova = self._whole(page, {29: legs})['stops'][3]
         self.assertEqual((dobova['effectiveArrival'], dobova['effectiveDeparture']), (_utc('18:43'), None))  # not 7 min early
 
+    def test_a_late_train_has_not_left_its_border_station_before_it_came(self):
+        legs = self._ec115()
+        page = self._page(legs[1], legs, realtime=True)
+        for stop in page['stops']:
+            stop['effectiveArrival'] = stop['effectiveDeparture'] = trips.mapping.iso(
+                trips.datetime.fromisoformat(stop['scheduledArrival']).timestamp() + 2400)
+        dobova = self._whole(page, {29: legs})['stops'][3]
+        self.assertEqual((dobova['effectiveArrival'], dobova['effectiveDeparture']), (_utc('19:23'), _utc('19:23')))
+
     def test_live_times_on_another_leg_make_the_trip_live(self):
         legs = self._ec115()
         legs[0] = {**legs[0], 'delays': [300, 300], 'arrivals': [t + 300 for t in legs[0]['scheduledArrivals']],

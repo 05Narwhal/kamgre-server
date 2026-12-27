@@ -62,23 +62,27 @@ fi
 if [ -n "${BACKUP_RCLONE_REMOTE:-}" ]; then
   remote() { rclone --config /etc/prestop/rclone.conf "$@"; }
   # Object storage is free only up to a size (R2 10 GB, Oracle 20 GB): nothing is copied past BACKUP_REMOTE_MAX_GB,
-  # counting what will still be there afterwards. If that cannot be read, nothing is copied either.
+  # counting everything there now: old copies go only after the upload, and not at all when the dump has shrunk.
+  # If that cannot be read, nothing is copied either.
   max=$(( ${BACKUP_REMOTE_MAX_GB:-9} * 1000000000 ))
-  held="$(remote size --json --max-age "${keep}d" "$BACKUP_RCLONE_REMOTE" | jq -e .bytes)" || held=""
+  held="$(remote size --json "$BACKUP_RCLONE_REMOTE" | jq -e .bytes)" || held=""
   new=$(stat -c %s "$file")
   [ ! -f "$archive" ] || new=$(( new + $(stat -c %s "$archive") ))
+  prune=1  # not when no copy can ever follow: deleting then would leave nothing there after BACKUP_KEEP_DAYS
   if [ -z "$held" ]; then
     echo "off-server copy NOT made: the size of $BACKUP_RCLONE_REMOTE cannot be read" >&2
     failed=1
+    prune=0
   elif [ $(( held + new )) -gt "$max" ]; then
     echo "off-server copy NOT made: it would hold $(( (held + new) / 1000000 )) MB, more than BACKUP_REMOTE_MAX_GB" \
       "(${BACKUP_REMOTE_MAX_GB:-9}). Lower BACKUP_KEEP_DAYS, or raise it only for storage that is free at that size." >&2
     failed=1
+    [ "$new" -le "$max" ] || prune=0
   else
     remote copy "$file" "$BACKUP_RCLONE_REMOTE"
     [ ! -f "$archive" ] || remote copy "$archive" "$BACKUP_RCLONE_REMOTE"
     echo "copied to $BACKUP_RCLONE_REMOTE (not the settings file)"
   fi
-  [ "$shrunk" = 1 ] || remote delete --min-age "${keep}d" "$BACKUP_RCLONE_REMOTE"
+  [ "$shrunk" = 1 ] || [ "$prune" = 0 ] || remote delete --min-age "${keep}d" "$BACKUP_RCLONE_REMOTE"
 fi
 exit $failed

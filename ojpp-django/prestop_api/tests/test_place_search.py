@@ -6,7 +6,7 @@ from unittest import mock
 from django.core.cache import cache
 from django.test import SimpleTestCase, override_settings
 
-from prestop_api import names, places, sources
+from prestop_api import names, places, searchindex, sources
 
 LOCAL_CACHE = {'default': {'BACKEND': 'django.core.cache.backends.locmem.LocMemCache'}}
 
@@ -75,6 +75,24 @@ class ViewTests(SimpleTestCase):
         with mock.patch.object(sources, 'ranked_stations', return_value=[]), \
                 mock.patch.object(sources, 'geocode_soon', return_value=([], True)):
             self.assertNotIn('partial', self.client.get('/api/v1/places', {'q': 'tivolska'}).json())
+
+    def test_a_contact_in_trzic_is_not_sent_to_monfalcone(self):
+        # "Tržič" is Monfalcone's Slovene name too; a contact's address takes the one result unseen.
+        here = place('Tržič', 'pelias')
+        with mock.patch.object(sources, 'ranked_stations', return_value=[]), \
+                mock.patch.object(sources, 'geocode_soon', return_value=([here], True)):
+            one = [p['name'] for p in self.client.get('/api/v1/places', {'q': 'Tržič', 'limit': 1}).json()['data']]
+            many = [p['name'] for p in self.client.get('/api/v1/places', {'q': 'Tržič', 'limit': 20}).json()['data']]
+            abroad = [p['name'] for p in self.client.get('/api/v1/places', {'q': 'Celovec', 'limit': 1}).json()['data']]
+        self.assertEqual((one, many[0], len(many), abroad), (['Tržič'], 'Tržič', 2, ['Celovec / Klagenfurt']))
+
+    def test_a_very_long_search_is_cut_short(self):
+        with mock.patch.object(sources, 'ranked_stations', return_value=[]) as asked, \
+                mock.patch.object(sources, 'geocode_soon', return_value=([], True)):
+            self.client.get('/api/v1/places', {'q': 'os ' * 200})
+        self.assertLessEqual(len(asked.call_args.args[0]), 200)
+        self.assertEqual(searchindex.parse('os ' * 66), [])
+        self.assertIsNone(names._assign(('os', 'os'), ('os',), {}))
 
     def test_a_station_abroad_found_by_its_slovenian_name_leads_the_addresses(self):
         wien = {'id': 'IJPP:INTL-8103000', 'name': 'Wien Hbf', 'kind': 'station', 'stopId': 'IJPP:INTL-8103000', 'modes': ['rail'], 'latitude': 48.18, 'longitude': 16.38}

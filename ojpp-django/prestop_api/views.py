@@ -452,6 +452,7 @@ def places(request):
         return envelope([], 'live', used=['otp:timetables'])
     if maplinks.parse_coordinates(q) or maplinks.looks_like_link(q):
         return envelope(_linked_places(q, scope, limit, language(request)), 'live', used=['otp:timetables'])
+    q = q[:200]  # no name or address is longer; a map link, above, may be
     ranked = sources.ranked_stations(q, limit)
     if scope == 'stations':
         return envelope([s for _, s in ranked], 'live', used=['otp:timetables'])
@@ -462,7 +463,8 @@ def places(request):
     result = place_search.ordered(q, ranked, addresses, limit)
     # A town abroad that none of our stops answers for ("Celovec") is offered as a place of its own.
     town, at = names.town_abroad(q, [s for match, s in ranked if match <= names.SHORT])
-    if town:
+    # One result is taken unseen (a contact's address): a town abroad never replaces the place here of the same name.
+    if town and (limit > 1 or at == 0 or not result):
         at = limit - 1 if at is None else at
         result = [*result[:at], town, *result[at:]][:limit]
     # partial: a geocoder is still answering (places.search); asking again shortly gives the whole list.

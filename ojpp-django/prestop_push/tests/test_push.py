@@ -59,6 +59,45 @@ class PushTests(TestCase):
         self.assertIn('Odpovedano', json.loads(push.call_args.kwargs['data'])['body'])
 
     @mock.patch('prestop_push.sender.webpush')
+    def test_a_run_that_calls_twice_reminds_of_the_call_still_to_come(self, push):
+        run = trip()
+        # The first call is so late that it has not gone when the reminder is due; it is still not the one meant.
+        first = {**run['stops'][0], 'scheduledDeparture': (NOW + timedelta(minutes=5)).isoformat(), 'effectiveDeparture': (NOW + timedelta(minutes=17)).isoformat()}
+        run['stops'] = [first, run['stops'][0]]
+        self.watch()
+        with mock.patch('prestop_push.watcher.load_trips', return_value={'LPP:t1': run}):
+            watcher.tick(NOW + timedelta(minutes=15))
+        self.assertIn('čez 5 min', json.loads(push.call_args.kwargs['data'])['body'])
+
+    @mock.patch('prestop_push.sender.webpush')
+    def test_a_late_bus_that_makes_up_time_is_not_swapped_for_its_next_call(self, push):
+        run = trip(delay=0)
+        first = {**run['stops'][0], 'scheduledDeparture': (NOW + timedelta(minutes=8)).isoformat(), 'effectiveDeparture': (NOW + timedelta(minutes=14, seconds=30)).isoformat()}
+        run['stops'] = [first, run['stops'][0]]
+        self.watch()
+        Watch.objects.update(scheduled_at=NOW + timedelta(minutes=8))
+        with mock.patch('prestop_push.watcher.load_trips', return_value={'LPP:t1': run}):
+            watcher.tick(NOW + timedelta(minutes=15))
+        self.assertNotIn('čez', json.loads(push.call_args.kwargs['data'])['body'])
+
+    @mock.patch('prestop_push.sender.webpush')
+    def test_another_stops_delay_is_not_sent_as_an_update(self, push):
+        self.watch()
+        Watch.objects.update(stop_id='')
+        for delay, minute in ((0, 1), (600, 3)):
+            with mock.patch('prestop_push.watcher.load_trips', return_value={'LPP:t1': trip(delay=delay)}):
+                watcher.tick(NOW + timedelta(minutes=minute))
+        push.assert_not_called()
+
+    @mock.patch('prestop_push.sender.webpush')
+    @mock.patch('prestop_push.watcher.load_trips', return_value={'LPP:t1': trip(delay=-900)})
+    def test_a_stop_that_is_not_on_the_run_keeps_its_reminder(self, _trips, push):
+        self.watch()
+        Watch.objects.update(stop_id='')  # optional when the reminder is set
+        watcher.tick(NOW + timedelta(minutes=15))  # the run's first stop left ten minutes ago
+        self.assertEqual(json.loads(push.call_args.kwargs['data'])['body'], '08:20')
+
+    @mock.patch('prestop_push.sender.webpush')
     @mock.patch('prestop_push.watcher.load_trips', return_value={'LPP:t1': trip(delay=-86_400)})
     def test_a_reminder_before_midnight_is_not_taken_for_the_run_of_the_day_before(self, _trips, push):
         # At 23:50 the timetable of "today" holds this morning's 00:05 run, not the one the reminder is for.

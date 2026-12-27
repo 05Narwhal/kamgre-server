@@ -454,7 +454,12 @@ def whole_trip(trip: dict, route_name: Optional[str] = None, deadline: Optional[
         if t is not None:  # the border station: in by the leg before, out by the leg after
             at = head[-1][2] - 1 if side == 'Arrival' else tail[0][1]
             row = abroad._row(t, at)
-            stops[k] = {**stops[k], f'scheduled{side}': row[f'scheduled{side}'], f'effective{side}': row.get(f'effective{side}')}
+            left = row.get(f'effective{side}')
+            came = stops[k].get('effectiveArrival')
+            # No live time for the leg out, and the leg in arrives after it should have gone: not gone before it came.
+            if side == 'Departure' and not left and came and datetime.fromisoformat(came) > datetime.fromisoformat(row['scheduledDeparture']):
+                left = came
+            stops[k] = {**stops[k], f'scheduled{side}': row[f'scheduled{side}'], f'effective{side}': left}
     live = any(row.get('effectiveDeparture') or row.get('effectiveArrival') for row in (*before, *after))
     out = {**trip, 'stops': stops, 'length': round(end + (tail_at[-1] if tail_at else 0.0), 1), **({'realtime': True} if live else {})}
     if trip['geometry']:

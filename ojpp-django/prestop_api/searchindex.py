@@ -45,6 +45,8 @@ class Asked(NamedTuple):
 def parse(q: str) -> list[Asked]:
     """The query as the index reads it, with each way of writing a short phrase out ("zd" and "zdravstveni dom")."""
     typed = [w for w, _ in names.words(q) if w not in _SKIPPED]
+    if len(typed) > 12:  # no address is this long, and every short form in it is another pass over the institutions
+        return []
     ordinals = sum(1 for _ in _ORDINAL.finditer(q))
     at = None
     for i in range(len(typed) - 1, -1, -1):

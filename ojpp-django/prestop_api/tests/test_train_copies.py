@@ -172,6 +172,14 @@ class TrainCopies(SimpleTestCase):
         missed['node']['legs'].append(bus)
         self.assertEqual(journeys.sz_times([missed]), [])  # the bus the copy's time made has left
 
+    def test_a_run_sz_files_as_two_trains_is_ridden_from_abroad(self):
+        inland = _run('IJPP:2', 'RG 18', ('Jesenice', '20:41'), ('Ljubljana', '21:40'))
+        onward = _run('IJPP:3', 'RG 18', ('Ljubljana', '21:45'), ('Ljubljana Šiška', '21:50'), ('Zidani Most', '22:40'))
+        copy = _copy(('Villach Hauptbahnhof', '19:40'), ('Jesenice', '20:31'), ('Ljubljana', '21:40'), ('Zidani Most', '22:40'))
+        abroad.own_runs([copy, inland, onward])
+        ride = abroad.sz_ride(_ride('IJPP:INTL-18', 'RG 18', ('Villach Hauptbahnhof', '19:40'), ('Ljubljana', '21:40'))['node']['legs'][0])
+        self.assertEqual((ride['from'], ride['to']), ('Jesenice', 'Ljubljana'))  # Jesenice is on SŽ's shorter trip only
+
     def test_each_day_has_szs_times_of_that_day(self):
         later = _run('IJPP:999', 'RG 18', ('Ljubljana', '19:45'), ('Jesenice', '20:55'), day=DAY + 86400)
         copy = _run('IJPP:INTL-18', 'RG 18', ('Ljubljana', '19:29'), ('Jesenice', '20:31'), agency='IJPP:INTL-OBB', day=DAY + 86400)

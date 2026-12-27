@@ -239,7 +239,7 @@ def _word_match(query: tuple[str, bool], name: tuple[str, bool], fixes: dict) ->
 
 def _assign(query: tuple, name: tuple, fixes: dict) -> Optional[int]:
     """Each query word to a name word of its own: the worst class used, None when a word finds none."""
-    if not query:
+    if not query or len(query) > len(name):  # every query word needs a name word of its own
         return None
     options = sorted((m, i, j) for i, q in enumerate(query) for j, n in enumerate(name) if (m := _word_match(q, n, fixes)))
     taken: dict[int, int] = {}

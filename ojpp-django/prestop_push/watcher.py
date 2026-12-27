@@ -73,8 +73,14 @@ def trip_state(watch: Watch, trips: dict) -> Optional[dict]:
     trip = next((trips[i] for i in watch.trip_ids if i in trips), None)
     if not trip or not trip.get('stops'):
         return None
-    stop = next((s for s in trip['stops'] if s['stopId'] == watch.stop_id), None)
-    if stop is None:
+    # A run may call twice at one stop: the call meant is the one the reminder was set for, told by timetable (by live
+    # time it would jump to the later call once a late vehicle makes up time).
+    calls = [s for s in trip['stops'] if s['stopId'] == watch.stop_id]
+    if calls and watch.scheduled_at:
+        stop = min(calls, key=lambda s: abs(_parse(s['scheduledDeparture']) - watch.scheduled_at))
+    elif calls:
+        stop = next((s for s in calls if _parse(s['scheduledDeparture']) >= watch.notify_at), calls[-1])
+    else:
         if any(s.get('abroad') for s in trip['stops']):
             return None  # its first stop would be one in another country
         stop = trip['stops'][0]
@@ -82,7 +88,7 @@ def trip_state(watch: Watch, trips: dict) -> Optional[dict]:
     return {
         'delay': round((effective - scheduled).total_seconds()) if effective and scheduled else None,
         'status': 'canceled' if stop.get('canceled') else 'ok',
-        'stop': stop['name'], 'departs': effective or scheduled,
+        'stop': stop['name'], 'departs': effective or scheduled, 'known': bool(calls),  # False: another stop's time
     }
 
 
@@ -132,18 +138,20 @@ def tick(now: Optional[datetime] = None) -> int:
         language = sub.language
         payload, urgent = None, False
         if not watch.sent_reminder and watch.notify_at <= now:
-            left = state and state['status'] != 'canceled' and now - state['departs'] > GONE  # a cancellation is still news
+            # A cancellation is still news, and only the watched stop's own time says the vehicle has left.
+            left = state and state['known'] and state['status'] != 'canceled' and now - state['departs'] > GONE
             if now - watch.notify_at > REMINDER_GRACE or left:
                 watch.sent_reminder = True  # Too late to be useful; never deliver a stale reminder.
             else:
-                body = summary(state, language, now) if state else watch.body
+                body = summary(state, language, now) if state and (state['known'] or state['status'] == 'canceled') else watch.body
                 payload, urgent = _payload(watch, body, 'reminder', True), True
         elif state and state['departs'] > now:
             if watch.last_delay is None and not watch.last_status:
                 watch.last_delay, watch.last_status = state['delay'], state['status']
             else:
                 renotify = _change(watch, state, now)
-                if renotify is not None:
+                # Another stop's time is no update; a change of status still is.
+                if renotify is not None and (state['known'] or renotify):
                     payload, urgent = _payload(watch, summary(state, language, now), 'update', renotify), renotify
         told = None
         canceled = bool(state) and state['status'] != (watch.last_status or 'ok')

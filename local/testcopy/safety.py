@@ -672,22 +672,26 @@ def case_backup():
     (fake / 'rclone').write_text(f'#!/bin/sh\necho "$@" >> {fake}/log\ncase "$*" in *" size "*) cat {fake}/size;; esac\n')
     (fake / 'rclone').chmod(0o755)
 
-    def off_server(holds) -> tuple:
+    def off_server(holds, *settings) -> tuple:
         (fake / 'log').unlink(missing_ok=True)
         (fake / 'size').unlink(missing_ok=True)
         if holds is not None:
             (fake / 'size').write_text(json.dumps({'bytes': holds}))
         code, out = sh('runuser', '-u', 'prestop', '--', 'env', f'PATH={fake}:/usr/sbin:/usr/bin:/sbin:/bin',
-                       'BACKUP_RCLONE_REMOTE=fake:backups', 'bash', DEPLOY / 'backup.sh')
+                       'BACKUP_RCLONE_REMOTE=fake:backups', *settings, 'bash', DEPLOY / 'backup.sh')
         asked = (fake / 'log').read_text() if (fake / 'log').exists() else ''
         return code, out, ' copy ' in asked, ' delete ' in asked
 
     code, out, copied, deleted = off_server(0)
     check(code == 0 and copied and deleted, 'copied while it fits, then the old ones deleted there', out[-2:] if code else '')
+    sized = [line for line in (fake / 'log').read_text().splitlines() if ' size ' in line]
+    check(bool(sized) and not any('--max-age' in line for line in sized), 'old copies still there count against the limit', sized)
     code, out, copied, deleted = off_server(9_000_000_000)
     check(code != 0 and not copied and deleted, 'nothing is copied past 9 GB, and the run fails', (code, copied, deleted))
     code, out, copied, deleted = off_server(None)
-    check(code != 0 and not copied, 'nor when the size there cannot be read', (code, copied))
+    check(code != 0 and not copied and not deleted, 'nor when the size there cannot be read, and nothing is deleted', (code, copied, deleted))
+    code, out, copied, deleted = off_server(0, 'BACKUP_REMOTE_MAX_GB=0')
+    check(code != 0 and not copied and not deleted, 'a night too big to ever fit deletes nothing there', (code, copied, deleted))
     shutil.rmtree(fake)
     for extra in BACKUPS.glob('prestop*-????-??-??-??????*'):
         extra.unlink()
