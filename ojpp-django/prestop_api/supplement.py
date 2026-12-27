@@ -119,8 +119,9 @@ def seconds(hms: str) -> Optional[int]:
 
 
 def day_start(day: date) -> int:
-    """Unix time of a service day's start (local midnight), OTP's `serviceDay`."""
-    return int(datetime(day.year, day.month, day.day, tzinfo=LOCAL).timestamp())
+    """Unix time a service day's times count from, OTP's `serviceDay`: local noon less 12 h, as GTFS has it (midnight,
+    but on the two mornings the clock changes an hour off it)."""
+    return int(datetime(day.year, day.month, day.day, 12, tzinfo=LOCAL).timestamp()) - 12 * 3600
 
 
 # ---------------------------------------------------------------- loading
@@ -564,7 +565,7 @@ def corrected_board(stop_id: str, calls: list[dict], start: int, span: int, upda
     if feed is None:
         return calls
     kept = [c for c in calls if not replaced(((c.get('trip') or {}).get('route') or {}).get('gtfsId'),
-                                             datetime.fromtimestamp(c.get('serviceDay') or 0, LOCAL).date())]
+                                             datetime.fromtimestamp((c.get('serviceDay') or 0) + 12 * 3600, LOCAL).date())]
     own = _stoptimes(feed, stop_id, start, span, 10_000, updates) if stop_id in feed['byStop'] else []
     if not own and len(kept) == len(calls):
         return calls

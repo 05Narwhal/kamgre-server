@@ -52,6 +52,22 @@ class PushTests(TestCase):
         self.assertFalse(Watch.objects.exists())
 
     @mock.patch('prestop_push.sender.webpush')
+    @mock.patch('prestop_push.watcher.load_trips', return_value={'LPP:t1': trip(canceled=True)})
+    def test_a_late_reminder_still_says_the_run_was_cancelled(self, _trips, push):
+        self.watch()
+        watcher.tick(NOW + timedelta(minutes=23))  # due at 15, the departure was at 20
+        self.assertIn('Odpovedano', json.loads(push.call_args.kwargs['data'])['body'])
+
+    @mock.patch('prestop_push.sender.webpush')
+    @mock.patch('prestop_push.watcher.load_trips', return_value={'LPP:t1': trip(delay=-86_400)})
+    def test_a_reminder_before_midnight_is_not_taken_for_the_run_of_the_day_before(self, _trips, push):
+        # At 23:50 the timetable of "today" holds this morning's 00:05 run, not the one the reminder is for.
+        self.watch()
+        watcher.tick(NOW + timedelta(minutes=15))
+        self.assertEqual(json.loads(push.call_args.kwargs['data'])['body'], '08:20')
+        self.assertIsNone(Watch.objects.get().last_delay)
+
+    @mock.patch('prestop_push.sender.webpush')
     def test_live_update_on_two_minute_delay_change(self, push):
         self.watch(last_delay=60, sent_reminder=False)
         with mock.patch('prestop_push.watcher.load_trips', return_value={'LPP:t1': trip(delay=200)}):

@@ -30,6 +30,8 @@ MIN_CHANGE = 120
 MIN_GAP = timedelta(minutes=3)
 JOURNEY_GAP = timedelta(minutes=10)  # a journey gets at most one message this often (cancellations still go at once)
 REMINDER_GRACE = timedelta(minutes=10)
+GONE = timedelta(minutes=1)  # a departure this far past gets no reminder: it would say "now" for a vehicle that has left
+OTHER_RUN = timedelta(hours=6)  # one "departed" longer ago than this is the run of another day
 MAX_FAILURES = 30
 TEXT = {
     'sl': {'canceled': 'Odpovedano', 'on_time': 'točno', 'in': 'čez {} min', 'now': 'zdaj'},
@@ -125,10 +127,13 @@ def tick(now: Optional[datetime] = None) -> int:
         if sub.pk in gone:
             continue
         state = trip_state(watch, trips)
+        if state and now - state['departs'] > OTHER_RUN:
+            state = None  # another day's run (a 00:05 departure looked up at 23:50): nothing of it is about the one watched
         language = sub.language
         payload, urgent = None, False
         if not watch.sent_reminder and watch.notify_at <= now:
-            if now - watch.notify_at > REMINDER_GRACE:
+            left = state and state['status'] != 'canceled' and now - state['departs'] > GONE  # a cancellation is still news
+            if now - watch.notify_at > REMINDER_GRACE or left:
                 watch.sent_reminder = True  # Too late to be useful; never deliver a stale reminder.
             else:
                 body = summary(state, language, now) if state else watch.body

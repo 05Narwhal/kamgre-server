@@ -94,8 +94,3 @@ class TransferWalkTests(SimpleTestCase):
         # OTP's 3 min from the station to the bus station, 2.5 min off track 5, and on to bay 27.
         self.assertEqual(t['walkKind'], 'track-to-bus')
         self.assertGreater(t['walkSeconds'], 180 + transfer_walk.TRACK_EXIT_SECONDS[LJ])
-
-    def test_rating_rule(self):
-        self.assertEqual(transfer_walk.rate(400, 100, 180), ('safe', True, 'comfortable'))
-        self.assertEqual(transfer_walk.rate(200, 100, 180), ('tight', False, 'tight'))
-        self.assertEqual(transfer_walk.rate(60, 100, 180), ('missed', False, 'tight'))

@@ -1045,7 +1045,7 @@ def _is_ghost(trip: dict) -> bool:
     if trip.get('mode') == 'rail' or not trip.get('stops') or gps_habit.ghost_mode() == 'off':
         return False
     day = date.fromisoformat(trip['serviceDate'])
-    began = datetime.combine(day, datetime.min.time(), trips.LJUBLJANA).timestamp()  # OTP's start times count from here
+    began = supplement.day_start(day)  # start times count from here
     start = round(datetime.fromisoformat(trip['stops'][0]['scheduledDeparture']).timestamp() - began)
     direction = int(trip['directionId']) if trip.get('directionId') in ('0', '1') else None
     return gps_habit.trip_verdict(trip.get('operatorId'), trip.get('routeName'), direction, start, day, bool(trip.get('realtime'))) == 'ghost'
@@ -1060,7 +1060,7 @@ def without_ghosts(line: dict, updates: Optional[dict] = None) -> dict:
         from . import trainlive
         updates = trainlive.trip_updates()
     day = date.fromisoformat(line['serviceDate'])
-    began = datetime.combine(day, datetime.min.time(), trips.LJUBLJANA).timestamp()  # OTP's start times count from here
+    began = supplement.day_start(day)  # start times count from here
     patterns = []
     for p in line['patterns']:
         direction = int(p['directionId']) if p.get('directionId') in ('0', '1') else None

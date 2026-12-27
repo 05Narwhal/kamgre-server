@@ -338,19 +338,47 @@ def price_journey(journey: dict, profile: Optional[dict], language: str = 'en') 
     networks = sharing.rules()
     members = set(profile.get('bikeMemberships') or [])
     passes = set(profile.get('scooterPasses') or [])
+
+    def rule_of(rental):
+        rule = networks.get(rental['network'])
+        if rule and rental.get('formFactor') not in rule.get('formFactors', [rental.get('formFactor')]):
+            return None  # e.g. Bolt's e-bikes: only its scooter prices are published
+        return rule
+
+    def rented(leg):
+        """Seconds the bike or scooter of a leg is rented for: the whole rental where the ride was split to walk it."""
+        whole = leg.get('rentedAs')
+        return whole['seconds'] if whole else _ts(leg['effectiveArrival']) - _ts(leg['effectiveDeparture'])
+
+    def way_in(network):
+        """What a rider who is not a member buys for this journey's rides on a network: (the membership or pack that
+        costs least for them together, whether its included minutes cover them all)."""
+        rides = [(rented(l), sharing.ride_cents(rule_of(l['rental']), rented(l))) for l in legs
+                 if (l.get('rental') or {}).get('network') == network and rule_of(l['rental'])]
+        rides = [(s, c) for s, c in rides if c is not None]
+        covers = lambda m: sum(s for s, _ in rides) <= (m.get('includesMinutes') or -1) * 60
+        best = min(networks[network]['membership'], key=lambda m: m['cents'] + (0 if covers(m) else sum(c for _, c in rides)))
+        return best, covers(best)
+
+    joined: dict[str, bool] = {}  # network -> its pack covers the rides, once the way in has been paid
+    whole_rides: set[str] = set()  # split rentals already priced
     for leg in legs:
         rental = leg.get('rental')
         if not rental:
             continue
-        rule = networks.get(rental['network'])
-        if rule and rental.get('formFactor') not in rule.get('formFactors', [rental.get('formFactor')]):
-            rule = None  # e.g. Bolt's e-bikes: only its scooter prices are published
+        rule = rule_of(rental)
         name = rental.get('operator') or rental['network']
-        seconds = _ts(leg['effectiveArrival']) - _ts(leg['effectiveDeparture'])
+        seconds = rented(leg)
         ride = sharing.ride_cents(rule, seconds) if rule else None
+        whole = leg.pop('rentedAs', None)
         # A scooter pass the rider holds, when it makes this ride cheaper (or known: it may waive an unpublished unlock).
         held = [(sharing.ride_cents(rule, seconds, p), p) for p in (rule or {}).get('passes') or [] if p['id'] in passes]
         held = min(((c, p) for c, p in held if c is not None and (ride is None or c < ride)), key=lambda h: h[0], default=None)
+        if whole and whole['id'] in whole_rides and (held or (rule and ride is not None)):
+            put(leg, 0, text['sameTicket'], rule)  # the first part of the split ride carries the rental's price
+            continue
+        if whole:
+            whole_rides.add(whole['id'])
         minutes = math.ceil(seconds / 60)
         lowest = f" ({text['lowestRate']})" if (rule or {}).get('perMinuteFrom') else ''
         if held:
@@ -369,10 +397,16 @@ def price_journey(journey: dict, profile: Optional[dict], language: str = 'en') 
         if rental['network'] in members or not rule.get('membership'):
             put(leg, ride, text['rideMember'].format(name=name), rule, **({'coveredBy': rental['network']} if ride == 0 and rental['network'] in members else {}))
             continue
-        # Not a member: the cheapest way in, a starter pack whose minutes cover the ride or a membership plus the ride.
+        # Not a member: the cheapest way in, a starter pack whose minutes cover the rides or a membership plus them,
+        # bought once: a later ride on the network costs what it costs a member.
+        network = rental['network']
+        if network in joined:
+            put(leg, 0 if joined[network] else ride, text['rideMember'].format(name=name), rule)
+            continue
+        bought, covered = way_in(network)
+        joined[network] = covered
         join = min(m['cents'] for m in rule['membership'])
-        cost = min(m['cents'] if seconds <= (m.get('includesMinutes') or -1) * 60 else m['cents'] + ride for m in rule['membership'])
-        put(leg, cost, text['rideJoin'].format(name=name, cents=_euro(join)), rule)
+        put(leg, bought['cents'] + (0 if covered else ride), text['rideJoin'].format(name=name, cents=_euro(join)), rule)
 
     priced = [l['price']['amountCents'] for l in legs if 'price' in l]
     total = None if any(c is None for c in priced) else sum(priced)

@@ -5,10 +5,10 @@ becomes, how sure, and the delay it would carry). Only `sure` and `probably` sta
 stay is known. Read only: the learned tables and the recorder's rows are looked at, never changed."""
 import logging
 import time
-from datetime import datetime, time as clock_time
+from datetime import datetime
 from typing import Optional
 
-from . import mapping, predictions, sz
+from . import abroad, mapping, predictions, sz
 
 logger = logging.getLogger(__name__)
 
@@ -23,8 +23,9 @@ def _counts(row: dict) -> Optional[str]:
     return 'probably' if row.get('certainty') == 'probably' else None
 
 
-def _midnight(day) -> float:
-    return datetime.combine(day, clock_time(0), predictions.LOCAL).timestamp()
+def _day_start(day) -> float:
+    """Where a service day's times count from: local noon less 12 h, as GTFS has it."""
+    return abroad.service_day_of(day)
 
 
 def _live() -> dict[str, dict]:
@@ -38,7 +39,7 @@ def buses_into(route_id: str, name: str, day, now: float, live: dict[str, dict])
     from prestop_statistics.blocks import LIVE_AGE
     from prestop_statistics.models import VehicleTrip
     ahead = {r['start']: r for r in predictions.learned_table().get((route_id, day_kind(day)), {}).values() if r['origin'] == 'continues'
-             and r['prev_route_id'] and r['prev_route_id'] != route_id and _counts(r) and 0 <= _midnight(day) + r['start'] - now <= predictions.PREVIOUS_AHEAD}
+             and r['prev_route_id'] and r['prev_route_id'] != route_id and _counts(r) and 0 <= _day_start(day) + r['start'] - now <= predictions.PREVIOUS_AHEAD}
     if not ahead:
         return []
     wanted = {(r['prev_route_id'], r['prev_start']): r for r in ahead.values()}
@@ -57,7 +58,7 @@ def buses_into(route_id: str, name: str, day, now: float, live: dict[str, dict])
             continue
         slack = row['absorb'] if row['absorb'] is not None else row['start'] - (row['prev_end'] or row['start'])
         delay = None if v.get('delaySeconds') is None else max(0, v['delaySeconds'] - max(0, slack or 0))
-        out.append(_copy(v, route_id, name, _midnight(day) + row['start'], certainty, delay))
+        out.append(_copy(v, route_id, name, _day_start(day) + row['start'], certainty, delay))
     return out
 
 
@@ -68,9 +69,9 @@ def _same_stops(route_id: str, day, row: dict, previous_trip_id: str) -> Optiona
     counts as a refusal."""
     from . import trips
     line = trips.load_line(route_id, day) or {}
-    midnight = _midnight(day)
+    began = _day_start(day)
     next_trip = next((d['tripId'] for p in line.get('patterns') or [] for d in p.get('departures') or []
-                      if round(datetime.fromisoformat(d['departure']).timestamp() - midnight) == row['start']), None)
+                      if round(datetime.fromisoformat(d['departure']).timestamp() - began) == row['start']), None)
     if not next_trip:
         return None
     patterns = predictions.trip_patterns([next_trip, previous_trip_id])
@@ -93,7 +94,7 @@ def trains_into(route_id: str, name: str, day, live: dict[str, dict]) -> list[di
     v = next((v for v in live.values() if v['mode'] == 'rail' and not v.get('replacement') and v.get('trainNumber') == stay['from_number']), None)
     if not v or v['routeId'] == route_id:
         return []
-    at = _midnight(day) + stay['departure']
+    at = _day_start(day) + stay['departure']
     run = train_stays._runs(day).get(stay['to_number'])
     came = trainlive.carried_for_trip(run['trip'], at) if run and stay.get('level') == 'sure' else None
     return [_copy(v, route_id, name, at, _counts(stay), came['delay'] if came else None)]

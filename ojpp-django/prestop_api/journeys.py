@@ -820,7 +820,7 @@ def _placed_leg(l: dict, updates: dict) -> dict:
     if not update or not isinstance(first, int):
         return l
     start, end = _ts(l['start']['scheduledTime']), _ts(l['end']['scheduledTime'])
-    begin = int(datetime.fromtimestamp(start - first, LOCAL).replace(hour=0, minute=0, second=0).timestamp()) + first
+    begin = abroad.service_day_of(datetime.fromtimestamp(start - first + 3600, LOCAL).date()) + first
     about = mapping.update_day(update, begin, int(end), begin - first)
     if about == -1:
         times = (None, None)
@@ -1105,15 +1105,14 @@ def within_time(journeys: list[dict], req: dict) -> list[dict]:
     if req.get('pageCursor'):
         return journeys
     widened = bool(req.get('searchShift'))
-    asked = req['dateTime'].timestamp()
+    return [j for j in journeys if not widened and not any(l.get('replacement') for l in j['legs']) or _keeps_to_time(j, req)]
 
-    def fits(j: dict) -> bool:
-        if not widened and not any(l.get('replacement') for l in j['legs']):
-            return True
-        if req['timeMode'] == 'arriveBy':
-            return _ts(j['effectiveArrival']) <= asked + TIME_SLACK
-        return _ts(j['effectiveDeparture']) >= asked - TIME_SLACK
-    return [j for j in journeys if fits(j)]
+
+def _keeps_to_time(journey: dict, req: dict) -> bool:
+    asked = req['dateTime'].timestamp()
+    if req['timeMode'] == 'arriveBy':
+        return _ts(journey['effectiveArrival']) <= asked + TIME_SLACK
+    return _ts(journey['effectiveDeparture']) >= asked - TIME_SLACK
 
 
 def _ghost_verdict(l: dict, route: dict, live: bool) -> Optional[str]:
@@ -1124,7 +1123,8 @@ def _ghost_verdict(l: dict, route: dict, live: bool) -> Optional[str]:
     start = (trip.get('departureStoptime') or {}).get('scheduledDeparture')
     if not isinstance(start, int):
         return None
-    day = datetime.fromtimestamp(_ts(l['start']['scheduledTime']) - start, LOCAL).date()
+    # An hour added: a service day begins at 23:00 the evening before when the clocks went forward in its night.
+    day = datetime.fromtimestamp(_ts(l['start']['scheduledTime']) - start + 3600, LOCAL).date()
     return gps_habit.trip_verdict((route.get('agency') or {}).get('gtfsId'), route.get('shortName'), trip.get('directionId'), start, day, live)
 
 
@@ -1143,7 +1143,8 @@ def sz_times(edges: list[dict], plan_for=None) -> list[dict]:
     whose change those times break, or that SŽ's own listing already gives, goes; its walks move with its rides. One
     riding a copy of a train SŽ cancels goes too. One that stays on the copy (abroad) over a stretch SŽ's train does
     by bus (`plan_for`, as in build_journeys) is cut at the border (abroad.sz_parts), as the copy has no replacement
-    of its own; it goes when it cannot be cut."""
+    of its own; it goes when it cannot be cut. One that now leaves or arrives at another time than OTP planned is
+    marked `retimed`: build_journeys holds it to the time asked."""
     def rides(node: dict) -> tuple:
         return tuple(((l.get('trip') or {}).get('gtfsId'), _ts(l['start']['scheduledTime'])) for l in node['legs'] if l.get('transitLeg'))
 
@@ -1203,7 +1204,9 @@ def _rewalked(edge: dict, legs: list[dict]) -> Optional[dict]:
             if out[i].get('transitLeg'):
                 return None
             out[i] = moved(out[i], done)
-    return {**edge, 'node': {**edge['node'], 'legs': out}}
+    was = edge['node']['legs']
+    retimed = (_when(out[0]['start']), _when(out[-1]['end'])) != (_when(was[0]['start']), _when(was[-1]['end']))
+    return {**edge, 'node': {**edge['node'], 'legs': out, **({'retimed': True} if retimed else {})}}
 
 
 def held_at_cuts(legs: list[dict], meta: list[dict]) -> list[dict]:
@@ -1456,6 +1459,9 @@ def build_journeys(data: dict, req: dict, alerts: list[dict], plan_for=None) -> 
                     notices.append(title)
         in_journey = [by_id[i] for i in dict.fromkeys(i for leg in legs for i in leg['alertIds']) if i in by_id]
         in_journey.sort(key=lambda a: (a.get('kind') != 'replacement', a['_from']))
+        if node.get('retimed') and not req.get('pageCursor') and not _keeps_to_time(
+                {'effectiveDeparture': legs[0]['effectiveDeparture'], 'effectiveArrival': legs[-1]['effectiveArrival']}, req):
+            continue  # SŽ's times on a foreign copy put it outside what was asked
         journeys.append({
             'id': f'otp:{key}', 'legs': legs, 'alerts': [mapping.public_alert(a) for a in in_journey],
             'scheduledDeparture': legs[0]['scheduledDeparture'], 'scheduledArrival': legs[-1]['scheduledArrival'],

@@ -276,6 +276,10 @@ def scooter_rules(journey: dict) -> Optional[dict]:
         added = t - end
         if added > _slack_after(legs, i):
             return None
+        for part in parts:
+            if part.get('rental'):
+                # One rental, walked in places: priced once, for all of its time (pricing takes this off the leg).
+                part['rentedAs'] = {'id': leg['id'], 'seconds': _ts(parts[-1]['effectiveArrival']) - start}
         for k in range(len(parts) - 1):
             # Where the ride stops and the walk starts (or the other way): a point on the street, as OTP names one.
             lon, lat = parts[k]['geometry'][-1]

@@ -199,7 +199,8 @@ def news(before: dict, now_state: dict, language: str, quiet: bool = False) -> O
         return None
     for key, spare in now_state['changes'].items():
         told = before.get('changes', {}).get(key)
-        if spare < RISKY and (told is None or told >= RISKY or abs(spare - told) >= MIN_CHANGE):
+        missed = spare < 0 and told is not None and told < 0  # told already, and "you'll miss it" has no more to say
+        if spare < RISKY and not missed and (told is None or told >= RISKY or abs(spare - told) >= MIN_CHANGE):
             w = where[key]
             what = [('changes', key, spare)] + ([('transfers', key, now_state['transfers'][key])] if key in now_state['transfers'] else [])
             if spare < 0:

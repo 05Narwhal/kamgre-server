@@ -204,10 +204,12 @@ def build(day: date, trip_stops: Optional[Callable[[list[str]], dict]] = None,
         if not foreign:
             own.add(row['number'])
         old = by_number.get(row['number'])
-        # A number on two routes the same day (LP 4208, 23 Oct 2026) is one train: the run with more reports wins.
-        if not old or _weight(row) > _weight(old):
-            by_number[row['number']] = row
-    trains = sorted(by_number.values(), key=lambda t: t['number'])
+        # A number on two routes the same day (LP 4208, 23 Oct 2026) is one train: the run with more reports wins, and of
+        # two alike the reported one, else always the same one, whatever order the rows are read in.
+        rank = (_weight(row), r is not None, row['trip_id'])
+        if not old or rank > old[0]:
+            by_number[row['number']] = rank, row
+    trains = sorted((row for _, row in by_number.values()), key=lambda t: t['number'])
     counts = {'trips': len(rows), 'trains': len(trains), 'unknown trips': unknown,
               'canceled': sum(1 for t in trains if t['canceled']),
               'replaced': None if replaced is None else sum(1 for t in trains if t['replaced'] in ('part', 'whole'))}

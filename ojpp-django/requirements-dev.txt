@@ -1,0 +1,3 @@
+# Only for tests on a developer's machine, never installed on the server (deploy/oracle/server/update.sh reads
+# requirements-prestop.txt): hypothesis checks the rules in the tests/test_rules_*.py files.
+hypothesis==6.179.0
