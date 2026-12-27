@@ -225,7 +225,12 @@ class Track:
         given, coords = coords, self._straighten(coords)
         points = geometry.densify(coords, STEP)
         xy = [_xy(p) for p in points]
-        home = [border.contains(*p) for p in points]  # abroad only _straighten changes a shape
+        # Abroad only _straighten changes a shape. A straight piece between two points in Slovenia is in Slovenia, even
+        # where it dips over the border on the way (Vidina - Rogatec, 2 km and 480 m off the track).
+        inside = [border.contains(*p) for p in coords]
+        home = [inside[0]]
+        for a, b, both in zip(coords, coords[1:], map(min, inside, inside[1:])):
+            home += [both or border.contains(*p) for p in geometry.densify([a, b], STEP)[1:]]
         off = [h and not self.on(*q) for h, q in zip(home, xy)]
         if not any(off):
             return coords if coords is given else geometry.simplify(coords, geometry.SHAPE_POINTS)

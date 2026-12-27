@@ -35,11 +35,14 @@ def simplify(coords: list, limit: int = MAX_POINTS) -> list:
             a, b = stack.pop()
             (ax, ay), (bx, by) = pts[a], pts[b]
             dx, dy = bx - ax, by - ay
-            norm = math.hypot(dx, dy)
+            norm2 = dx * dx + dy * dy
             best, index = 0.0, -1
             for i in range(a + 1, b):
-                # A loop (Marprom G3) ends where it starts: no line between the ends, so the distance to the end.
-                d = abs(dy * (pts[i][0] - ax) - dx * (pts[i][1] - ay)) / norm if norm > 1e-6 else math.hypot(pts[i][0] - ax, pts[i][1] - ay)
+                # Distance to the piece from a to b, not to the endless line through them: a bus running out along a straight
+                # road and back ends on that line far past b, and was cut off. A loop (Marprom G3) ends where it starts.
+                x, y = pts[i][0] - ax, pts[i][1] - ay
+                t = max(0.0, min(1.0, (x * dx + y * dy) / norm2)) if norm2 > 1e-12 else 0.0
+                d = math.hypot(x - t * dx, y - t * dy)
                 if d > best:
                     best, index = d, i
             if best > tolerance and index > 0:
