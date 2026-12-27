@@ -188,9 +188,11 @@ class Leftovers(unittest.TestCase):
                 pid = int(child.read_text())
                 service.watch()
                 for _ in range(50):
-                    status = Path(f'/proc/{pid}/status')
-                    if not status.exists() or 'State:\tZ' in status.read_text():
-                        break
+                    try:
+                        if 'State:\tZ' in Path(f'/proc/{pid}/status').read_text():
+                            break  # dead, waiting for pid 1
+                    except (FileNotFoundError, ProcessLookupError):
+                        break  # gone, also while it was being read
                     time.sleep(0.1)
                 else:
                     self.fail('the child is still running')
