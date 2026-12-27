@@ -345,6 +345,8 @@ def stale(path: Path, max_days: int, institutions: Path = INSTITUTIONS) -> Optio
         return 'the index is of an older form'
     if meta.get('institutionsHash') != _institutions_hash(institutions):
         return 'the institutions have changed'
+    if meta.get('fold') != str(names.FOLD):
+        return 'its names are folded another way'
     try:
         age = datetime.now(timezone.utc) - datetime.fromisoformat(meta['built'])
     except (KeyError, ValueError, TypeError):
@@ -365,7 +367,7 @@ def build(target: Path, register: Optional[Path] = None, date: str = '', checks:
             register, date = download(work)
         new = work / 'search.sqlite'
         meta = {'date': date, 'built': datetime.now(timezone.utc).isoformat(timespec='seconds'),
-                'institutionsHash': _institutions_hash(institutions)}
+                'institutionsHash': _institutions_hash(institutions), 'fold': names.FOLD}
         _write(new, streets_of(register_rows(register)), institutions_of(institutions), meta)
         _check(new, read_meta(target), checks)
         with open(new, 'rb+') as written:

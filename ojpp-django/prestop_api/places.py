@@ -19,7 +19,7 @@ from django.conf import settings
 from django.core.cache import cache
 
 from . import names, searchindex
-from .mapping import fold
+from .names import fold
 from .upstream import UpstreamError, get_json
 
 logger = logging.getLogger(__name__)

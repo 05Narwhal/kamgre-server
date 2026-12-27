@@ -1025,7 +1025,7 @@ def ranked_stations(q: str, limit: int) -> list[tuple[int, dict]]:
     (stopgroups.sites, both sides of the road; found by any of its names), and namesake railway stations within
     stopgroups.MERGE_METERS. A railway station never takes a namesake bus stop here: those in range are one stop
     already (stopgroups.merge), and one further off is another place (Radovljica's bus stop is 340 m from its station)."""
-    if not mapping.fold(q.strip()):
+    if not names.fold(q.strip()):
         return []
     from . import stopservice
     markers = stopservice.markers()  # without stops that have no trip in the next days
@@ -1041,9 +1041,9 @@ def ranked_stations(q: str, limit: int) -> list[tuple[int, dict]]:
     quality: dict[str, int] = {}        # railway stations' matches
     for s in markers:
         # A stop abroad is also found by the Slovenian name of its place ("Beljak" for Villach, abroad.PLACES).
-        matches = [query.match(n) for n in (s['name'], abroad.place(s['name']) if s['id'] in beyond else None) if n]
+        matches = [query.match(n, rail='rail' in s['modes']) for n in (s['name'], abroad.place(s['name']) if s['id'] in beyond else None) if n]
         best = min((m for m in matches if m is not None), default=None)
-        name = query.known.get(s['name']) or mapping.fold(s['name'])
+        name = query.known.get(s['name']) or names.fold(s['name'])
         if 'rail' in s['modes']:
             railway.add(name)
             if best is not None:
@@ -1071,9 +1071,9 @@ def ranked_stations(q: str, limit: int) -> list[tuple[int, dict]]:
     for c, match in zip(clusters, matched):
         head = c[0]
         name = (site_names.get(site_of.get(head['id'])) if len(c) > 1 else None) or head['name']
-        folded = [mapping.fold(n) for n in (name, *(s['name'] for s in c))]
+        folded = [names.fold(n) for n in (name, *(s['name'] for s in c))]
         if head['id'] in beyond:
-            folded.append(mapping.fold(abroad.place(head['name'])))
+            folded.append(names.fold(abroad.place(head['name'])))
         rail = 'rail' in head['modes']
         asked = (query.kind == 'rail' and rail) or \
             (query.kind == 'bus' and any(stopgroups.BUS_STATION_WORDS.search(n) for n in folded))
@@ -1108,12 +1108,12 @@ def _town_bus_stations(places: list[dict], railway: set[str]) -> dict[str, dict]
             by_town.setdefault(stopgroups.normalize(p['name']), []).append(p)
     found, taken = {}, set()
     for rail in (p for p in places if p['_rail']):
-        name = mapping.fold(rail['name'])
+        name = names.fold(rail['name'])
         if any(name.startswith(other + ' ') for other in railway):
             continue
         best = None
         for p in by_town.get(stopgroups.normalize(rail['name']), []):
-            named = bool(stopgroups.BUS_STATION_WORDS.search(mapping.fold(p['name'])))
+            named = bool(stopgroups.BUS_STATION_WORDS.search(names.fold(p['name'])))
             if p['id'] in taken or (not named and stopgroups.name_key(p['name']) != stopgroups.name_key(rail['name'])):
                 continue
             d = stopgroups.meters(rail, p)

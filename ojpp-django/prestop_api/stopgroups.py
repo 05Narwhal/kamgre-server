@@ -14,7 +14,8 @@ normalised names match (see `normalize`) and:
   Marles"), they lie within MERGE_METERS and every way vehicles travel at one is a way they travel
   at the other (`alike`), from any feed: the poles of one stop for one direction;
 - one of them is a railway station and they lie within MERGE_METERS: the station and the bus
-  stops named after it are one place, whichever way you leave it;
+  stops named after it are one place, whichever way you leave it (a stop further than that from every station of the
+  group stays out, however its own namesakes chain);
 - they come from different feeds and are one pole (`same_pole`, SAME_POLE_METERS): not served opposite
   ways, or one of them is served both ways and also the other's way;
 - they come from the same feed and are exact duplicates (DUPLICATE_METERS), or two poles for one way (most vehicles
@@ -104,14 +105,15 @@ def similar(a: str, b: str) -> bool:
     "Ljubljana Bavarski dvor"). A town alone is not alike its stops ("Kranj AP", "Kranj ZD")."""
     if normalize(a) == normalize(b):
         return True
-    short, long = sorted((words(a), words(b)), key=len)
+    # The shorter by words, then by letters, so that it does not matter which name is said first ("Log", "Logatec").
+    short, long = sorted((words(a), words(b)), key=lambda of: (len(of), sum(map(len, of))))
     if not short or sum(map(len, short)) < 4:
         return False
     return all(_word_alike(x, y) for x, y in zip(short, long[len(long) - len(short):]))
 
 
 def meters(a: dict, b: dict) -> float:
-    kx = 111_320 * math.cos(math.radians(a['latitude']))
+    kx = 111_320 * math.cos(math.radians((a['latitude'] + b['latitude']) / 2))
     return math.hypot((a['longitude'] - b['longitude']) * kx, (a['latitude'] - b['latitude']) * 110_574)
 
 
@@ -276,6 +278,24 @@ def merge(stops: list[dict], forced: Optional[dict[str, str]] = None,
             parent[a] = b
             groups[b] += groups.pop(a)
 
+    def join_station(i, j):
+        """Joins a railway station's group with a namesake's. The station takes only the bus stops within MERGE_METERS
+        of one of its stations, with what stands at the same spot as one of those (a pole's other feed a few metres past
+        the limit): the rest of their group stays a stop of its own, so that a chain of namesakes along a road is not
+        drawn into the station."""
+        a, b = root(i), root(j)
+        if a == b:
+            return
+        both = groups.pop(a) + groups.pop(b)
+        rail = [k for k in both if stations[k]]
+        reach = [k for k in both if stations[k] or any(meters(stops[k], stops[r]) <= MERGE_METERS for r in rail)]
+        near = [k for k in both if k in reach or any(meters(stops[k], stops[n]) <= SAME_SPOT_METERS for n in reach)]
+        for group in (near, [k for k in both if k not in near]):
+            if group:
+                groups[group[0]] = group
+                for k in group:
+                    parent[k] = group[0]
+
     def may_join(i, j) -> bool:
         """No pair across the two groups travels different ways (unless alike, or one pole of two feeds: same_pole) or
         lies beyond MERGE_METERS; groups sharing a feed only when every pair across them is known to travel the same way."""
@@ -315,8 +335,9 @@ def merge(stops: list[dict], forced: Optional[dict[str, str]] = None,
                         pairs.append((d, i, j, True))
                     elif d <= SAME_STOP_METERS and not (stations[i] or stations[j]):
                         pairs.append((d, i, j, False))
-    # Closest pairs first: a stop joins its nearest fitting namesake before a farther one can.
-    for d, i, j, named in sorted(pairs):
+    # Closest pairs first: a stop joins its nearest fitting namesake before a farther one can. Ties by the stops' ids,
+    # so that the order the feeds give the stops in changes nothing.
+    for d, i, j, named in sorted(pairs, key=lambda p: (p[0], *sorted((stops[p[1]]['id'], stops[p[2]]['id'])))):
         a, b = stops[i], stops[j]
         # A stop the override table sends somewhere joins only there: Gosposvetska's SE-bound IJPP pole, 4 m from LPP's
         # NW-bound one, was one pole by same_pole, and the two overrides then chained both sides into one stop.
@@ -330,7 +351,7 @@ def merge(stops: list[dict], forced: Optional[dict[str, str]] = None,
             continue
         if stations[i] or stations[j]:
             if namesakes:
-                join(i, j)
+                join_station(i, j)
         elif _feed(a) == _feed(b) and namesakes and d <= DUPLICATE_METERS:
             join(i, j)
         elif may_join(i, j):
@@ -430,7 +451,7 @@ def place_sides(markers: list[dict], stops: list[dict], ways: dict, fixed: set[s
             if (d := meters(a, b)) <= SIDE_PAIR_METERS and similar(a['name'], b['name']) and right_of(a, b, wa) < SIDE_METERS:
                 pairs.append((d, a, b))
     moved: dict[str, tuple[float, float]] = {}
-    for _, a, b in sorted(pairs, key=lambda p: p[0]):
+    for _, a, b in sorted(pairs, key=lambda p: (p[0], p[1]['id'], p[2]['id'])):
         if a['id'] in moved or b['id'] in moved:
             continue
         u = way_of[a['id']]
@@ -492,7 +513,7 @@ def _complete_link(markers: list[dict], pairs: list[tuple[float, int, int]]) -> 
     allowed = {(i, j) for _, i, j in pairs}
     of = list(range(len(markers)))
     groups: dict[int, list[int]] = {i: [i] for i in range(len(markers))}
-    for _, i, j in sorted(pairs):
+    for _, i, j in sorted(pairs, key=lambda p: (p[0], *sorted((markers[p[1]]['id'], markers[p[2]]['id'])))):
         a, b = of[i], of[j]
         if a == b or not all((min(x, y), max(x, y)) in allowed for x in groups[a] for y in groups[b]):
             continue

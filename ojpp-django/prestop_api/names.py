@@ -12,12 +12,29 @@ without č š ž, with a letter wrong, or in the other language. A query matches
 import json
 import math
 import re
+import unicodedata
 from bisect import bisect_left
 from functools import lru_cache
 from pathlib import Path
 from typing import Iterable, NamedTuple, Optional
 
-from .mapping import fold
+from . import mapping
+
+# Letters and marks that taking the accents off leaves nothing of, as they are typed on any keyboard: without these
+# "Weißenbach" was not found as "Weissenbach", nor "dell’Amata" as "dell'Amata".
+_TYPED = str.maketrans({'đ': 'd', 'Đ': 'D', 'ß': 'ss', 'ẞ': 'SS', 'ł': 'l', 'Ł': 'L', 'ø': 'o', 'Ø': 'O', 'æ': 'ae', 'Æ': 'AE',
+                        'œ': 'oe', 'Œ': 'OE', '’': "'", '‘': "'", '–': '-', '—': '-', '“': '"', '”': '"', '„': '"', '«': '"', '»': '"'})
+
+
+# The way fold() reads letters: an index of addresses built another way is built again (searchbuild.stale).
+FOLD = 2
+
+
+def fold(text: str) -> str:
+    """A name or a query as search compares it: without accents, in lower case."""
+    # NFKD first: an en space or a full-width slash becomes the plain one.
+    return mapping.fold(unicodedata.normalize('NFKD', text).translate(_TYPED))
+
 
 EXACT, PREFIX, SHORT, INSIDE, TYPO = range(5)
 _WORD = re.compile(r'[^\W_]+\.?')
@@ -29,6 +46,29 @@ _PHRASES = [(('ap',), ('avtobusna', 'postaja')), (('zp',), ('zelezniska', 'posta
 # Words that ask for a kind of station rather than name a place; the single ones only at the end ("Železniška cesta").
 _KINDS = [(('zelezniska', 'postaja'), 'rail'), (('railway', 'station'), 'rail'), (('train', 'station'), 'rail'),
           (('avtobusna', 'postaja'), 'bus'), (('bus', 'station'), 'bus'), (('zelezniska',), 'rail'), (('avtobusna',), 'bus')]
+
+
+# A long form still being typed already means its short form: "Kranj avtob" is on the way to "Kranj AP". The rail ones
+# also mean the railway station that is named by its town alone ("Kranj zele").
+_TYPING = [(('avtobusna', 'postaja'), 'ap', False), (('bus', 'station'), 'ap', False), (('zelezniska', 'postaja'), 'zp', True),
+           (('railway', 'station'), 'zp', True), (('train', 'station'), 'zp', True), (('zdravstveni', 'dom'), 'zd', False),
+           (('osnovna', 'sola'), 'os', False), (('gasilski', 'dom'), 'gd', False)]
+
+
+def _typing(typed: tuple) -> tuple[list, list]:
+    """The query with a long form that is still being typed read as its short form, and what is left of it without
+    that for a railway station."""
+    texts = tuple(w for w, _ in typed)
+    variants, rail = [], []
+    for long, short, station in _TYPING:
+        for n in range(1, len(long) + 1):
+            tail, rest = texts[-n:], typed[:-n]
+            if len(tail) == n and tail[:-1] == long[:n - 1] and long[n - 1].startswith(tail[-1]) and tail != long \
+                    and any(len(w) >= 3 for w, _ in rest):
+                variants.append((*rest, (short, False)))
+                if station:
+                    rail.append(rest)
+    return variants, rail
 
 
 @lru_cache(maxsize=65536)
@@ -147,20 +187,22 @@ class Query:
             first, second = typed[:i], typed[i:]
             if ' '.join(w for w, _ in second) in other_names(' '.join(w for w, _ in first)):
                 self.variants += [first, second]
+        # Still typing the words for a kind of stop: these match as a word begun does, no better.
+        self.typing, self.typing_rail = _typing(words(q))
         # A word no name has, nor begins one with: a typing error. A three-letter one only beside a word that is right.
         right = any(vocabulary.has(w) for w, _ in typed if len(w) >= 3)
         self.fixes = {w: vocabulary.near(w) for w, _ in typed
                       if len(w) >= (3 if right else 4) and not w[0].isdigit() and not vocabulary.has(w)}
         # The names that can answer: those with a match for every word of one variant, or holding the text itself.
         self.candidates = {name for name, folded in vocabulary.folded.items() if self.needle in folded}
-        for variant in self.variants:
+        for variant in (*self.variants, *self.typing, *self.typing_rail):
             sets = [vocabulary.with_word(w, self.fixes) for w, _ in variant]
             if sets:
                 self.candidates |= set.intersection(*sets)
         self.known = vocabulary.folded
 
-    def match(self, name: str) -> Optional[int]:
-        """How well a name answers this query (EXACT best), or None."""
+    def match(self, name: str, rail: bool = False) -> Optional[int]:
+        """How well a name answers this query (EXACT best), or None. `rail`: the name is a railway station's."""
         if name not in self.candidates and name in self.known:
             return None
         own = words(name)
@@ -169,6 +211,10 @@ class Query:
             found = _assign(variant, own, self.fixes)
             if found is not None and (best is None or found < best):
                 best = found
+        for variant in (*self.typing, *(self.typing_rail if rail else ())):
+            found = _assign(variant, own, self.fixes)
+            if found is not None and (best is None or max(found, PREFIX) < best):
+                best = max(found, PREFIX)
         if (best is None or best > INSIDE) and self.needle in fold(name):
             return INSIDE
         return best
@@ -327,7 +373,8 @@ def full_name(name: str, latitude: float, longitude: float) -> str:
     for length in range(min(6, len(tokens)), 1, -1):
         for start in range(len(tokens) - length + 1):
             run = tokens[start:start + length]
-            if any(name[a.end():b.start()].strip() for a, b in zip(run, run[1:])):
+            # A dash joins the words of one name ("Srednja vas - Goriče"), which its first two must not be read apart from.
+            if any(name[a.end():b.start()].strip() not in ('', '-') for a, b in zip(run, run[1:])):
                 continue
             typed = [(fold(t[0].rstrip('.')), t[0].endswith('.')) for t in run]
             anchor = next((i for i, (w, dotted) in enumerate(typed) if not dotted and len(w) >= 3), None)

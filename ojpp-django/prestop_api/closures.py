@@ -330,7 +330,8 @@ def synthesize(trips: list[dict], real: dict[str, list[dict]], alerts: list[dict
                decided: Optional[Callable[[dict, dict], bool]] = None) -> list[dict]:
     """Synthetic replacement-bus trips (timetable trips, see scheduled.py) for SŽ closures the feed has no buses for.
 
-    `real` are the trains real buses already replace (replacement.sections); they get none. `decided(alert, train)`:
+    `real` are the stretches real buses already replace (replacement.sections); a closed stretch that overlaps one gets no
+    second bus, a closed stretch elsewhere on the train still gets one. `decided(alert, train)`:
     the notice's replacement timetable says whether and how that train is replaced that day (see `plan`)."""
     trains = [t for t in trips if not mapping.is_replacement(t['route'])
               and (t['route'].get('agency') or {}).get('gtfsId') in mapping.REPLACEMENT_AGENCIES]
@@ -345,14 +346,16 @@ def synthesize(trips: list[dict], real: dict[str, list[dict]], alerts: list[dict
         listed = [t for r in alert['routeIds'] for t in by_route.get(r, [])] if alert['routeIds'] else trains
         if alert.get('_trains') is not None:  # the notice names its trains: only those, each on the dates it names them
             listed = [t for t in trains if sz.train_parts(mapping.route_name(t['route']))[1] in (trains_of(alert, service_date(t)) or ())]
-        keys = corridor(notice_sides, listed)
+        # Where every train the notice lists starts or ends inside the section, the day's other trains say which stations
+        # lie on it.
+        keys = corridor(notice_sides, listed) or corridor(notice_sides, trains)
         if not keys or covered(keys, alert, bus_patterns):
             continue
         for t in listed:
             if decided and decided(alert, t):
                 continue
-            span = stretch(t, keys) if t['id'] not in real else None
-            if not span or not in_effect(alert, t['departures'][span[0]], t['arrivals'][span[1]]):
+            span = stretch(t, keys)
+            if not span or _replaced_already(span, real.get(t['id']), len(t['stops'])) or not in_effect(alert, t['departures'][span[0]], t['arrivals'][span[1]]):
                 continue
             run = runs.setdefault((t['id'], service_date(t)), {'train': t, 'spans': [], 'alerts': [], 'notices': []})
             run['spans'].append(span)
@@ -367,6 +370,12 @@ def synthesize(trips: list[dict], real: dict[str, list[dict]], alerts: list[dict
             out.append(_bus(run['train'], day, ia, ib, list(dict.fromkeys(run['alerts'])), stop_points, bus_stops, memo,
                             nth=k if len(spans) > 1 else None))
     return out
+
+
+def _replaced_already(span: tuple[int, int], sections: Optional[list[dict]], stops: int) -> bool:
+    """Whether a leg of `span` is already under a bus. An end the train does not call at is its first or last stop."""
+    return any(span[0] < (stops - 1 if s['toIndex'] is None else s['toIndex']) and
+               (0 if s['fromIndex'] is None else s['fromIndex']) < span[1] for s in sections or ())
 
 
 def _merged(spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
@@ -437,8 +446,9 @@ def plan(trips: list[dict], real: dict[str, list[dict]], alerts: list[dict], bus
     bus_stops = [s for s in stop_index['list'] if 'bus' in s['modes']]
     timed = timetable_buses(trips, alerts, tables, stop_index, points, bus_stops) if tables else {'buses': [], 'suppressed': {}, 'decided': {}}
     kept = {k: v for k, v in ((k, [s for s in v if s['busTripId'] not in timed['suppressed']]) for k, v in real.items()) if v}
-    # A train a timetable's buses replace gets no guessed bus from another notice, as with the feed's buses.
-    kept.update({k: v for k, v in sections(timed['buses']).items() if k not in kept})
+    # A train a timetable's buses replace gets no guessed bus from another notice: SŽ's timetable says where it still
+    # runs by rail, so all of it counts as settled. A feed bus settles only the closed stretches it overlaps.
+    kept.update({train: [{'fromIndex': None, 'toIndex': None}] for train in sections(timed['buses'])})
 
     def decided(alert: dict, train: dict) -> bool:
         return decides(timed['decided'].get((alert['id'], service_date(train))), sz.train_parts(mapping.route_name(train['route']))[1])

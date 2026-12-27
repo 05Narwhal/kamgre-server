@@ -212,6 +212,8 @@ class BuildTests(IndexCase):
         self.build(institutions=institutions)
         self.assertIsNone(searchbuild.stale(self.target, 28, institutions))
         self.assertIn('days old', searchbuild.stale(self.target, 0, institutions))
+        with mock.patch.object(searchbuild.names, 'FOLD', searchbuild.names.FOLD + 1):
+            self.assertEqual(searchbuild.stale(self.target, 28, institutions), 'its names are folded another way')
         institutions_file(self.folder, [['N1', 46.0, 14.5, 'amenity', 'library', 'Knjižnica']])
         self.assertEqual(searchbuild.stale(self.target, 28, institutions), 'the institutions have changed')
 
