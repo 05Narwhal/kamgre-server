@@ -7,6 +7,8 @@ from django.test import SimpleTestCase
 
 from prestop_api import border, geometry, raillines, railtrack
 
+from .shared_track import shared_track
+
 WINDOW = 30.0   # m: the direction of a way is taken over stretches this long ...
 TURN = 80.0     # degrees: ... and turning this much from one to the next is a way that doubles back, or a bridge taken as a switch
 
@@ -53,7 +55,7 @@ class RailDataTests(SimpleTestCase):
     def setUpClass(cls):
         super().setUpClass()
         cls.data = json.loads(railtrack.ABROAD.read_text(encoding='utf-8'))
-        cls.track = railtrack.load()
+        cls.track = shared_track()
         cls.ways, cls.drawn, cls.cells = {}, [], []
 
     def way(self, k: int):

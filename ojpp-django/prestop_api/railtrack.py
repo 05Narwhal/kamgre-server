@@ -23,7 +23,7 @@ logger = logging.getLogger(__name__)
 
 DATA = Path(__file__).resolve().parent / 'data' / 'slovenia_rail.json'
 ABROAD = DATA.with_name('rail_abroad.json')
-RULES = 1       # in the stored keys of lines abroad and station legs: raise it when they are worked out differently
+RULES = 2       # in the stored keys of lines: raise it when they are worked out differently
 STRAIGHT = 300.0  # m: abroad, a segment this long that leaves the track is a straight piece of the feed
 ASIDE = 3000.0    # m: how far either side of a straight piece the shape may be off the track and still be replaced with it
 STEP = 25.0     # m between the track's points
@@ -338,14 +338,14 @@ def _let_go() -> None:
 
 
 def _track_version(abroad: bool = False) -> str:
-    """Changes with the track file, so a new track means new shapes, and the old rows are simply no longer asked for.
-    `abroad`: of a line that needs the lines abroad too, their file and RULES with it."""
+    """Changes with the track file and RULES, so a new track or a new way of working lines out means new shapes, and the old
+    rows are simply no longer asked for. `abroad`: of a line that needs the lines abroad too, their file with it."""
     if _version['value'] is None:
-        _version['value'] = hashlib.sha1(DATA.read_bytes()).hexdigest()
+        _version['value'] = hashlib.sha1(DATA.read_bytes() + str(RULES).encode()).hexdigest()
     if not abroad:
         return _version['value']
     if _version['abroad'] is None:
-        _version['abroad'] = hashlib.sha1(ABROAD.read_bytes() + str(RULES).encode()).hexdigest()
+        _version['abroad'] = hashlib.sha1(ABROAD.read_bytes()).hexdigest()
     return _version['value'] + _version['abroad']
 
 

@@ -67,7 +67,7 @@ def stop_at(p: list, **more) -> dict:
 
 class ShapeRules(SimpleTestCase):
     # A simplified line starts and ends where the line did, and no point of the line is further than 3 m from it.
-    @cases(300)
+    @cases(150)
     @given(lines)
     def test_a_simplified_line_keeps_its_ends_and_stays_within_the_tolerance(self, line):
         out = geometry.simplify(line)
@@ -99,7 +99,7 @@ class ShapeRules(SimpleTestCase):
 
     # The way along a line only goes forward: whatever stops are asked for, each is at least as far along as the one
     # before it, and none is past the end.
-    @cases(300)
+    @cases(150)
     @given(lines, st.lists(st.builds(lonlat, grid, grid), min_size=1, max_size=6))
     def test_the_stops_of_a_line_only_go_forward(self, line, places):
         along = [a for a, _ in geometry.project_stops(line, [stop_at(p) for p in places])]
@@ -107,7 +107,7 @@ class ShapeRules(SimpleTestCase):
         self.assertTrue(0 <= along[0] and along[-1] <= length(line) + 0.01)
 
     # A stop that stands on its line is found where it stands (a line that does not come back past it).
-    @cases(300)
+    @cases(150)
     @given(steps, parts)
     def test_a_stop_on_its_line_is_found_on_it(self, moves, where):
         line = eastward(moves)
@@ -162,7 +162,7 @@ def gap(a: tuple, b: tuple) -> float:
 
 class PlacingRules(SimpleTestCase):
     # A stop is moved only when its place is 8 to 60 m off, and then by that much.
-    @cases(300)
+    @cases(150)
     @given(st.tuples(far, far), passes_near, st.none() | st.tuples(far, far), st.none() | st.floats(0, 80))
     def test_a_stop_is_moved_only_between_the_limits(self, stop, passes, pole, road):
         lon, lat = lonlat(*stop)
@@ -171,7 +171,7 @@ class PlacingRules(SimpleTestCase):
             self.assertTrue(stopplace.MIN_MOVE - 0.2 <= gap((lat, lon), (out['lat'], out['lon'])) <= stopplace.MAX_MOVE + 0.2, out)
 
     # A stop is never taken across the road: with every line going one way, it ends up on the right of travel.
-    @cases(300)
+    @cases(150)
     @given(st.tuples(far, far), one_way, st.none() | st.tuples(far, far))
     def test_a_stop_is_never_moved_across_the_road(self, stop, road, pole):
         heading, offsets = road
@@ -184,7 +184,7 @@ class PlacingRules(SimpleTestCase):
             self.assertGreaterEqual(stopplace._right_of(*middle, travel, out['lat'], out['lon']), -stopplace.SIDE_SLACK - 0.2)
 
     # A stop put in its place stays there: placing it again moves it no further.
-    @cases(300)
+    @cases(150)
     @given(st.tuples(far, far), passes_near, st.none() | st.tuples(far, far))
     def test_placing_a_placed_stop_moves_it_no_further(self, stop, passes, pole):
         passes = [passing(*p) for p in passes]

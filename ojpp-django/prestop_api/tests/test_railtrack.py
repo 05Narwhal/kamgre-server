@@ -6,6 +6,8 @@ from django.test import SimpleTestCase
 
 from prestop_api import border, geometry, railtrack
 
+from .shared_track import shared_track
+
 KX = railtrack._KX
 
 
@@ -162,6 +164,13 @@ class KeyTests(SimpleTestCase):
             self.assertNotEqual(railtrack.store_key(outside), before[1])
 
 
+    def test_a_new_way_of_working_lines_out_stores_every_line_anew(self):
+        inland = [at(0, 0), at(1000, 0)]
+        before = railtrack.store_key(inland)
+        with mock.patch.object(railtrack, 'RULES', railtrack.RULES + 1), mock.patch.dict(railtrack._version, value=None, abroad=None):
+            self.assertNotEqual(railtrack.store_key(inland), before)
+
+
 class CheckTests(SimpleTestCase):
     def test_a_long_chord_where_the_track_curves_is_reported(self):
         track = railtrack.Track([arch()])
@@ -194,7 +203,7 @@ class FileTests(SimpleTestCase):
         self.assertEqual([p for p in points if not border.contains(*p)], [])
 
     def test_the_track_reaches_the_main_stations(self):
-        track = railtrack.load()
+        track = shared_track()
         for name, lon, lat in [('Ljubljana', 14.5132, 46.0582), ('Zidani Most', 15.1686, 46.0842), ('Maribor', 15.6563, 46.5616),
                                ('Koper', 13.7470, 45.5436), ('Jesenice', 14.0548, 46.4367)]:
             self.assertLess(track.distance(*railtrack._xy([lon, lat]), 500), 300, name)

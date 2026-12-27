@@ -11,6 +11,8 @@ from django.test import SimpleTestCase
 from prestop_api import abroad, mapping, raillines, railtrack, station_names, stopservice, zamudil
 from prestop_api.upstream import UpstreamError
 
+from .shared_track import shared_track
+
 # Every railway station abroad of the feed's trains on 27 Dec 2026, as the feed spells it: [name, id, lat, lon].
 STATIONS = json.loads((Path(__file__).parent / 'fixtures' / 'foreign_stations.json').read_text(encoding='utf-8'))
 FLAGS = {'AT', 'CH', 'DE', 'HR', 'HU', 'IT'}  # CountryFlag.tsx draws these (and RS, BA)
@@ -29,7 +31,7 @@ def runs(days: int, *stops: dict) -> dict:
 
 class ForeignStationTests(SimpleTestCase):
     def test_every_one_has_its_country_and_a_drawn_line(self):
-        track = railtrack.load()
+        track = shared_track()
         wrong = []
         for name, stop_id, lat, lon in STATIONS:
             if abroad.country_of(name, stop_id) not in FLAGS:
