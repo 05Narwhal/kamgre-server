@@ -25,6 +25,7 @@ DATA = Path(__file__).resolve().parent / 'data' / 'slovenia_rail.json'
 ABROAD = DATA.with_name('rail_abroad.json')
 RULES = 1       # in the stored keys of lines abroad and station legs: raise it when they are worked out differently
 STRAIGHT = 300.0  # m: abroad, a segment this long that leaves the track is a straight piece of the feed
+ASIDE = 3000.0    # m: how far either side of a straight piece the shape may be off the track and still be replaced with it
 STEP = 25.0     # m between the track's points
 LINK = 20.0     # m: track points this close are joined (a switch, a crossover, the second track the file leaves out)
 OFF = 35.0      # m: a shape further than this from any track has left it
@@ -145,30 +146,45 @@ class Track:
         """`coords` are on the track all the way."""
         return all(self.on(*_xy(p)) for p in geometry.densify(coords, STEP))
 
-    def between(self, a: list, b: list) -> list | None:
+    def between(self, a: list, b: list, length: float | None = None) -> list | None:
         """The way along the track from the station at `a` to the one at `b`; None when either has no track within END
-        or the way is longer than DETOUR allows."""
+        or the way is longer than DETOUR allows (of `length`, the straight line when not given)."""
         i, j = self.nearest(*_xy(a), END), self.nearest(*_xy(b), END)
         if i is None or j is None:
             return None
-        path = self.way(i, j, DETOUR * geometry.distance(a, b) + SLACK)
+        path = self.way(i, j, DETOUR * (length or geometry.distance(a, b)) + SLACK)
         return None if path is None or len(path) < 2 else [self.points[k] for k in path]
 
     def _straighten(self, coords: list) -> list:
-        """`coords` with each straight piece abroad replaced by the way along the track, where there is one."""
+        """`coords` with each straight piece abroad replaced by the way along the track, where there is one: from the
+        last point on the track before it to the first after it (ASIDE at most), as the shape is often beside the track
+        around such a piece."""
         out = [coords[0]]
         changed = False
-        for a, b in zip(coords, coords[1:]):
-            way = None
-            if straight_abroad(a, b) and not self.lies([a, b]):
-                way = self.between(a, b)
-                if way is None:
-                    self.left.append([a, b])
+        i = done = 0  # coords[done:i] are in `out` as they are
+        while i + 1 < len(coords):
+            a, b = coords[i], coords[i + 1]
+            if not straight_abroad(a, b) or self.lies([a, b]):
+                out.append(b)
+                i += 1
+                continue
+            start, stop, aside = i, i + 1, 0.0
+            while start > done and aside < ASIDE and not self.on(*_xy(coords[start])):
+                aside += geometry.distance(coords[start - 1], coords[start])
+                start -= 1
+                out.pop()
+            aside = 0.0
+            while stop + 1 < len(coords) and aside < ASIDE and not self.on(*_xy(coords[stop])):
+                aside += geometry.distance(coords[stop], coords[stop + 1])
+                stop += 1
+            way = self.between(coords[start], coords[stop], geometry.cumulative(coords[start:stop + 1])[-1])
             if way:
-                out[-1:] = way  # from the track point nearest `a`, or `a` itself would stick out of the line
+                out[-1:] = way  # from the track point nearest the start, or that point would stick out of the line
                 changed = True
             else:
-                out.append(b)
+                out += coords[start + 1:stop + 1]
+                self.left.append([coords[start], coords[stop]])
+            i = done = stop
         return out if changed else coords
 
     def follow(self, coords: list) -> list:
