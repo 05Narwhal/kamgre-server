@@ -776,9 +776,19 @@ def statistics_routes(request):
     measured = set(TripDelay.objects.filter(service_date__gte=since).values_list('route_id', flat=True).distinct())
     items = []
     groups = variants.table()  # contract 4: groupId and via
+    trains, listed = variants.runs(), sources.routes.get().value
+    # A foreign feed's leg of a train is not a line of its own here (statistics are Slovenia's): it is named on the
+    # train's entry, so an old link to it still opens the line.
+    legs: dict[str, list[str]] = {}
+    for rid, run in trains.items():
+        if run['head'] != rid and rid in listed:
+            legs.setdefault(run['head'], []).append(rid)
     plain = None
-    for r in sources.routes.get().value.values():
-        origin, destination = mapping.route_ends(r)
+    for r in listed.values():
+        run = trains.get(r['gtfsId'])
+        if run and run['head'] != r['gtfsId']:
+            continue
+        origin, destination = (run['from'], run['to']) if run else mapping.route_ends(r)
         if not origin or not destination:
             # A feed with neither "A – B" long names nor headsigns (Postojna's "Linija 1"): the ends its runs serve most.
             plain = _run_ends() if plain is None else plain
@@ -787,8 +797,11 @@ def statistics_routes(request):
         item = {'id': r['gtfsId'], 'name': mapping.route_name(r) or r['gtfsId'], 'operatorId': operator,
                 'mode': mapping.mode_of(r.get('mode')), 'origin': origin, 'destination': destination,
                 'directions': mapping.route_directions(r), 'qualities': ['observed'], **mapping.city_of(r),
+                **({'legIds': sorted(legs[r['gtfsId']])} if r['gtfsId'] in legs else {}),
                 **groups.get(r['gtfsId'], variants.of(r['gtfsId']))}
-        if q and q not in mapping.fold(f'{item["name"]} {origin} {destination} {item["via"] or ""}'):
+        # A train is also found by the name a foreign feed gives its stretch abroad ("IR 39" is MV 39).
+        also = ' '.join(mapping.route_name(listed[leg]) or '' for leg in item.get('legIds', []))
+        if q and q not in mapping.fold(f'{item["name"]} {also} {origin} {destination} {item["via"] or ""}'):
             continue
         if not run_by(item['operatorId']) or (mode and item['mode'] != mode):
             continue
@@ -1038,7 +1051,9 @@ def line_detail(request, route_id):
     patterns = _dense(line['patterns'])
     extra = {}
     if line.get('mode') == 'rail':
-        patterns = _with_sibling_trains(line['id'], patterns, grouped['variants'], _day_param(request))
+        patterns = _with_sibling_trains(line['id'], patterns, variants.same_way(line['id']), _day_param(request))
+        if back := variants.way_back(line['id']):
+            extra['reverse'] = back
         patterns = _with_sibling_delays(line['id'], patterns, date.fromisoformat(line['serviceDate']))
         runs = _replaced_runs(patterns, date.fromisoformat(line['serviceDate']))
         if runs is not None:
@@ -1096,10 +1111,11 @@ def _replaced_runs(patterns: list[dict], day: date) -> Optional[list[dict]]:
 SIBLING_TRAINS = 40
 
 
-def _with_sibling_trains(route_id: str, patterns: list[dict], siblings: list[dict], day) -> list[dict]:
-    """A train's line lists every train of its group (same ends, same direction) by departure, not by the way each
-    takes: a sibling's departures join the pattern ending at the same stop, marked with their own `routeId`."""
-    others = [s['routeId'] for s in siblings if s['routeId'] != route_id][:SIBLING_TRAINS]
+def _with_sibling_trains(route_id: str, patterns: list[dict], siblings: list[str], day) -> list[dict]:
+    """A train's line lists every train going its way (variants.same_way) by departure, not by the way each takes: a
+    sibling's departures join the pattern ending at the same stop, else the busiest one (another way there, or its
+    stretch in Slovenia ends elsewhere), marked with their own `routeId`."""
+    others = siblings[:SIBLING_TRAINS]
     if not others or not patterns:
         return patterns
     patterns = [{**p, 'departures': [{**d, 'routeId': route_id} for d in p.get('departures') or []]} for p in patterns]
@@ -1111,9 +1127,10 @@ def _with_sibling_trains(route_id: str, patterns: list[dict], siblings: list[dic
             logger.warning('Sibling train %s failed: %r', rid, e)
             continue
         for p in (other or {}).get('patterns') or []:
-            target = by_end.get(p['stops'][-1]['name']) if p.get('stops') else None
-            if target is not None:
-                target['departures'] += [{**d, 'routeId': rid} for d in p.get('departures') or []]
+            target = (by_end.get(p['stops'][-1]['name']) if p.get('stops') else None) or patterns[0]
+            added = [{**d, 'routeId': rid} for d in p.get('departures') or []]
+            target['departures'] += added
+            target['tripCount'] = target.get('tripCount', 0) + len(added)  # "3 trips today": as many as the pills
     for p in patterns:
         p['departures'].sort(key=lambda d: d['departure'])
     return patterns

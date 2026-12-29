@@ -311,10 +311,31 @@ class EndpointTests(TestCase):
         lines = {'IJPP:own': line('IJPP:own', 'IJPP:o1', '10:00'), 'IJPP:other': line('IJPP:other', 'IJPP:s1', '09:00')}
         with mock.patch.object(trips, 'load_line', side_effect=lambda route, day=None: lines[route]), \
                 mock.patch.object(variants, 'siblings', return_value=[{'routeId': 'IJPP:other'}]), mock.patch.object(variants, 'of', return_value={}), \
+                mock.patch.object(variants, 'same_way', return_value=['IJPP:other']), mock.patch.object(variants, 'way_back', return_value=None), \
                 mock.patch.object(views, '_dense', side_effect=lambda p: p), mock.patch.object(views, '_replaced_runs', return_value=None):
             body = self.client.get('/api/v1/lines/IJPP:own').json()
         self.assertEqual([d.get('observedDelaySeconds') for d in body['data']['patterns'][0]['departures']], [300, None])
         self.assertNotIn('observedDelaySeconds', lines['IJPP:other']['patterns'][0]['departures'][0])
+
+
+    def test_a_trains_line_takes_a_train_ending_elsewhere_and_names_the_way_back(self):
+        from prestop_api import variants, views
+        views._derived.clear()
+
+        def line(route, end, trip, at):
+            return {'id': route, 'mode': 'rail', 'serviceDate': '2026-10-09', 'patterns': [{'id': route, 'stops': [{'name': end}], 'departures': [
+                {'tripId': trip, 'departure': f'2026-10-09T{at}:00+02:00'}]}]}
+        # IC 351 leaves Slovenia at Maribor, MV 247 at Hodoš: both go to Budapest.
+        lines = {'IJPP:351': line('IJPP:351', 'Maribor', 'IJPP:a', '10:00'), 'IJPP:247': line('IJPP:247', 'Hodoš', 'IJPP:b', '09:00')}
+        back = {'routeId': 'IJPP:350', 'destination': 'Ljubljana'}
+        with mock.patch.object(trips, 'load_line', side_effect=lambda route, day=None: lines[route]), \
+                mock.patch.object(variants, 'siblings', return_value=[]), mock.patch.object(variants, 'of', return_value={}), \
+                mock.patch.object(variants, 'same_way', return_value=['IJPP:247']), mock.patch.object(variants, 'way_back', return_value=back), \
+                mock.patch.object(views, '_dense', side_effect=lambda p: p), mock.patch.object(views, '_replaced_runs', return_value=None):
+            data = self.client.get('/api/v1/lines/IJPP:351').json()['data']
+        self.assertEqual([(d['tripId'], d['routeId']) for d in data['patterns'][0]['departures']], [('IJPP:b', 'IJPP:247'), ('IJPP:a', 'IJPP:351')])
+        self.assertEqual(data['patterns'][0]['tripCount'], 1)  # the sibling's departure is counted with the line's
+        self.assertEqual(data['reverse'], back)
 
 
 class StoredRailShapeTests(TestCase):

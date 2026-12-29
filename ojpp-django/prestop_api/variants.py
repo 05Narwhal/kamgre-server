@@ -7,16 +7,22 @@ Jesenice and Jesenice–Ljubljana stay apart). Within a group, `via` names the s
 by its whole name ("Kovor C", "Duplje/Trž."), then, when some share it, a stop that sets it apart from them ("Kovor C,
 Naklo"); ties go to the stop nearest the middle of its way, where variants part. A route alone in its group, or one
 with nothing of its own, has `via: null`.
+
+A train's line is told differently (`train_runs`): by where the whole train runs from and to, abroad too, whatever
+operator and however many routes the feed cuts it into ("IC 351" Ljubljana – Maribor here and Maribor – Budapest
+there is one train Ljubljana – Budapest), both directions in one group and without `via`, a train being told by its
+number.
 """
 import hashlib
 import threading
 from collections import defaultdict
+from typing import Optional
 
-from . import sources, stopgroups
+from . import abroad, mapping, sources, stopgroups
 from .upstream import UpstreamError
 
 _lock = threading.Lock()
-_built: dict = {'key': None, 'value': None}
+_built: dict = {'key': None, 'value': None, 'runs': None}
 
 
 def _place(name: str) -> str:
@@ -25,23 +31,65 @@ def _place(name: str) -> str:
     return words[0].split('/')[0].rstrip('.') if words else ''
 
 
-def build(routes: dict, patterns: list[dict], names: dict[str, str], operator_of=lambda r: r.get('agencyId')) -> dict[str, dict]:
-    """routeId -> {'groupId', 'via'} for every route. `patterns`: [{'routeId', 'stops': [stop ids]}];
-    `names`: stop id -> name."""
-    longest: dict[str, list[str]] = {}
-    served_ids: dict[str, set[str]] = defaultdict(set)
+def _longest(routes: dict, patterns: list[dict]) -> dict[str, list[str]]:
+    out: dict[str, list[str]] = {}
     for p in patterns:
         rid = p.get('routeId')
-        if rid not in routes or not p['stops']:
+        if rid in routes and p['stops'] and len(p['stops']) > len(out.get(rid, [])):
+            out[rid] = p['stops']
+    return out
+
+
+def train_runs(routes: dict, patterns: list[dict], names: dict[str, str]) -> dict[str, dict]:
+    """routeId -> {'from', 'to', 'head', 'stops'} of every train route: the places its whole train runs between, abroad
+    ones as riders read them ('Budimpešta / Budapest'), from every route of its number (a foreign feed's leg names the
+    end abroad) and abroad.train_ends. 'head' is the route that stands for the train: SŽ's own, else (a train only a
+    foreign feed lists) its longest; a foreign feed's leg follows it. 'stops': how many the head calls at."""
+    longest = _longest(routes, patterns)
+    rail = {rid: abroad._number(mapping.route_name(r)) for rid, r in routes.items() if rid in longest and mapping.mode_of(r.get('mode')) == 'rail'}
+    own = lambda rid: 'INTL' not in rid and routes[rid].get('agencyId') == abroad.SZ_AGENCY  # noqa: E731
+    heads: dict[str, str] = {}
+    legs: dict[str, list[str]] = defaultdict(list)
+    for rid in sorted(rail):
+        number = rail[rid]
+        if not number:
             continue
-        if len(p['stops']) > len(longest.get(rid, [])):
-            longest[rid] = p['stops']
-        served_ids[rid].update(p['stops'])
+        legs[number].append(rid)
+        best = heads.get(number)
+        if best is None or (own(rid), len(longest[rid])) > (own(best), len(longest[best])):
+            heads[number] = rid
+    name = lambda stop: names.get(stop, stop)  # noqa: E731
+    out = {}
+    for rid, number in rail.items():
+        # Two SŽ routes of one number are two trains; only a foreign leg is someone else's.
+        head = heads[number] if number and 'INTL' in rid else rid
+        first, last = name(longest[head][0]), name(longest[head][-1])
+        comes, goes = abroad.train_ends(mapping.route_name(routes[head]), first, last)
+        if number and (head == heads[number]):
+            comes = comes or next((e for r in legs[number] if (e := abroad.end_text(name(longest[r][0]), longest[r][0]))), None)
+            goes = goes or next((e for r in legs[number] if (e := abroad.end_text(name(longest[r][-1]), longest[r][-1]))), None)
+        out[rid] = {'from': comes or abroad.end_text(first, longest[head][0]) or first,
+                    'to': goes or abroad.end_text(last, longest[head][-1]) or last, 'head': head, 'stops': len(longest[head])}
+    return out
+
+
+def build(routes: dict, patterns: list[dict], names: dict[str, str], operator_of=lambda r: r.get('agencyId'),
+          runs: Optional[dict] = None) -> dict[str, dict]:
+    """routeId -> {'groupId', 'via'} for every route. `patterns`: [{'routeId', 'stops': [stop ids]}];
+    `names`: stop id -> name; `runs`: train_runs of them, when already worked out."""
+    runs = train_runs(routes, patterns, names) if runs is None else runs
+    longest = _longest(routes, patterns)
+    served_ids: dict[str, set[str]] = defaultdict(set)
+    for p in patterns:
+        if p.get('routeId') in routes:
+            served_ids[p['routeId']].update(p['stops'])
     groups: dict[str, list[str]] = defaultdict(list)
     out = {}
     for rid, r in routes.items():
         stops = longest.get(rid)
-        if stops:
+        if rid in runs:
+            key = 'rail|' + '|'.join(sorted(stopgroups.normalize(runs[rid][end]) for end in ('from', 'to')))
+        elif stops:
             ends = [stopgroups.normalize(names.get(s, s)) for s in (stops[0], stops[-1])]
             key = f'{operator_of(r) or rid.split(":", 1)[0]}|{r.get("mode")}|{ends[0]}|{ends[1]}'
         else:
@@ -50,7 +98,7 @@ def build(routes: dict, patterns: list[dict], names: dict[str, str], operator_of
         groups[group].append(rid)
         out[rid] = {'groupId': group, 'via': None}
     for members in groups.values():
-        if len(members) < 2:
+        if len(members) < 2 or members[0] in runs:
             continue
         # Towns every variant passes: their stops name a way last (a village names it better than a city street).
         towns = frozenset.intersection(*(frozenset(_place(names.get(x, x)) for x in served_ids[rid]) for rid in members))
@@ -122,14 +170,55 @@ def table() -> dict[str, dict]:
         stops = sources.stops.get()
     except UpstreamError:
         return _built['value'] or {}
-    key = (id(routes.value), id(pats.value), id(stops.value))
+    key = (id(routes.value), id(pats.value), id(stops.value), abroad.learned())
     with _lock:
         if _built['key'] != key:
             from . import operators as companies
             ids = companies.table()['canonical']
-            _built.update(key=key, value=build(routes.value, pats.value['patterns'], sources.stop_names(),
-                                               lambda r: companies.canonical(r.get('agencyId'), ids)))
+            names = sources.stop_names()
+            runs = train_runs(routes.value, pats.value['patterns'], names)
+            _built.update(key=key, runs=runs, value=build(routes.value, pats.value['patterns'], names,
+                                                          lambda r: companies.canonical(r.get('agencyId'), ids), runs))
         return _built['value']
+
+
+def runs() -> dict[str, dict]:
+    """train_runs of the timetable table() was built from."""
+    table()
+    return _built['runs'] or {}
+
+
+def _way(run: dict) -> tuple[str, str]:
+    return stopgroups.normalize(run['from']), stopgroups.normalize(run['to'])
+
+
+def _trains_of_line(route_id: str) -> tuple[Optional[dict], list[tuple[str, dict]]]:
+    """The route's run and the other trains of its line, one route each: [(head routeId, run)]. Its own train's other
+    routes and foreign legs that follow another route are left out."""
+    t, found = table(), runs()
+    mine = found.get(route_id)
+    if not mine or route_id not in t:
+        return None, []
+    group = t[route_id]['groupId']
+    return mine, [(rid, run) for rid, run in sorted(found.items())
+                  if run['head'] == rid and rid not in (route_id, mine['head']) and t.get(rid, {}).get('groupId') == group]
+
+
+def same_way(route_id: str) -> list[str]:
+    """The other trains of a train's line that go its way."""
+    mine, others = _trains_of_line(route_id)
+    return [rid for rid, run in others if _way(run) == _way(mine)]
+
+
+def way_back(route_id: str) -> Optional[dict]:
+    """{'routeId', 'destination'} of a train of the line going the other way (the one that calls most often, so
+    likely the one that runs any day); None when there is none."""
+    mine, others = _trains_of_line(route_id)
+    back = [(run['stops'], rid, run) for rid, run in others if _way(run) == _way(mine)[::-1]]
+    if not back:
+        return None
+    _, rid, run = max(back, key=lambda item: item[:2])
+    return {'routeId': rid, 'destination': run['to']}
 
 
 def of(route_id: str) -> dict:
@@ -139,7 +228,6 @@ def of(route_id: str) -> dict:
 
 def siblings(route_id: str) -> list[dict]:
     """The route's group, itself included: [{'routeId', 'via', 'name'}], busiest-named first."""
-    from . import mapping
     t = table()
     mine = t.get(route_id)
     if not mine:

@@ -184,6 +184,12 @@ _carriers: dict[str, str] = {}  # through coaches' number -> the number of the t
 _home: dict[str, tuple[str, str, str]] = {}  # a foreign leg's trip id -> SŽ's (trip id, route id, name) of the same train (learn)
 
 
+def learned() -> frozenset:
+    """What learn knows of the trains' places abroad, as a key: what was built from train_ends is built again when it
+    changes."""
+    return frozenset(dict(_feed_ends).items())
+
+
 def _number(route_name: Optional[str]) -> Optional[str]:
     """A train's number, whatever the category each leg's operator gives it ('RG 678' and 'IR 678' are one train)."""
     category, number = train_parts(route_name or '')
@@ -644,6 +650,8 @@ def learn(trips: Sequence[dict]) -> None:
         if ride and (train := _number(_route_name(ride['route']))) != number:
             _carriers[number] = train
             carried.setdefault((day, train), []).extend(legs)
+    # A day with fewer of a train's legs must not take back an end another day named; written once, for readers.
+    found: dict[str, tuple[Optional[str], Optional[str]]] = {}
     for (day, number), legs in ordered:  # every carrier is known by now: a train goes on as its coaches where it must
         ride = rides[day, number]
         legs = [*legs, *([ride] if ride else []), *carried.get((day, number), [])]
@@ -651,13 +659,17 @@ def learn(trips: Sequence[dict]) -> None:
         if run:
             both = [*legs, *map(_a_day_earlier, legs)]  # a run just after midnight goes on from last evening's leg
             whole = whole_run(run, both)
-            _feed_ends[number] = (whole['comes'], whole['goes'])
+            comes, goes = found.get(number, (None, None))
+            found[number] = (whole['comes'] or comes, whole['goes'] or goes)
             if 'INTL' not in run['id'] and _number(_route_name(run['route'])) == number:
                 head, tail = segments(run, both)
                 # Only legs of the run's own service day: yesterday evening's leg of a night train goes on as the run
                 # SŽ files today, which its trip id (no day in it) would open as yesterday's at that hour.
                 _home.update({t['id']: (run['id'], run['route']['gtfsId'], _route_name(run['route'])) for t, _, _ in head + tail
                               if t['id'] != run['id'] and any(t is leg for leg in legs) and number in ((own := _number(_route_name(t['route']))), _carriers.get(own))})
+    for number, (comes, goes) in found.items():
+        known = _feed_ends.get(number, (None, None))
+        _feed_ends[number] = (comes or known[0], goes or known[1])
 
 
 def as_one_train(vehicles: Sequence[dict]) -> list[dict]:
