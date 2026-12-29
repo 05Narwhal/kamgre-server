@@ -13,6 +13,7 @@
 On time = less than ON_TIME_LATE late, the one definition of rollup.py and the app.
 """
 import math
+import time
 from datetime import date, datetime, timedelta
 from typing import Optional
 from zoneinfo import ZoneInfo
@@ -118,8 +119,11 @@ def train(number: str, day: date, lang: str) -> Optional[dict]:
 def waiting_of(run: dict) -> dict:
     """{'waitsFor': who it waits for on single track, where and how long} of a run, while a proven wait is ahead."""
     from . import trainlive
-    wait = trainlive.wait_for_trip(run['id'], (run.get('scheduledDepartures') or run['departures'])[0])
-    return {'waitsFor': wait} if wait else {}
+    departures = run.get('scheduledDepartures') or run.get('departures')
+    wait = departures and trainlive.wait_for_trip(run['id'], departures[0])
+    arrivals = run.get('scheduledArrivals') or run.get('arrivals')
+    arrived = wait and arrivals and time.time() > arrivals[-1] + wait['delaySeconds']
+    return {'waitsFor': wait} if wait and not arrived else {}
 
 
 def stay_links(number: str, day: date, run: dict) -> dict:

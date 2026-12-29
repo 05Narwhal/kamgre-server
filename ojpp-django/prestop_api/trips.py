@@ -320,7 +320,9 @@ def _waited(time_: dict, plan_run: dict, wait: dict) -> dict:
         arrives = time_['realtimeArrival'] - time_['scheduledArrival']
     if delay is None or delay <= said or time_.get('realtimeState') == 'CANCELED':
         return time_
-    return {**time_, 'realtime': False, 'predictedDelay': arrives if here else delay, **({'predictedLeaves': delay} if here else {})}
+    if here:
+        return {**time_, 'realtime': False, **({'predictedDelay': arrives} if arrives else {}), 'predictedLeaves': delay}
+    return {**time_, 'realtime': False, 'predictedDelay': delay}
 
 
 def _placed(run: dict, update: Optional[dict]) -> dict:

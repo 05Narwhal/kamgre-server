@@ -4,7 +4,9 @@ from unittest import mock
 
 from django.test import SimpleTestCase
 
-from prestop_api import mapping, predictions, raillayout, scheduled, trainholds, trainlive
+from prestop_api import journeys, mapping, predictions, raillayout, scheduled, trainholds, trainlive
+from prestop_api import trains as train_pages
+from prestop_api.tests.test_insane import plan as otp_plan, request, ride
 from prestop_api.tests.test_train_live import SZ, T0, board_row, plan_of, shape_for, update
 
 # A - b - C - D, single track, 5 km each; b is a halt where nothing can pass.
@@ -80,10 +82,12 @@ class OnTheMap(Clean):
         self.assertNotIn('heldFor', v['1'])
 
     def test_it_goes_on_from_there_without_a_jump(self):
-        positions = [km_of(at_minute(t / 2, updates=late())['2']) for t in range(16, 54)]
-        self.assertEqual(positions, sorted(positions, reverse=True))  # towards A, never back
-        self.assertLess(max(abs(a - b) for a, b in zip(positions, positions[1:])), 1.0)
-        self.assertAlmostEqual(km_of(at_minute(23, updates=late())['2']), 5, places=1)  # 10 min of running from 18
+        for remember in (False, True):  # as the server asks: what it drew before is kept
+            scheduled._entered.clear()
+            positions = [km_of(at_minute(t / 2, updates=late(), remember=remember)['2']) for t in range(16, 54)]
+            self.assertEqual(positions, sorted(positions, reverse=True))  # towards A, never back
+            self.assertLess(max(abs(a - b) for a, b in zip(positions, positions[1:])), 1.0, (remember, positions))
+            self.assertAlmostEqual(km_of(at_minute(23, updates=late(), remember=remember)['2']), 5, places=1)  # 10 min of running from 18
 
     def test_never_two_trains_through_each_other(self):
         for delay in (2, 5, 8, 12, 20, 30):
@@ -122,6 +126,29 @@ class OnTheMap(Clean):
         v = at_minute(14, updates={**late(), **update(Y, 'C', 0, stamp=T0 + m(12))})
         self.assertEqual(v['2']['heldFor']['train'], 'LP 1')
 
+    def test_a_timetable_that_has_both_in_one_block_still_draws_one_waiting(self):
+        wrong = train(3, ('D', 0, 0), ('C', 8, 8), ('A', 18, 18))  # in C - A from 8 while X is in it until 10
+        for half in range(0, 60):
+            v = at_minute(half / 2, trains=(X, wrong), remember=True)
+            if '1' in v and '3' in v:
+                a, b = km_of(v['1']), km_of(v['3'])
+                self.assertFalse(0.01 < a < 9.99 and 0.01 < b < 9.99, (half / 2, a, b))
+        scheduled._entered.clear()
+        self.assertEqual(at_minute(9, trains=(X, wrong))['3']['heldFor']['train'], 'LP 1')
+
+    def test_its_own_report_that_it_has_not_left_lets_it_be_held_again(self):
+        at_minute(11.5, remember=True)  # drawn on time: Y is in C - A
+        v = at_minute(12, updates={**late(), **late(1.5, Y, 'C')}, remember=True)  # both report: Y is still at C, X is late
+        self.assertEqual(v['2']['heldFor']['train'], 'LP 1')
+
+    def test_a_train_with_a_measured_position_is_told_no_waiting_point(self):
+        report = {'delay': m(1), 'station': 'D', 'next': 'C', 'event': 'departure', 'at': T0 + m(2), 'kind': 'actual',
+                  'coords': (lat('C') + 0.001, 14.3)}
+        with mock.patch.object(trainlive, 'waits_open', return_value=True):
+            v = at_minute(9, updates=late(), live={'2': report})
+        self.assertEqual(v['2']['quality'], 'observed')
+        self.assertNotIn('heldFor', v['2'])
+
     def test_a_train_placed_by_the_feed_is_never_moved_and_the_other_yields(self):
         # The feed has Y on the way to b while X's late timetable would have it in the block: X waits at A.
         v = at_minute(14, updates=late(12), obstacles={Y['id']: (lat('b') + 0.01, 14.3)})
@@ -143,6 +170,39 @@ class OnTheMap(Clean):
         before = {**Y, 'serviceDay': Y['serviceDay'] - 86_400}
         v = at_minute(14, trains=(X, before), updates=late())
         self.assertEqual(v['2']['heldFor']['train'], 'LP 1')
+
+
+class Reported(Clean):
+    """Where a report puts a train, and what is sent for a short stand (review a12291412192d2)."""
+
+    def test_sz_naming_the_next_station_leaves_the_blocks_between_free(self):
+        express = train(4, ('D', 0, 0), ('A', 15, 15))  # passes C without calling
+        report = {'delay': m(1), 'station': 'D', 'next': 'A', 'event': 'departure', 'at': T0 + m(2), 'kind': 'actual', 'coords': None}
+        v = at_minute(6, trains=(X, express), updates=late(), live={'4': report})
+        self.assertEqual(v['4']['heldFor']['train'], 'LP 1')
+
+    def test_a_forecast_for_a_station_ahead_is_no_proof_it_got_there(self):
+        ups = {**late(15), **update(Y, 'A', m(1), stamp=T0 + m(2))}
+        v = at_minute(23, updates=ups)
+        self.assertEqual(v['2']['heldFor']['train'], 'LP 1')
+        self.assertAlmostEqual(km_of(v['2']), 10, places=2)
+
+    def test_a_short_stand_is_sent_too_so_the_app_does_not_run_past(self):
+        v = at_minute(11.2, updates=late(1.75))
+        self.assertTrue(v['2']['heldFor']['brief'])
+        self.assertNotIn('brief', at_minute(12, updates=late())['2']['heldFor'])
+
+
+class Ranked(SimpleTestCase):
+    def test_in_normal_mode_a_wait_takes_its_time_from_the_change(self):
+        def waits(leg, now=None):
+            if leg.get('tripId', '').endswith('t1'):
+                leg.update(predictedDelaySeconds=480, predictionBasis='train-wait', waitLate=(0, 480))
+        legs = [ride('10:00:00', '10:20:00', 'IJPP:t1'), ride('10:25:00', '10:50:00', 'IJPP:t2', frm='IJPP:b', to='IJPP:c')]
+        with mock.patch.object(predictions, '_train_wait', side_effect=waits):
+            [j] = journeys.build_journeys(otp_plan(legs), request(insane=False, slack=0), [])
+        self.assertEqual(j['transfers'][0]['status'], 'missed')
+        self.assertNotIn('waitLate', j['legs'][0])
 
 
 class Followers(SimpleTestCase):
@@ -206,3 +266,24 @@ class Proven(Clean):
         other = {'predictionBasis': None, 'predictedDelaySeconds': None}
         self.assertEqual(predictions.transfer_shift(leg, other), -predictions.late_arriving(leg))
         self.assertEqual(predictions.transfer_shift(other, leg), predictions.late_leaving(leg))
+
+    def test_a_wait_over_a_usual_delay_shows_the_wait_and_keeps_the_warning(self):
+        leg = {'mode': 'rail', 'routeId': 'IJPP:r-2', 'tripId': Y['id'], 'scheduledDeparture': mapping.iso(Y['departures'][1]),
+               'scheduledArrival': mapping.iso(Y['arrivals'][2]), 'effectiveDeparture': mapping.iso(Y['departures'][1]),
+               'effectiveArrival': mapping.iso(Y['arrivals'][2]), 'delaySeconds': None, 'predictedDelaySeconds': 1800, 'predictionBasis': 'history'}
+        with mock.patch.object(scheduled, 'plan_at', return_value=plan_of([X, Y])), \
+                mock.patch.object(trainlive, 'trip_updates', return_value=self.reported()), mock.patch.object(trainlive.sz, 'reports', return_value={}):
+            predictions._train_wait(leg, T0 + m(9))
+        self.assertEqual(leg['predictionBasis'], 'train-wait')
+        self.assertLess(leg['predictedDelaySeconds'], 1800)
+        with mock.patch.object(predictions, 'usual', return_value={'09:00': 1800.0}):
+            self.assertEqual(predictions.usual_arrival(leg, 9 * 3600), 1800)
+
+    def test_a_train_that_has_arrived_says_no_wait(self):
+        said = {'train': 'LP 1', 'station': 'C', 'delaySeconds': m(8)}
+        run = train(2, ('D', 0, 0), ('C', 8, 11), ('A', 21, 21))
+        with mock.patch.object(trainlive, 'wait_for_trip', return_value=said):
+            with mock.patch('time.time', return_value=T0 + m(20)):
+                self.assertEqual(train_pages.waiting_of(run), {'waitsFor': said})
+            with mock.patch('time.time', return_value=T0 + m(30)):
+                self.assertEqual(train_pages.waiting_of(run), {})

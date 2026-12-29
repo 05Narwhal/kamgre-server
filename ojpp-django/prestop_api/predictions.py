@@ -222,8 +222,10 @@ def _train_wait(leg: dict, now: Optional[float] = None) -> None:
             max(carried, round(gets_off - (_ts(leg['effectiveArrival']) - arrives))))
     if late == (carried, carried):
         return  # what is live or carried already says as much
-    live = leg['predictedDelaySeconds'] or 0
-    leg.update(predictedDelaySeconds=max(gets_off, live), predictionBasis='train-wait', waitsFor=trainlive.waits_for(wait), waitLate=late)
+    usual = leg['predictionBasis'] == 'history'  # no time of this ride: not added to the wait, the change still warns of it
+    live = 0 if usual else leg['predictedDelaySeconds'] or 0
+    leg.update(predictedDelaySeconds=max(gets_off, live), predictionBasis='train-wait', waitsFor=trainlive.waits_for(wait), waitLate=late,
+               **({'usualToo': True} if usual else {}))
 
 
 def late_leaving(leg: dict) -> int:
@@ -251,7 +253,7 @@ def usual_arrival(leg: dict, trip_start: Optional[int]) -> Optional[int]:
     """The usual delay (s) of a ride a change is made from: the median of at least 5 of its trips (usual_delays), only
     when the ride's own prediction is history (nothing live or carried). `trip_start`: its departure from the first stop,
     seconds after midnight. The depot start delay, learned from 3 samples, is not used."""
-    if leg.get('predictionBasis') != 'history' or trip_start is None:
+    if (leg.get('predictionBasis') != 'history' and not leg.get('usualToo')) or trip_start is None:
         return None
     median = (usual(leg['routeId'], _service_day(_ts(leg['scheduledDeparture']))) or {}).get(_hhmm(trip_start))
     return round(median) if median is not None and median >= RISK_FROM else None

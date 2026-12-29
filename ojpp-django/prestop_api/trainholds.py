@@ -18,7 +18,6 @@ from typing import Optional
 
 from . import trainwaits
 
-BROKEN = 60  # s the timetable itself may overlap two opposite trains (times are whole minutes)
 
 
 class Path:
@@ -29,10 +28,14 @@ class Path:
             for t in (arrival, departure):
                 latest = max(latest, t)  # delays of neighbouring stations need not agree: it never runs back in time
                 self.points.append((latest, float(i)))
+        self._index()
+
+    def _index(self) -> None:
+        self.times, self.xs = [p[0] for p in self.points], [p[1] for p in self.points]
 
     def reach(self, x: float) -> float:
         """The first time it is at `x`."""
-        xs = [p[1] for p in self.points]
+        xs = self.xs
         i = bisect_left(xs, x)
         if i >= len(xs):
             return self.points[-1][0]
@@ -43,7 +46,7 @@ class Path:
 
     def leave(self, x: float) -> float:
         """The last time it is at `x`."""
-        xs = [p[1] for p in self.points]
+        xs = self.xs
         i = bisect_right(xs, x)
         if i == 0:
             return self.points[0][0]
@@ -54,11 +57,10 @@ class Path:
 
     def at(self, t: float) -> tuple[float, bool, float]:
         """(x at time `t`, whether it stands there, x made a second)."""
-        times = [p[0] for p in self.points]
-        i = bisect_right(times, t)
+        i = bisect_right(self.times, t)
         if i == 0:
             return self.points[0][1], True, 0.0
-        if i >= len(times):
+        if i >= len(self.times):
             return self.points[-1][1], True, 0.0
         (t0, x0), (t1, x1) = self.points[i - 1], self.points[i]
         if x1 == x0:
@@ -82,6 +84,7 @@ class Path:
         before = [(min(t, now), px) for t, px in self.points if px < x]
         here = [(first + offset, x)] + ([(last + offset, x)] if last > first else [])
         self.points = before + here + [(t + offset, px) for t, px in self.points if px > x]
+        self._index()
 
     def hold(self, x: float, until: float) -> None:
         """It stands at `x` until `until`; what is ahead moves by as much, less what its longer stops take up."""
@@ -99,16 +102,18 @@ class Path:
             previous = (t, px)
             out.append((t + late, px))
         self.points = out
+        self._index()
 
 
 class Train:
     """`plan`, `path`: its timetable's way and the one it is drawn by (moved by its live delay, before any hold).
     `uses`: raillayout.occupancy of its timetable calls. It cannot be held where `fixed` (its place is measured), before
-    the stop `past` (it has been reported there or beyond), or at a block in `entered` (it was already drawn into it)."""
+    the stop `past` (it has been reported there or beyond), or at a block in `entered` (it was already drawn into it; the
+    value is when it left after standing there, or None where it did not stand)."""
 
-    def __init__(self, key, plan: Path, path: Path, uses: list, past: float = 0, fixed: bool = False, entered: Optional[set] = None):
+    def __init__(self, key, plan: Path, path: Path, uses: list, past: float = 0, fixed: bool = False, entered: Optional[dict] = None):
         self.key, self.plan, self.path, self.uses = key, plan, path, uses
-        self.past, self.fixed, self.entered = past, fixed, entered or set()
+        self.past, self.fixed, self.entered = past, fixed, entered or {}
         self.holds: list[dict] = []  # {'x', 'from', 'until', 'for' (the key waited for), 'point', 'block'}
 
     def pinned(self, use: dict) -> bool:
@@ -126,9 +131,8 @@ def _until(u: Train, use: dict, v: Train, theirs: dict) -> Optional[float]:
     if end <= their_start:
         return None  # through before the other goes in
     if theirs['from'] != use['from']:
-        if start >= their_end or (theirs['earliest_exit'] > use['latest_enter'] + BROKEN and use['earliest_exit'] > theirs['latest_enter'] + BROKEN):
-            return None
-        return their_end
+        # Also where the timetable itself has both inside (the feed's fault): one is drawn waiting, never one through the other.
+        return their_end if start < their_end else None
     mine, other = (u.plan.leave(use['x']), u.plan.reach(use['exit_x'])), (v.plan.leave(theirs['x']), v.plan.reach(theirs['exit_x']))
     if (mine[0] - other[0]) * (mine[1] - other[1]) < 0 or (start >= their_start and end >= their_end):
         return None  # the timetable has one pass the other here, or it is behind it already
@@ -139,6 +143,14 @@ def _until(u: Train, use: dict, v: Train, theirs: dict) -> Optional[float]:
 def hold(trains: list[Train]) -> list[tuple]:
     """Hold what must be held (the trains' `path` and `holds` change). Returns the clashes nothing can undo, as
     (key, key, block): two pinned trains coming at each other in one block."""
+    for u in trains:  # where it was drawn standing, it stood: the way it is drawn by does not change once it has left
+        for use in u.uses:
+            left = u.entered.get(use['id'])
+            if left is None or u.fixed or use['x'] < u.past or left <= (leaves := u.path.leave(use['x'])):
+                continue
+            u.path.hold(use['x'], left)
+            u.holds.append({'x': use['x'], 'from': u.path.reach(use['x']), 'until': left, 'for': None,
+                            'point': use['from'], 'block': use['id'], 'late': left - leaves})
     placed: dict[str, list] = {}
     clashes, free = [], []
     for u in trains:

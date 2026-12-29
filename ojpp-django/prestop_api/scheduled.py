@@ -497,9 +497,10 @@ def off_replaced(fed: list[dict], now: Optional[float] = None, drops: Optional[l
 HOLD_AHEAD = 3600       # s: a train starting this soon may hold one already on its way
 HOLD_BEHIND = 3 * 3600  # s: one that ended this long ago may still have held the ones after it
 SHOW_HOLD = 300         # s before a hold the app is told of it, so that it does not run the train past the place
+SEND_HOLD = 5  # s: a stand this long is told to the app, which would otherwise run past and be drawn back
 SAY_HOLD = 60           # s: a shorter one is drawn and not said
-_entered: dict = {}     # (trip id, service day) -> the blocks it was drawn into, where it is never held after all
-_uses: dict = {}        # (trip id, service day, first departure, last arrival) -> raillayout.occupancy of its timetable
+_entered: dict = {}     # (trip id, service day) -> {block it was drawn into (never held there after all): when it left, if held}
+_uses: dict = {}        # (trip id, service day, first departure, last arrival) -> (raillayout.occupancy of its timetable, its path)
 
 
 def _shape_of(shape_index: dict, trip: dict) -> Optional[dict]:
@@ -509,14 +510,17 @@ def _shape_of(shape_index: dict, trip: dict) -> Optional[dict]:
     return shape
 
 
-def _track_uses(layout, trip: dict) -> list[dict]:
+def _track_uses(layout, trip: dict) -> tuple[list[dict], trainholds.Path]:
+    """The single-track blocks of a train's timetable, and its way by it (never changed: holds move the drawn one)."""
     t_arr, t_dep = trainlive.timetable_of(trip)
     key = (trip['id'], trip.get('serviceDay'), t_dep[0], t_arr[-1])
-    if key not in _uses:
+    got = _uses.get(key)
+    if got is None:
         if len(_uses) > 3000:
             _uses.clear()
-        _uses[key] = layout.occupancy([(s['gtfsId'], a, d) for s, a, d in zip(trip['stops'], t_arr, t_dep)], _service_date(trip))
-    return _uses[key]
+        got = _uses[key] = (layout.occupancy([(s['gtfsId'], a, d) for s, a, d in zip(trip['stops'], t_arr, t_dep)], _service_date(trip)),
+                            trainholds.Path(list(zip(t_arr, t_dep))))
+    return got
 
 
 def _x_of(distances: list, d: float) -> float:
@@ -574,7 +578,7 @@ def _single_track(trips: list[dict], derived: dict, updates: dict, live: dict, n
                 or trainlive.replaced(derived, trip):
             continue
         seen.add(run_key)
-        uses = _track_uses(layout, trip)
+        uses, planned = _track_uses(layout, trip)
         if not uses:
             continue
         own = owns[id(trip)] = trainlive.of(derived, trip, updates, live)
@@ -582,15 +586,18 @@ def _single_track(trips: list[dict], derived: dict, updates: dict, live: dict, n
         path = trainholds.Path(list(zip(timed['arrivals'], timed['departures'])))
         shape = _shape_of(shape_index, trip)
         measured = shape if shape and len(shape['distances']) == len(trip['stops']) else None
-        # Where it is known to have been, it is not put back: a reported delay (never a recorded 0, which may be no
-        # report) at a station it has reached, or the station SŽ names as its next.
-        found = trainlive.station_delays(trip, updates, live)[0]
-        past = max((j for j, d in enumerate(found) if d and d > 0 and t_arr[j] + d <= now), default=0)
+        # Where it is known to have been, it is not put back: a delay (never a recorded 0, which may be no report) at a
+        # station it had reached when that was reported, or the station before the one SŽ names as its next.
+        found, _, told, _ = trainlive.station_delays(trip, updates, live)
+        told = min(now, told) if told else now
+        past = max((j for j, d in enumerate(found) if d and d > 0 and t_arr[j] + d <= told), default=0)
         position, x = obstacles.get(trip['id']), None
         report = live.get(trainlive.number_of(trip) or '') if own and own['source'] == 'sz' else None
         if report and own['reported'] is not None:
             key = sz.station_key(report.get('next') or '')
-            past = max(past, next((k for k, s in enumerate(trip['stops']) if key and sz.station_key(s.get('name') or '') == key), 0))
+            ahead = next((k for k, s in enumerate(trip['stops']) if key and sz.station_key(s.get('name') or '') == key), 0)
+            # it is at or past the stop before that one; after a departure from there, not before it either
+            past = max(past, ahead - 1 + (1e-6 if report.get('event') == 'departure' else 0))
             at = locate(timed, shape, now)
             kept = _held({'stops': trip.get('stations') or trip['stops']}, shape, report, at)
             if measured and kept and kept != at and kept['distance'] is not None:
@@ -602,28 +609,38 @@ def _single_track(trips: list[dict], derived: dict, updates: dict, live: dict, n
         if x is not None:
             path.move(x, now)
         key = (trip['id'], trip.get('serviceDay'))
+        drawn = dict(_entered.get(key) or ())  # a copy: the thread drawing the live list writes the memory
+        # Its own later report says it has not left yet: it is not in that block, whatever was drawn.
+        entered = {u['id']: drawn[u['id']] for u in uses if u['id'] in drawn and path.leave(u['x']) < now}
         names[key] = mapping.route_name(trip['route']) or trip['id']
-        trains.append(trainholds.Train(key, trainholds.Path(list(zip(t_arr, t_dep))), path, uses, past=past, fixed=bool(position),
-                                       entered=set(_entered.get(key, ()))))
+        trains.append(trainholds.Train(key, planned, path, uses, past=past, fixed=bool(position),
+                                       entered=entered))
     trainholds.hold(trains)
     if remember:
         if len(_entered) > 4000:
-            _entered.clear()
+            for key in [k for k in _entered if (k[1] or 0) < now - 2 * 86400]:
+                del _entered[key]
         for t in trains:
             if t.path.start <= now:
-                _entered.setdefault(t.key, set()).update(u['id'] for u in t.uses if t.path.leave(u['x']) < now)
+                held, drawn = {h['block']: h['until'] for h in t.holds}, _entered.setdefault(t.key, {})
+                for use in t.uses:
+                    if t.path.leave(use['x']) >= now:
+                        drawn.pop(use['id'], None)
+                    elif use['id'] not in drawn:
+                        drawn[use['id']] = held.get(use['id'])
     return {t.key: (t, names) for t in trains if t.holds}
 
 
 def _held_for(held: Optional[tuple], own: Optional[dict], timed: dict, shape: Optional[dict], now: float) -> Optional[dict]:
     """Where a train drawn waiting on single track stands, for whom and until when ({'train', 'station', 'until',
     'latitude', 'longitude'}), from SHOW_HOLD before it gets there: by the position rule, or by a proven wait."""
-    found = None
+    found, brief = None, False
     if held:
         train, names = held
-        hold = next((h for h in train.holds if h['until'] > now and h['late'] >= SAY_HOLD), None)
+        hold = next((h for h in train.holds if h['for'] is not None and h['until'] > now and h['late'] >= SEND_HOLD), None)
         if hold and hold['from'] - now <= SHOW_HOLD:
             found = (names[hold['for']], raillayout.layout().points[hold['point']]['name'], hold['until'], hold['x'])
+            brief = hold['late'] < SAY_HOLD
     wait = own and own.get('wait')
     if not found and wait and wait['leaves'] is not None:
         call = wait['call']
@@ -633,7 +650,8 @@ def _held_for(held: Optional[tuple], own: Optional[dict], timed: dict, shape: Op
         return None
     train_name, station, until, x = found
     lon, lat = _point_of(x, timed['stops'], shape)
-    return {'train': train_name, 'station': station, 'until': mapping.iso(until), 'latitude': round(lat, 6), 'longitude': round(lon, 6)}
+    return {'train': train_name, 'station': station, 'until': mapping.iso(until), 'latitude': round(lat, 6), 'longitude': round(lon, 6),
+            **({'brief': True} if brief else {})}
 
 
 def vehicles(now: Optional[float] = None, skip_trips: frozenset = frozenset(), live: Optional[dict] = None,
@@ -763,7 +781,8 @@ def vehicles(now: Optional[float] = None, skip_trips: frozenset = frozenset(), l
             if beyond or own.get('kind') == 'predicted':
                 out[-1]['delayKind'] = 'predicted'  # SŽ's forecast, or the last delay in Slovenia carried abroad: not a measurement
         if not replacement:
-            if held_for := _held_for(holding, own, timed, shape, now):
+            # A measured train is where it was measured: the app must not stop it at a waiting point.
+            if quality != 'observed' and (held_for := _held_for(holding, own, timed, shape, now)):
                 out[-1]['heldFor'] = held_for  # it stands there: drawn so, with a note, and the app does not run it past
             wait = own and own.get('wait')
             if wait and at['stop'] <= wait['call'] + 1:

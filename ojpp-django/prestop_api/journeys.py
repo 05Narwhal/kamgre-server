@@ -1463,6 +1463,9 @@ def build_journeys(data: dict, req: dict, alerts: list[dict], plan_for=None) -> 
                     meets = available >= required + safety
                     status = 'missed' if available < required + min(0, safety) else ('tight' if available < required + RISKY_TRANSFER else 'safe')
                 else:
+                    if 'train-wait' in (previous.get('predictionBasis'), leg.get('predictionBasis')):
+                        # A wait is not in the live times: in this mode too it can only take time from the change.
+                        available += min(0, predictions.transfer_shift(previous, leg))
                     status, meets, _ = transfer_walk.rate(available, required, safety)
                 # Risky: the arriving ride's usual delay leaves less than the walk needs. Nothing else about the change
                 # moves. The next vehicle running late now gives that time back.
@@ -1471,7 +1474,8 @@ def build_journeys(data: dict, req: dict, alerts: list[dict], plan_for=None) -> 
                     late = predictions.usual_arrival(previous, previous_meta.get('tripStart'))
                     spare = _ts(leg['effectiveDeparture']) - _ts(previous['effectiveArrival']) + predictions.late_leaving(leg)
                     if late is not None and spare - late < required:
-                        previous['predictedDelaySeconds'] = late  # the ride says the same number as the change
+                        if previous['predictionBasis'] == 'history':
+                            previous['predictedDelaySeconds'] = late  # the ride says the same number as the change
                         risk = {'usualDelaySeconds': late}
                 transfers.append({'requiredSeconds': required, 'safetySeconds': safety, 'availableSeconds': round(available),
                                   'platform': m['platform'] or None, 'meetsSafetyMargin': meets, 'status': status, 'legId': leg['id'],
@@ -1483,6 +1487,7 @@ def build_journeys(data: dict, req: dict, alerts: list[dict], plan_for=None) -> 
             previous, previous_meta, walking = leg, m, 0.0
         for leg in legs:
             leg.pop('waitLate', None)  # the transfers are rated: not part of the answer
+            leg.pop('usualToo', None)
         notices = []
         for leg in legs:
             for alert_id in leg['alertIds']:
