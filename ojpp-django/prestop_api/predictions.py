@@ -110,19 +110,22 @@ def departure(route_id: str, start: int, day) -> Optional[dict]:
 CHAIN_HOPS = 6  # trips back along a vehicle's sure stays to find the one it is running now
 
 
-def previous_trip(route_id: str, start: int, day, hops: int = CHAIN_HOPS, sure_only: bool = False) -> Optional[dict]:
+def previous_trip(route_id: str, start: int, day, hops: int = CHAIN_HOPS, sure_only: bool = False, pattern: str = '') -> Optional[dict]:
     """Today's run of the departure this one continues on the same vehicle: {'tripId', 'vehicleId', 'routeId',
     'delaySeconds' (live, or None), 'slack' (s of its delay the layover takes up)}; None for a depot start or unknown.
 
     When that trip has not started yet, the vehicle is followed further back, but only along `sure` stays (a depot
     start or a `likely` one ends it): the trip it runs now passes its delay on, each layover taking up its usual
-    share, and `delaySeconds` is what reaches the end of the trip just before this one."""
+    share, and `delaySeconds` is what reaches the end of the trip just before this one. `pattern`: the stops of the
+    departure asked about, where known; a learned row of other stops (the other direction, same minute) is not its."""
     from prestop_statistics import stays
     d = departure(route_id, start, day)
     if not d or d['origin'] != 'continues' or (sure_only and d['level'] != 'sure'):
         return None
+    if pattern and d.get('pattern') and d['pattern'] != pattern:
+        return None
     try:
-        run = stays.run_today(d['prev_route_id'], d['prev_start'], day)
+        run = stays.run_today(d['prev_route_id'], d['prev_start'], day, d.get('prev_pattern') or '', bool(d.get('across')))
     except Exception as e:  # noqa: BLE001
         logger.warning('Previous trip of %s unavailable: %r', route_id, e)
         return None
@@ -131,7 +134,7 @@ def previous_trip(route_id: str, start: int, day, hops: int = CHAIN_HOPS, sure_o
         return {**run, 'slack': slack}
     if d['level'] != 'sure' or hops <= 1:
         return None
-    before = previous_trip(d['prev_route_id'], d['prev_start'], day, hops - 1, sure_only=True)
+    before = previous_trip(d['prev_route_id'], d['prev_start'], day, hops - 1, sure_only=True, pattern=d.get('prev_pattern') or '')
     if not before or before['delaySeconds'] is None:
         return None
     return {**before, 'delaySeconds': max(0, before['delaySeconds'] - max(0, before['slack'] or 0)), 'slack': slack}

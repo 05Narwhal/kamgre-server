@@ -248,7 +248,7 @@ class LearnedOriginTests(SimpleTestCase):
         runs = {('IJPP:A', 9 * 3600): {'tripId': 'IJPP:a', 'vehicleId': 'IJPP:v1', 'routeId': 'IJPP:A', 'delaySeconds': 900}}
         carried = lambda: predictions.previous_trip('IJPP:C', 11 * 3600 + 40 * 60, day)
         with mock.patch.object(predictions, 'departure', side_effect=lambda r, s, d: learned.get((r, s))), \
-                mock.patch('prestop_statistics.stays.run_today', side_effect=lambda r, s, d: runs.get((r, s))):
+                mock.patch('prestop_statistics.stays.run_today', side_effect=lambda r, s, d, *_: runs.get((r, s))):
             # 15 min late on A, B's layover takes up 2 of them: B ends 13 min late, C's 5-min layover leaves 8.
             self.assertEqual((carried()['tripId'], carried()['delaySeconds'], carried()['slack']), ('IJPP:a', 780, 300))
             learned[('IJPP:B', self.START)]['level'] = 'likely'  # a likely stay carries nothing further back
@@ -261,6 +261,19 @@ class LearnedOriginTests(SimpleTestCase):
             self.assertIsNone(carried())
             del learned[('IJPP:B', self.START)]  # B starts from the depot (not learned as continuing)
             self.assertIsNone(carried())
+
+    def test_the_chain_does_not_follow_the_other_direction(self):
+        # C continues B's run of stops 'aaaa'; the only row learned for that minute is the other direction's.
+        from datetime import date
+        link = {'origin': 'continues', 'level': 'sure', 'absorb': 0, 'prev_end': None}
+        learned = {('IJPP:C', 200): {**link, 'prev_route_id': 'IJPP:B', 'prev_start': 100, 'prev_pattern': 'aaaa'},
+                   ('IJPP:B', 100): {**link, 'pattern': 'bbbb', 'prev_route_id': 'IJPP:A', 'prev_start': 50, 'prev_pattern': 'cccc'}}
+        run = {'tripId': 'IJPP:a', 'vehicleId': 'IJPP:v1', 'routeId': 'IJPP:A', 'delaySeconds': 600}
+        with mock.patch.object(predictions, 'departure', side_effect=lambda r, s, d: learned.get((r, s))), \
+                mock.patch('prestop_statistics.stays.run_today', side_effect=lambda r, s, d, *_: run if r == 'IJPP:A' else None):
+            self.assertIsNone(predictions.previous_trip('IJPP:C', 200, date(2026, 10, 9)))
+            learned[('IJPP:B', 100)]['pattern'] = 'aaaa'
+            self.assertEqual(predictions.previous_trip('IJPP:C', 200, date(2026, 10, 9))['tripId'], 'IJPP:a')
 
     def test_a_depot_start_has_its_own_usual_delay(self):
         second = ride('10:25:00', '10:50:00', 'IJPP:t2', frm='IJPP:b', to='IJPP:c')

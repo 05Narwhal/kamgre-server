@@ -120,11 +120,13 @@ def watches(request):
     notify_at = _time(body, 'notifyAt')
     scheduled_at = _time(body, 'scheduledAt', required=False)
     ends_at = _time(body, 'endsAt', required=False)
+    exit_scheduled_at = _time(body, 'exitScheduledAt', required=False)
     if not Watch.objects.filter(subscription=sub, client_id=client_id).exists() and sub.watches.count() >= MAX_WATCHES:
         raise ApiError(422, 'TOO_MANY_WATCHES', f'At most {MAX_WATCHES} reminders per device')
     Watch.objects.update_or_create(subscription=sub, client_id=client_id, defaults={
         'kind': kind, 'notify_at': notify_at, 'title': _text(body, 'title', 120), 'body': _text(body, 'body', 300), 'url': url,
         'trip_ids': trip_ids, 'stay_trip_ids': stay_trip_ids, 'stop_id': stop_id, 'exit_stop_id': exit_stop_id, 'scheduled_at': scheduled_at,
+        'exit_scheduled_at': exit_scheduled_at,
         'expires_at': max(t for t in (ends_at, scheduled_at, notify_at) if t) + KEEP_AFTER,
         # A changed reminder starts over.
         'sent_reminder': False, 'last_delay': None, 'last_status': '', 'last_sent': None, 'journey_state': {},

@@ -31,6 +31,7 @@ class Watch(models.Model):
     scheduled_at = models.DateTimeField(null=True, blank=True)
     # A journey's last stop: where the rider gets off its final ride (journey.py), else unknown.
     exit_stop_id = models.CharField(max_length=200, blank=True, default='')
+    exit_scheduled_at = models.DateTimeField(null=True, blank=True)  # planned arrival there; null: an older reminder
     # Trips of a journey the rider stays on the vehicle for (a `sure` stay): no change to make at their start (journey.py).
     stay_trip_ids = models.JSONField(default=list, blank=True)
     # Last delay (s) and status ('ok' | 'canceled') the user was told about; empty until first seen.

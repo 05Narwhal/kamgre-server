@@ -530,11 +530,22 @@ def all_departures() -> dict[tuple, dict[int, dict]]:
     return dict(out)
 
 
-def run_today(route_id: str, start: int, day: date) -> Optional[dict]:
-    """Today's run of a departure: {'tripId', 'vehicleId', 'routeId', 'delaySeconds' (live, or None)}."""
-    row = VehicleTrip.objects.filter(route_id=route_id, start=start, service_date=day).order_by('-last_seen').first()
-    if not row:
+def run_today(route_id: str, start: int, day: date, pattern: str = '', across: bool = False) -> Optional[dict]:
+    """Today's run of a departure: {'tripId', 'vehicleId', 'routeId', 'delaySeconds' (live, or None)}.
+
+    A line often leaves both ends in one minute: `pattern`, the stops a learned row speaks of, keeps the other
+    direction's run out. A stay that holds `across` patterns (a changed timetable) still takes a run of other stops,
+    where no day ever had two patterns leaving at that time."""
+    rows = list(VehicleTrip.objects.filter(route_id=route_id, start=start, service_date=day).order_by('-last_seen'))
+    if pattern:
+        same = [r for r in rows if r.pattern in (pattern, '')]
+        if not same and across and not VehicleTrip.objects.filter(route_id=route_id, start=start).exclude(pattern='') \
+                .values('service_date').annotate(n=Count('pattern', distinct=True)).filter(n__gt=1).exists():
+            same = rows
+        rows = same
+    if not rows:
         return None
+    row = rows[0]
     fresh = (timezone.now() - row.last_seen).total_seconds() <= blocks.LIVE_AGE
     return {'tripId': row.trip_id, 'vehicleId': row.vehicle_id, 'routeId': row.route_id, 'delaySeconds': row.end_delay if fresh else None}
 

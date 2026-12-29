@@ -32,12 +32,12 @@ _usual: dict = {}
 TEXT = {
     'sl': {'late': '{route} predvidoma zamuja {minutes} min ({stop} {at})', 'risk': 'Prestop na {stop} je negotov: le {spare} za prestop na {route}',
            'missed': 'Prestop na {stop} verjetno ne bo uspel: {route} odpelje prej, kot prispete', 'alert': 'Motnja na poti: {title}',
-           'minutes': '{} min', 'none': 'nič časa',
+           'tight': 'Prestop na {stop} je negotov: za prestop na {route} morda ne bo časa', 'minutes': '{} min',
            'off': 'Naslednja postaja, izstop: {stop}', 'transfer': 'Prestop na {stop}: {route} odpelje ob {at}{place}',
            'then': ' · {route} odpelje ob {at}{place}', 'track': 'tir {}', 'platform': 'peron {}', 'usually': 'običajno {}'},
     'en': {'late': '{route} is expected {minutes} min late ({stop} {at})', 'risk': 'Your change at {stop} is at risk: only {spare} to catch {route}',
            'missed': "You'll probably miss your change at {stop}: {route} leaves before you arrive", 'alert': 'Disruption on your way: {title}',
-           'minutes': '{} min', 'none': 'no time',
+           'tight': 'Your change at {stop} is at risk: there may be no time to catch {route}', 'minutes': '{} min',
            'off': 'Get off at {stop} next', 'transfer': 'Transfer at {stop}: {route} leaves {at}{place}',
            'then': ' · {route} leaves {at}{place}', 'track': 'track {}', 'platform': 'platform {}', 'usually': 'usually {}'},
 }
@@ -52,15 +52,26 @@ def _meters(a: dict, b: dict) -> float:
     return math.hypot(((a.get('longitude') or 0) - (b.get('longitude') or 0)) * kx, ((a.get('latitude') or 0) - (b.get('latitude') or 0)) * 110_574)
 
 
-def rides(trip_ids: list[str], first_stop: str, trips: dict, exit_stop: str = '') -> list[dict]:
+def _call(stops: list[dict], stop_id: str, after: int, at: Optional[float], key: str) -> Optional[int]:
+    """The index (from `after`) of the call at a stop. A run may call there twice: the one planned nearest `at`, by
+    timetable (as watcher.trip_state); the first without `at`."""
+    calls = [i for i in range(after, len(stops)) if stops[i]['stopId'] == stop_id]
+    if not calls:
+        return None
+    return calls[0] if at is None else min(calls, key=lambda i: abs((_ts(stops[i].get(key)) or 0) - at))
+
+
+def rides(trip_ids: list[str], first_stop: str, trips: dict, exit_stop: str = '', board_at: Optional[float] = None,
+          exit_at: Optional[float] = None) -> list[dict]:
     """[{'trip', 'board', 'alight'}] (stop indexes; alight None for the last ride unless `exit_stop`, the stop where the
-    journey ends, is on it) for the watched trips we know."""
+    journey ends, is on it) for the watched trips we know. `board_at` and `exit_at`: the planned times (unix s) of the
+    first departure and the last arrival, which tell the calls apart on a run that passes a stop twice."""
     known = [trips[t] for t in trip_ids if t in trips and trips[t].get('stops')]
     out = []
     for n, trip in enumerate(known):
         stops = trip['stops']
         if n == 0:
-            board = next((i for i, s in enumerate(stops) if s['stopId'] == first_stop), 0)
+            board = _call(stops, first_stop, 0, board_at, 'scheduledDeparture') or 0
         else:
             prev = out[-1]
             best = None
@@ -81,7 +92,7 @@ def rides(trip_ids: list[str], first_stop: str, trips: dict, exit_stop: str = ''
         out.append({'trip': trip, 'board': board, 'alight': None})
     if out and exit_stop and out[-1]['trip']['id'] == trip_ids[-1]:
         last = out[-1]
-        last['alight'] = next((i for i, s in enumerate(last['trip']['stops'][last['board'] + 1:], start=last['board'] + 1) if s['stopId'] == exit_stop), None)
+        last['alight'] = _call(last['trip']['stops'], exit_stop, last['board'] + 1, exit_at, 'scheduledArrival')
     return out
 
 
@@ -118,8 +129,10 @@ def state(watch, trips: dict, alerts: list[dict], now: float, stays: frozenset =
     """{'late': {tripId: delay}, 'changes': {index: spare s}, 'getoff': [indexes of rides to leave next],
     'transfers': {index: [leaves (unix s), bay or track]} for changes due soon, 'alerts': [ids], 'where': {...for the texts}}.
     `stays`: trips the rider stays on the vehicle for, so there is nothing to get off or change at their start."""
-    built = rides(watch.trip_ids, watch.stop_id, trips, watch.exit_stop_id)
-    late, changes, getoff, transfers, where = {}, {}, [], {}, {}
+    built = rides(watch.trip_ids, watch.stop_id, trips, watch.exit_stop_id,
+                  watch.scheduled_at.timestamp() if watch.scheduled_at else None,
+                  watch.exit_scheduled_at.timestamp() if watch.exit_scheduled_at else None)
+    late, changes, getoff, transfers, where, guessed = {}, {}, [], {}, {}, []
     for n, ride in enumerate(built):
         trip, stops = ride['trip'], ride['trip']['stops']
         board = stops[ride['board']]
@@ -142,7 +155,7 @@ def state(watch, trips: dict, alerts: list[dict], now: float, stays: frozenset =
         if n + 1 < len(built) and ride['alight'] is not None and not staying:
             nxt = built[n + 1]
             alight, boards = stops[ride['alight']], nxt['trip']['stops'][nxt['board']]
-            arrive, _ = delay_at(trip, alight, arrival=True)
+            arrive, arrive_live = delay_at(trip, alight, arrival=True)
             leave, live = delay_at(nxt['trip'], boards, arrival=False)
             leaves = _ts(boards['scheduledDeparture']) + (leave or 0 if live else 0)
             if arrives - HEADS_UP <= now < leaves and not boards.get('canceled'):
@@ -154,9 +167,13 @@ def state(watch, trips: dict, alerts: list[dict], now: float, stays: frozenset =
             if f'off:{n}' in where:
                 where[f'off:{n}']['next'] = info
             # Only a delay the next vehicle has now helps: "usually late" is no bet for the one to catch.
-            spare = (_ts(boards['scheduledDeparture']) + (leave if live and leave else 0)) - (_ts(alight['scheduledArrival']) + max(0, arrive or 0))
+            spare = (_ts(boards['scheduledDeparture']) + (leave if live and leave else 0)) - (_ts(alight['scheduledArrival']) + (max(0, arrive or 0) if arrive_live else 0))
+            if not arrive_live and spare >= 0:  # nor is "usually late" enough to say it is missed: at worst no time to spare
+                spare = max(0, spare - max(0, arrive or 0))
             if _ts(alight['scheduledArrival']) + max(0, arrive or 0) > now - 60:
                 changes[str(n)] = round(spare)
+                if not arrive_live:
+                    guessed.append(str(n))
                 where[str(n)] = {'route': nxt['trip'].get('routeName') or '?', 'stop': boards.get('name') or alight.get('name') or ''}
     routes = {r['trip'].get('routeId') for r in built}
     stop_ids = {s['stopId'] for r in built for s in r['trip']['stops'][r['board']:(r['alight'] + 1 if r['alight'] is not None else None)]}
@@ -165,7 +182,7 @@ def state(watch, trips: dict, alerts: list[dict], now: float, stays: frozenset =
     hits = [a for a in alerts if (set(a.get('routeIds') or []) & routes or set(a.get('stopIds') or []) & stop_ids)
             and a['_from'] <= last and (a.get('_to') is None or a['_to'] >= first)]
     where.update({a['id']: {'title': a['title']} for a in hits})
-    return {'late': late, 'changes': changes, 'getoff': getoff, 'transfers': transfers, 'alerts': sorted(a['id'] for a in hits), 'where': where}
+    return {'late': late, 'changes': changes, 'getoff': getoff, 'transfers': transfers, 'alerts': sorted(a['id'] for a in hits), 'where': where, 'guessed': guessed}
 
 
 def _place(w: dict, text: dict) -> str:
@@ -200,13 +217,16 @@ def news(before: dict, now_state: dict, language: str, quiet: bool = False) -> O
     for key, spare in now_state['changes'].items():
         told = before.get('changes', {}).get(key)
         missed = spare < 0 and told is not None and told < 0  # told already, and "you'll miss it" has no more to say
-        if spare < RISKY and not missed and (told is None or told >= RISKY or abs(spare - told) >= MIN_CHANGE):
+        # Told it is missed, and the live delay dropped out: a guess takes nothing back, or live would say it all again.
+        unsaid = told is not None and told < 0 and key in now_state.get('guessed', ())
+        if spare < RISKY and not missed and not unsaid and (told is None or told >= RISKY or abs(spare - told) >= MIN_CHANGE or spare < 0 <= told):
             w = where[key]
             what = [('changes', key, spare)] + ([('transfers', key, now_state['transfers'][key])] if key in now_state['transfers'] else [])
             if spare < 0:
                 return text['missed'].format(**w), True, what
-            gap = text['minutes'].format(round(spare / 60)) if spare >= 60 else text['none']
-            return text['risk'].format(spare=gap, **w), True, what
+            if spare < 60:
+                return text['tight'].format(**w), True, what
+            return text['risk'].format(spare=text['minutes'].format(round(spare / 60)), **w), True, what
     new_alerts = [a for a in now_state['alerts'] if a not in before.get('alerts', [])]
     if new_alerts:
         return text['alert'].format(**where[new_alerts[0]]), True, [('alerts', new_alerts[0], None)]

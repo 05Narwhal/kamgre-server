@@ -40,7 +40,7 @@ def run(kind: str, lead: int, steps: list) -> list[tuple]:
     """(now, payload, departure then, send result) of every message the watcher tried to send."""
     sub = SimpleNamespace(pk=1, language='sl', failures=0, last_ok=None, delete=lambda: None)
     watch = SimpleNamespace(subscription=sub, kind=kind, trip_ids=['A', 'B'] if kind == 'journey' else ['A'], stay_trip_ids=[],
-                            stop_id='a', exit_stop_id='c' if kind == 'journey' else '', notify_at=DEPARTS - timedelta(minutes=lead), scheduled_at=DEPARTS,
+                            stop_id='a', exit_stop_id='c' if kind == 'journey' else '', exit_scheduled_at=None, notify_at=DEPARTS - timedelta(minutes=lead), scheduled_at=DEPARTS,
                             title='t', body='b', url='/', client_id='x', sent_reminder=False, last_delay=None, last_status='',
                             last_sent=None, journey_state={}, save=lambda: None)
     sent, now = [], START
@@ -83,7 +83,7 @@ class NewsRules(SimpleTestCase):
     @given(st.integers(-15, 90), delays, delays, st.booleans())
     def test_news_is_of_what_is_to_come_and_is_told_once(self, minutes, first, second, quiet):
         now = (DEPARTS + timedelta(minutes=minutes)).timestamp()
-        watch = SimpleNamespace(trip_ids=['A', 'B'], stop_id='a', exit_stop_id='c')
+        watch = SimpleNamespace(trip_ids=['A', 'B'], stop_id='a', exit_stop_id='c', scheduled_at=None, exit_scheduled_at=None)
         alerts = [{'id': 'z', 'title': 'Z', 'routeIds': ['r2'], 'stopIds': [], '_from': 0, '_to': None}]
         with mock.patch.object(journey, '_usual_delay', return_value=None):
             found = journey.state(watch, trips_at(first, second), alerts, now)
@@ -108,7 +108,7 @@ class NewsRules(SimpleTestCase):
     @cases(150)
     @given(st.lists(st.tuples(st.integers(1, 8), delays, delays), min_size=2, max_size=10))
     def test_the_same_words_are_not_said_twice_in_a_row(self, steps):
-        watch = SimpleNamespace(trip_ids=['A', 'B'], stop_id='a', exit_stop_id='c')
+        watch = SimpleNamespace(trip_ids=['A', 'B'], stop_id='a', exit_stop_id='c', scheduled_at=None, exit_scheduled_at=None)
         now, before, said = DEPARTS, None, []
         for step, first, second in steps:
             now += timedelta(minutes=step)

@@ -187,7 +187,7 @@ class CarriedRules(SimpleTestCase):
             chain[('r', 100)] = {'origin': 'continues', 'level': 'sure', 'certainty': 'sure', 'prev_route_id': 'r', 'prev_start': 50,
                                  'prev_end': 90, 'absorb': slack}
         running = 50 if through_an_earlier_one else 100
-        today = lambda route, start, day: {'tripId': 't', 'vehicleId': 'v', 'routeId': route, 'delaySeconds': delay} if start == running else None
+        today = lambda route, start, day, *_: {'tripId': 't', 'vehicleId': 'v', 'routeId': route, 'delaySeconds': delay} if start == running else None
         with mock.patch.object(predictions, 'departure', side_effect=lambda route, start, day: chain.get((route, start))), \
                 mock.patch.object(stays, 'run_today', side_effect=today), mock.patch.object(predictions, '_background', side_effect=lambda key, load, ttl=0: load()), \
                 self.settings(PRESTOP_PREDICTIONS=True):

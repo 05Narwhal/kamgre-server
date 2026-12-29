@@ -163,3 +163,88 @@ class GetOffAndChangeTests(JourneyBase):
         self.tick(1, long_trips())
         [sent] = self.tick(31, long_trips())
         self.assertEqual(sent['body'], 'Prestop na Kolodvor: RG 1 odpelje ob 10:46 · Ljubljana, tir 3')
+
+
+def loop_trips(delay=None):
+    """A loop: bus 27 leaves A (08:20), calls at B (08:30), is back at A (08:40), then B again (08:50) and ends at C."""
+    return {'LPP:t27': {'id': 'LPP:t27', 'routeId': 'LPP:27', 'routeName': '27', 'stops': [
+        stop('LPP:a', 'Start', 46.050, 20, delay), stop('LPP:b', 'Exit', 46.058, 30, delay), stop('LPP:a', 'Start', 46.050, 40, delay),
+        stop('LPP:b', 'Exit', 46.058, 50, delay), stop('LPP:c', 'Depot', 46.070, 55, delay)]}}
+
+
+class LoopRunTests(JourneyBase):
+    """R2: a run that passes both the boarding and the exit stop twice."""
+
+    def setUp(self):
+        super().setUp()
+        Watch.objects.update(trip_ids=['LPP:t27'], stop_id='LPP:a', exit_stop_id='LPP:b',
+                             scheduled_at=NOW + timedelta(minutes=40), exit_scheduled_at=NOW + timedelta(minutes=50))
+
+    def built(self, board, leave):
+        [ride] = journey.rides(['LPP:t27'], 'LPP:a', loop_trips(), 'LPP:b', (NOW + timedelta(minutes=board)).timestamp(),
+                               None if leave is None else (NOW + timedelta(minutes=leave)).timestamp())
+        return ride['board'], ride['alight']
+
+    def test_the_calls_nearest_the_planned_times_are_taken(self):
+        self.assertEqual(self.built(20, 30), (0, 1))
+        self.assertEqual(self.built(40, 50), (2, 3))
+        self.assertEqual(self.built(20, 50), (0, 3))  # round the loop once more before getting off
+        self.assertEqual(self.built(40, None), (2, 3))  # an older reminder: the first call after boarding
+
+    def test_get_off_next_comes_for_the_call_meant(self):
+        self.assertEqual(self.tick(1, loop_trips()), [])
+        self.assertEqual(self.tick(26, loop_trips()), [])  # the first pass by the exit stop is not the rider's
+        [sent] = self.tick(46, loop_trips())
+        self.assertEqual(sent['body'], 'Get off at Exit next')
+
+    def test_a_reminder_without_the_exit_time_still_works(self):
+        Watch.objects.update(exit_scheduled_at=None)
+        self.tick(1, loop_trips())
+        [sent] = self.tick(46, loop_trips())
+        self.assertEqual(sent['body'], 'Get off at Exit next')
+
+
+class UsualDelayTests(JourneyBase):
+    """R2 (from U2): how late a ride usually is warns of a change, but never says it is missed."""
+
+    def usual(self, seconds, bus=None, train=0, minutes=2):
+        found = trips(first_delay=bus)
+        with mock.patch('prestop_push.journey._usual_delay', side_effect=lambda t: seconds if t['id'] == 'LPP:t6' else train):
+            state = journey.state(self.watch, found, [], (NOW + timedelta(minutes=minutes)).timestamp())
+        return state['changes']['0'], state
+
+    def test_a_usual_delay_alone_leaves_no_time_at_worst(self):
+        spare, state = self.usual(900)  # 6 min to change, usually 15 late
+        self.assertEqual(spare, 0)
+        self.assertNotIn('miss', journey.news({'changes': {'0': 360}}, state, 'en')[0])
+        self.assertEqual(self.usual(120)[0], 240)
+
+    def test_a_timetable_that_misses_stays_missed_and_an_early_usual_adds_nothing(self):
+        self.assertEqual(self.usual(-600)[0], 360)
+        found = trips()
+        found['IJPP:rg1']['stops'][0]['scheduledDeparture'] = at(29)  # the train leaves before the bus is due
+        with mock.patch('prestop_push.journey._usual_delay', return_value=300):
+            state = journey.state(self.watch, found, [], (NOW + timedelta(minutes=2)).timestamp())
+        self.assertEqual(state['changes']['0'], -60)
+
+    def test_missed_is_said_once_when_the_live_delay_comes_and_goes(self):
+        def said(before, state):
+            found = journey.news(before, state, 'en')
+            return (found[0], journey.told(before, found[2])) if found else (None, before)
+        _, live = self.usual(900, bus=600)
+        _, guess = self.usual(900)
+        body, before = said({'changes': {'0': 360}, 'transfers': live['transfers']}, live)
+        self.assertIn('miss your change', body)
+        for state in (guess, live):
+            body, before = said(before, {**state, 'transfers': live['transfers']})
+            self.assertIsNone(body)
+
+    def test_no_time_to_spare_has_words_of_its_own(self):
+        _, state = self.usual(900)
+        self.assertIn('there may be no time to catch RG 1', journey.news({'changes': {'0': 360}}, state, 'en')[0])
+
+    def test_the_live_delay_then_says_missed(self):
+        _, warned = self.usual(900)
+        _, live = self.usual(900, bus=390)  # half a minute short: less than MIN_CHANGE from the 0 told
+        self.assertEqual(live['changes']['0'], -30)
+        self.assertIn('miss your change', journey.news({'changes': warned['changes'], 'transfers': live['transfers']}, live, 'en')[0])
