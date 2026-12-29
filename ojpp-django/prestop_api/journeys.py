@@ -1470,7 +1470,8 @@ def build_journeys(data: dict, req: dict, alerts: list[dict], plan_for=None) -> 
                 # Risky: the arriving ride's usual delay leaves less than the walk needs. Nothing else about the change
                 # moves. The next vehicle running late now gives that time back.
                 risk = None
-                if status not in ('missed', 'unknown') and not m.get('held'):
+                # Not where the same vehicle probably goes on: its lateness delays its own next departure.
+                if status not in ('missed', 'unknown') and not m.get('held') and level != 'likely':
                     late = predictions.usual_arrival(previous, previous_meta.get('tripStart'))
                     spare = _ts(leg['effectiveDeparture']) - _ts(previous['effectiveArrival']) + predictions.late_leaving(leg)
                     if late is not None and spare - late < required:

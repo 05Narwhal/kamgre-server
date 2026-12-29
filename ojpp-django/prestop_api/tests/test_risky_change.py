@@ -39,6 +39,13 @@ class RiskyChangeTests(SimpleTestCase):
             self.assertEqual((t['status'], t['availableSeconds'], t['risk']), ('safe', 300, {'usualDelaySeconds': 360}), insane)
             self.assertEqual(j['legs'][0]['predictedDelaySeconds'], 360)
 
+    def test_no_mark_where_the_same_vehicle_probably_goes_on(self):
+        # A late bus delays its own next departure: "usually the same bus" and "risky" cannot both be said.
+        with mock.patch.object(predictions, 'stay_info', return_value=('likely', '')):
+            [j] = self.build(req=request(insane=False, slack=60))
+        self.assertEqual(j['legs'][1]['stayLevel'], 'likely')
+        self.assertEqual((j['transfers'][0]['status'], 'risk' in j['transfers'][0]), ('safe', False))
+
     def test_no_mark_while_the_time_still_holds_the_walk_or_the_delay_is_under_a_minute(self):
         self.assertNotIn('risk', self.build(usual={'09:40': 300.0})[0]['transfers'][0])  # exactly enough
         [j] = self.build(change(start='10:20:30'), usual={'09:40': 45.0}, req=request(insane=False, slack=0))
