@@ -17,7 +17,7 @@ import os
 import re
 from datetime import date, datetime, timedelta
 from functools import lru_cache
-from typing import Callable, Optional, Sequence, TypeVar
+from typing import Callable, Iterator, Optional, Sequence, TypeVar
 from zoneinfo import ZoneInfo
 
 from . import geometry, mapping
@@ -472,9 +472,13 @@ def legs_of(route_name: Optional[str], trips: Sequence[dict]) -> list[dict]:
     their legs too: where it has none of its own, it goes on as them (EN 415: Dobova - Zagreb is filed as EN 40237)."""
     number = _number(route_name)
     own = [t for t in trips if number and t['route'].get('mode') == 'RAIL' and _number(_route_name(t['route'])) == number]
-    ride = carrier(own, trips)
+    # Through coaches: every day's carrier. Several days' timetables hold several, and each leg joins its own by time.
+    nightly: dict = {}
+    for gap, run in _carrying(own, trips):
+        if (day := run.get('serviceDay')) not in nightly or gap < nightly[day][0]:
+            nightly[day] = (gap, run)
     coaches = [t for t in trips if number and t['route'].get('mode') == 'RAIL' and _carriers.get(_number(_route_name(t['route']))) == number]
-    return [*own, ride, *coaches] if ride else [*own, *coaches]
+    return [*own, *(run for _, run in nightly.values()), *coaches]
 
 
 def carrier(legs: Sequence[dict], trips: Sequence[dict]) -> Optional[dict]:
@@ -482,12 +486,16 @@ def carrier(legs: Sequence[dict], trips: Sequence[dict]) -> Optional[dict]:
     only its legs abroad, Zagreb - Dobova and Jesenice - Villach, and runs it here as EN 414. A run in Slovenia that
     leaves the station one of `legs` ends at and reaches the station another starts from, each within MAX_GAP; both
     ends must match, so a train that only reaches a border station (R 4437 to Šentilj) rides in nothing. None when
-    `legs` already have a run in Slovenia, or none fits."""
+    `legs` already have a run in Slovenia, or none fits. Of several, the one with the shortest stands."""
+    return min(_carrying(legs, trips), key=lambda found: found[0], default=(None, None))[1]
+
+
+def _carrying(legs: Sequence[dict], trips: Sequence[dict]) -> Iterator[tuple[int, dict]]:
+    """(the seconds it stands for them, run) of every run in `trips` that carries `legs` (carrier), in their order."""
     legs = [t for t in legs if t.get('stops')]
     if not legs or any(_inside(t) > 1 for t in legs):
-        return None
+        return
     ids = {t['id'] for t in legs}
-    best, gap = None, None
     for run in trips:
         if run['route'].get('mode') != 'RAIL' or run['id'] in ids or len(run.get('stops') or ()) < 2 or _inside(run) < 2:
             continue
@@ -495,9 +503,8 @@ def carrier(legs: Sequence[dict], trips: Sequence[dict]) -> Optional[dict]:
         end, reach = run['stops'][-1]['gtfsId'], run['scheduledArrivals'][-1]
         into = [leave - t['scheduledArrivals'][-1] for t in legs if t['stops'][-1]['gtfsId'] == start and 0 <= leave - t['scheduledArrivals'][-1] <= MAX_GAP]
         out = [t['scheduledDepartures'][0] - reach for t in legs if t['stops'][0]['gtfsId'] == end and 0 <= t['scheduledDepartures'][0] - reach <= MAX_GAP]
-        if into and out and (gap is None or min(into) + min(out) < gap):
-            best, gap = run, min(into) + min(out)
-    return best
+        if into and out:
+            yield min(into) + min(out), run
 
 
 def _joined(run: dict, legs: Sequence[dict]) -> tuple[list[dict], list[dict]]:

@@ -21,6 +21,92 @@ def country():
     return routes, patterns, names
 
 
+INTERNATIONAL = Path(__file__).with_name('fixtures') / 'international_patterns.json'
+
+
+def international():
+    """Every route of every international train on 2026-12-29, all its patterns: (routes, patterns, names) as
+    variants.train_runs reads them, and route id -> the patterns as trips.build_line gives them, one departure each.
+    The fixture's rows: [id, agency, name, [[first stop's id and name, last stop's id and name, stops], ...]]."""
+    routes, patterns, names, lines = {}, [], {}, {}
+    for rid, agency, name, rows in json.loads(INTERNATIONAL.read_text(encoding='utf-8')):
+        routes[rid] = {'gtfsId': rid, 'agencyId': agency, 'mode': 'RAIL', 'shortName': name}
+        for n, (first, first_name, last, last_name, count) in enumerate(rows):
+            names[first], names[last] = first_name, last_name
+            between = [f'{rid}:{n}:{i}' for i in range(count - 2)]
+            patterns.append({'routeId': rid, 'stops': [first, *between, last]})
+            goes = abroad.end_text(last_name, last) or abroad.train_ends(name, first_name, last_name)[1]
+            lines.setdefault(rid, []).append({
+                'id': f'{rid}::{n}', 'tripCount': 1, **({'goesTo': goes} if goes else {}),
+                'stops': [{'stopId': first, 'name': first_name}, *({'stopId': s, 'name': 'vmes'} for s in between), {'stopId': last, 'name': last_name}],
+                'departures': [{'tripId': f'{rid}::{n}', 'departure': f'2026-12-29T{6 + n:02d}:00:00+01:00'}]})
+    return routes, patterns, names, lines
+
+
+class InternationalLineTests(SimpleTestCase):
+    """KG4 T6: an international train's line is one line. No leg of it is a way to choose, and none a second train."""
+
+    def setUp(self):
+        patch = mock.patch.dict(abroad._feed_ends, clear=True)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.routes, patterns, names, self.lines = international()
+        self.runs = variants.train_runs(self.routes, patterns, names)
+
+    def shown(self, rid, patterns=None):
+        return variants.one_way(self.runs[rid], patterns or self.lines[rid])
+
+    def origin_stretches(self, rid):
+        origin = variants.stopgroups.normalize(self.runs[rid]['from'])
+        return {p['id'] for p in self.lines[rid]
+                if variants.stopgroups.normalize(abroad.end_text(p['stops'][0]['name'], p['stops'][0]['stopId']) or p['stops'][0]['name']) == origin}
+
+    def timed(self, rid, first, later):
+        """The route's patterns, the stretch from the train's origin leaving at `first`, every other at `later`."""
+        origin = self.origin_stretches(rid)
+        return [{**p, 'departures': [{'tripId': p['id'], 'departure': f'2026-12-29T{first if p["id"] in origin else later}:00+01:00'}]}
+                for p in self.lines[rid]]
+
+    def test_every_route_of_every_international_train_shows_one_way(self):
+        self.assertGreater(len(self.lines), 200)
+        cut = 0
+        for rid, run in self.runs.items():
+            every = {p['id'] for p in self.lines[rid]}
+            # By day: the origin's stretch leaves first, the others are the same train. By night: they left yesterday.
+            for first, later, picks in (('07:00', '09:00', self.origin_stretches(rid) or every), ('20:00', '10:00', every)):
+                shown = self.shown(rid, self.timed(rid, first, later))
+                self.assertEqual(len(shown), 1, (self.routes[rid]['shortName'], rid, run['from'], run['to']))
+                departures = shown[0]['departures']
+                self.assertEqual({d['tripId'] for d in departures}, every, rid)  # none lost: a rider may come from any
+                picked = {d['tripId'] for d in departures if not d.get('continued')}
+                self.assertEqual(picked, picks, (self.routes[rid]['shortName'], rid, first))
+                self.assertEqual(shown[0]['tripCount'], len(picked))
+            cut += len(self.lines[rid]) > 1
+        self.assertGreaterEqual(cut, 8)
+
+    def test_zurich_zagreb_is_one_line_from_zurich(self):
+        [rid] = [r for r, v in self.routes.items() if v['shortName'] == 'EN 40465']
+        ends = [(p['stops'][0]['name'], p['stops'][-1]['name']) for p in self.lines[rid]]
+        self.assertIn(('Dobova', 'Zagreb Glavni kolodvor'), ends)  # the feed's cut: this was a chip of its own
+        # Tonight's from Zürich and, this morning, last night's on its way from Dobova: two trains, one way to choose.
+        [line] = self.shown(rid, self.timed(rid, '20:40', '10:05'))
+        self.assertEqual((line['stops'][0]['name'], line['goesTo']), ('Zürich HB', 'Zagreb'))
+        self.assertEqual((line['tripCount'], [d.get('continued') for d in line['departures']]), (len(self.lines[rid]), [None] * len(self.lines[rid])))
+        # The same stretch after the one from Zürich is the same train.
+        [line] = self.shown(rid, self.timed(rid, '05:00', '10:05'))
+        self.assertIn(f'{rid}::{ends.index(("Dobova", "Zagreb Glavni kolodvor"))}', [d['tripId'] for d in line['departures'] if d.get('continued')])
+
+    def test_a_later_stretch_alone_is_the_train_and_a_domestic_line_keeps_its_patterns(self):
+        [rid] = [r for r, v in self.routes.items() if v['shortName'] == 'EN 40465']
+        later = [p for p in self.lines[rid] if p['stops'][0]['name'] == 'Dobova']
+        none_first = [p if p in later else {**p, 'tripCount': 0, 'departures': []} for p in self.lines[rid]]
+        [line] = variants.one_way(self.runs[rid], none_first)
+        self.assertEqual([d.get('continued') for d in line['departures']], [None])
+        home = [{'id': f'p{i}', 'tripCount': 1, 'departures': [], 'stops': [{'stopId': 'IJPP:1', 'name': a}, {'stopId': 'IJPP:2', 'name': b}]}
+                for i, (a, b) in enumerate((('Ljubljana', 'Celje'), ('Ljubljana', 'Maribor')))]
+        self.assertEqual(variants.one_way({'from': 'Ljubljana', 'to': 'Maribor'}, home), home)
+
+
 class TrainLineTests(SimpleTestCase):
     def setUp(self):
         # What a timetable read earlier in the run learned must not decide this.

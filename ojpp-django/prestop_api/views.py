@@ -1051,6 +1051,7 @@ def line_detail(request, route_id):
     patterns = _dense(line['patterns'])
     extra = {}
     if line.get('mode') == 'rail':
+        patterns = _one_way(line['id'], patterns)
         patterns = _with_sibling_trains(line['id'], patterns, variants.same_way(line['id']), _day_param(request))
         if back := variants.way_back(line['id']):
             extra['reverse'] = back
@@ -1111,6 +1112,12 @@ def _replaced_runs(patterns: list[dict], day: date) -> Optional[list[dict]]:
 SIBLING_TRAINS = 40
 
 
+def _one_way(route_id: str, patterns: list[dict]) -> list[dict]:
+    """variants.one_way for a route of the loaded timetable; a route that is no train of it keeps its patterns."""
+    run = variants.runs().get(route_id)
+    return variants.one_way(run, patterns) if run else patterns
+
+
 def _with_sibling_trains(route_id: str, patterns: list[dict], siblings: list[str], day) -> list[dict]:
     """A train's line lists every train going its way (variants.same_way) by departure, not by the way each takes: a
     sibling's departures join the pattern ending at the same stop, else the busiest one (another way there, or its
@@ -1126,11 +1133,11 @@ def _with_sibling_trains(route_id: str, patterns: list[dict], siblings: list[str
         except Exception as e:  # The line is still useful with its own trains only.
             logger.warning('Sibling train %s failed: %r', rid, e)
             continue
-        for p in (other or {}).get('patterns') or []:
+        for p in _one_way(rid, (other or {}).get('patterns') or []):
             target = (by_end.get(p['stops'][-1]['name']) if p.get('stops') else None) or patterns[0]
             added = [{**d, 'routeId': rid} for d in p.get('departures') or []]
             target['departures'] += added
-            target['tripCount'] = target.get('tripCount', 0) + len(added)  # "3 trips today": as many as the pills
+            target['tripCount'] = target.get('tripCount', 0) + sum(not d.get('continued') for d in added)  # "3 trips today": as many as the pills
     for p in patterns:
         p['departures'].sort(key=lambda d: d['departure'])
     return patterns

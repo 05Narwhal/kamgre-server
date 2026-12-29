@@ -552,7 +552,7 @@ def _run_of(route_name: str, trip_id: str, day: date) -> tuple[list[dict], Optio
     loaded = {id(t): t for d in (day - timedelta(days=1), day, day + timedelta(days=1)) for t in scheduled.loaded_trips(d)}
     run = next((t for t in loaded.values() if t['id'] == trip_id and scheduled._service_date(t) == day and not t.get('cut')), None)
     legs = abroad.legs_of(route_name, list(loaded.values()))
-    # Through coaches: the carrier legs_of finds may be another day's run of the train; this day's is the one asked for.
+    # Through coaches: a carrier whose coaches' legs are not all loaded is not among legs_of's; it is the one asked for.
     return legs if run is None or any(t is run for t in legs) else [*legs, run], run
 
 

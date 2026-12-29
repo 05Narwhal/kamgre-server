@@ -186,7 +186,7 @@ class OneStopBusTests(SimpleTestCase):
 # Stations as the national feed has them: Slovenia's own ids, others by UIC country (81 Austria, 78 Croatia, ...).
 S = {name: {'gtfsId': sid, 'name': name, 'lat': 46.0, 'lon': 15.0} for name, sid in {
     'München Hauptbahnhof': 'IJPP:INTL-8000261', 'Stuttgart Hauptbahnhof': 'IJPP:INTL-8000096', 'Villach Hauptbahnhof': 'IJPP:INTL-8100147',
-    'Graz Hauptbahnhof': 'IJPP:INTL-8100173', 'Spielfeld-Straß': 'IJPP:INTL-8100999', 'Wien Hauptbahnhof': 'IJPP:INTL-8103000',
+    'Graz Hauptbahnhof': 'IJPP:INTL-8100173', 'Spielfeld-Straß': 'IJPP:INTL-8100999', 'Wien Hauptbahnhof': 'IJPP:INTL-8103000', 'Zürich HB': 'IJPP:INTL-8503000',
     'Zagreb Glavni kolodvor': 'IJPP:INTL-7800020', 'Zaprešić': 'IJPP:INTL-7800021', 'Rijeka': 'IJPP:INTL-7800013', 'Vinkovci': 'IJPP:INTL-7800050',
     'Budapest-Déli': 'IJPP:INTL-5500007', 'Szombathely': 'IJPP:INTL-5500028',
     'Jesenice': 'IJPP:1122836', 'Ljubljana': 'IJPP:1122804', 'Dobova': 'IJPP:1122782', 'Maribor': 'IJPP:1122913', 'Šentilj': 'IJPP:1122935',
@@ -280,6 +280,22 @@ class WholeRunTests(SimpleTestCase):
         onward = _leg('IJPP:5', 'RG 873', ('Šentilj', 1210), ('Maribor', 1220))
         self.assertEqual(abroad.legs_of('R 4437', [onward, _leg('IJPP:INTL-4', 'R 4437', ('Spielfeld-Straß', 1150), ('Šentilj', 1205))])[0]['id'], 'IJPP:INTL-4')
         self.assertEqual(len(abroad.legs_of('R 4437', [onward, _leg('IJPP:INTL-4', 'R 4437', ('Spielfeld-Straß', 1150), ('Šentilj', 1205))])), 1)
+
+    def test_through_coaches_are_whole_on_every_night_in_memory(self):
+        # KG4 T6: EN 40465 (Zürich - Zagreb coaches) rides each morning in that day's EN 415. With several days'
+        # timetables loaded only one day's carrier was found, and the others read "Zürich – Jesenice".
+        def night(n):
+            at, morning = n * 1440, DAY + (n + 1) * 86400
+            return [{**_leg(f'IJPP:INTL-z{n}', 'EN 40465', ('Zürich HB', at + 1240), ('Jesenice', at + 1842)), 'serviceDay': DAY + n * 86400},
+                    {**_leg(f'IJPP:415-{n}', 'EN 415', ('Jesenice', at + 1853), ('Dobova', at + 2043)), 'serviceDay': morning},
+                    {**_leg(f'IJPP:INTL-d{n}', 'EN 40465', ('Dobova', at + 2045), ('Zagreb Glavni kolodvor', at + 2070)), 'serviceDay': morning}]
+
+        nights = [night(n) for n in (0, 1, 2)]
+        legs = abroad.legs_of('EN 40465', [leg for legs in nights for leg in legs])
+        for to_border, carrier, onward in nights:
+            whole = abroad.whole_run(to_border, legs)
+            self.assertEqual((whole['goes'], whole['after'][-1]['name']), ('Zagreb', 'Zagreb Glavni kolodvor'), to_border['id'])
+            self.assertEqual(abroad.whole_run(onward, legs)['comes'], 'Zürich', onward['id'])
 
     def test_a_stop_abroad_is_text_only_by_the_timetable(self):
         legs = FAMILIES['EC out'][0]

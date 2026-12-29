@@ -59,6 +59,10 @@ def train_runs(routes: dict, patterns: list[dict], names: dict[str, str]) -> dic
         if best is None or (own(rid), len(longest[rid])) > (own(best), len(longest[best])):
             heads[number] = rid
     name = lambda stop: names.get(stop, stop)  # noqa: E731
+    others: dict[str, list] = defaultdict(list)  # routeId -> its patterns
+    for p in patterns:
+        if p.get('routeId') in rail and p['stops']:
+            others[p['routeId']].append(p['stops'])
     out = {}
     for rid, number in rail.items():
         # Two SŽ routes of one number are two trains; only a foreign leg is someone else's.
@@ -66,8 +70,11 @@ def train_runs(routes: dict, patterns: list[dict], names: dict[str, str]) -> dic
         first, last = name(longest[head][0]), name(longest[head][-1])
         comes, goes = abroad.train_ends(mapping.route_name(routes[head]), first, last)
         if number and (head == heads[number]):
-            comes = comes or next((e for r in legs[number] if (e := abroad.end_text(name(longest[r][0]), longest[r][0]))), None)
-            goes = goes or next((e for r in legs[number] if (e := abroad.end_text(name(longest[r][-1]), longest[r][-1]))), None)
+            # Each leg's longest pattern first, then its others: a leg route also lists the stretch beyond the far
+            # border (EC 114: Jesenice – München, and the shorter Zagreb – Dobova).
+            ways = [longest[r] for r in legs[number]] + [stops for r in legs[number] for stops in others[r]]
+            comes = comes or next((e for w in ways if (e := abroad.end_text(name(w[0]), w[0]))), None)
+            goes = goes or next((e for w in ways if (e := abroad.end_text(name(w[-1]), w[-1]))), None)
         out[rid] = {'from': comes or abroad.end_text(first, longest[head][0]) or first,
                     'to': goes or abroad.end_text(last, longest[head][-1]) or last, 'head': head, 'stops': len(longest[head])}
     return out
@@ -190,6 +197,31 @@ def runs() -> dict[str, dict]:
 
 def _way(run: dict) -> tuple[str, str]:
     return stopgroups.normalize(run['from']), stopgroups.normalize(run['to'])
+
+
+def one_way(run: dict, patterns: list[dict]) -> list[dict]:
+    """A route's `patterns` (trips.build_line) as the line shows them. An international train's are stretches of one
+    run, not ways to choose from: the feed cuts it at the border, and through coaches ride part of the way in another
+    train (EN 40465: Zürich – Jesenice and Dobova – Zagreb). One pattern stands for them all, the longest one running,
+    and holds every stretch's departures. A later stretch's departure is marked `continued` when a first stretch's is
+    listed before it, being the same train; one with none before it is another train (a night train's morning stretch
+    left yesterday). A train that stays in Slovenia, or one going the other way, keeps what it has."""
+    international = any(p.get('goesTo') or any(abroad.is_abroad_stop(s['name'], s['stopId']) for s in p['stops']) for p in patterns)
+    if len(patterns) < 2 or not international:
+        return patterns
+    start, end = _way(run)
+    place = lambda stop: stopgroups.normalize(abroad.end_text(stop['name'], stop['stopId']) or stop['name'])  # noqa: E731
+    back = [p for p in patterns if p['stops'] and (place(p['stops'][0]) == end or place(p['stops'][-1]) == start)]
+    ours = [p for p in patterns if p['stops'] and p not in back]
+    if len(ours) < 2:
+        return patterns
+    first = [p for p in ours if place(p['stops'][0]) == start]
+    main = max(ours, key=lambda p: (p['tripCount'] > 0, len(p['stops']), p in first))
+    began = min((d['departure'] for p in first for d in p['departures']), default=None)
+    departures = sorted((d if p in first or began is None or d['departure'] < began else {**d, 'continued': True}
+                         for p in ours for d in p['departures']), key=lambda d: d['departure'])
+    on = {'goesTo': run['to'], 'headsign': run['to']} if place(main['stops'][-1]) != end else {}  # it goes on past `main`
+    return [{**main, **on, 'departures': departures, 'tripCount': sum(not d.get('continued') for d in departures)}, *back]
 
 
 def _trains_of_line(route_id: str) -> tuple[Optional[dict], list[tuple[str, dict]]]:
