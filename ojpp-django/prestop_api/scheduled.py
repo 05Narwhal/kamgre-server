@@ -574,11 +574,12 @@ def _single_track(trips: list[dict], derived: dict, updates: dict, live: dict, n
             continue
         t_arr, t_dep = trainlive.timetable_of(trip)
         run_key = (mapping.route_name(trip['route']), t_dep[0])  # listed on two routes, one train (LP 4208)
-        if not t_dep[0] - HOLD_AHEAD <= now <= t_arr[-1] + HOLD_BEHIND or run_key in seen or trip['id'] in (derived.get('suppressed') or {}) \
-                or trainlive.replaced(derived, trip):
+        if not t_dep[0] - HOLD_AHEAD <= now <= t_arr[-1] + HOLD_BEHIND or run_key in seen or trip['id'] in (derived.get('suppressed') or {}):
             continue
         seen.add(run_key)
         uses, planned = _track_uses(layout, trip)
+        gone = replaced_by.crossed(derived, trip)  # buses run these: no train is on them, the rest of it still is
+        uses = [u for u in uses if not any(u['x'] < b and u['exit_x'] > a for a, b, _ in gone)]
         if not uses:
             continue
         own = owns[id(trip)] = trainlive.of(derived, trip, updates, live)

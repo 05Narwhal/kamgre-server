@@ -166,6 +166,21 @@ class OnTheMap(Clean):
         for half in range(0, 45):
             self.assertFalse([v for v in at_minute(half / 2).values() if 'heldFor' in v], half)
 
+    def test_a_train_that_buses_replace_elsewhere_is_still_waited_for(self):
+        # MV 246 on 29 Dec 2026: a bus ran another stretch of it, and the train was left out of the rule whole.
+        plan = plan_of([X, Y])
+        plan['sections'][X['id']] = [{'fromIndex': 1, 'toIndex': 2, 'start': X['departures'][1], 'end': X['arrivals'][2],
+                                      'busTripId': 'IJPP:bus-1', 'busName': 'BUS 1'}]
+        v = at_minute(14, updates=late(), plan=plan)
+        self.assertEqual(v['2']['heldFor']['train'], 'LP 1')
+        self.assertAlmostEqual(km_of(v['2']), 10, places=2)
+
+    def test_a_stretch_buses_run_holds_nobody(self):
+        plan = plan_of([X, Y])
+        plan['sections'][X['id']] = [{'fromIndex': 0, 'toIndex': 1, 'start': X['departures'][0], 'end': X['arrivals'][1],
+                                      'busTripId': 'IJPP:bus-1', 'busName': 'BUS 1'}]
+        self.assertNotIn('heldFor', at_minute(14, updates=late(), plan=plan)['2'])
+
     def test_across_midnight_of_two_service_days(self):
         before = {**Y, 'serviceDay': Y['serviceDay'] - 86_400}
         v = at_minute(14, trains=(X, before), updates=late())
