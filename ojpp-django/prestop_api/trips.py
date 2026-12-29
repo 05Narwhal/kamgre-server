@@ -288,15 +288,34 @@ def load_trips(ids: list[str], day: Optional[date] = None) -> dict[str, dict]:
 def _carried_live(out: dict[str, dict]) -> None:
     """A train with no live time of its own, or only a smaller forecast, whose set comes from a late train (a `sure`
     stay, trainlive.expected): its stops get that delay as a prediction ('predictedDelay', spec 2026-11-01 I12/I13),
-    as the map, the board and journeys show it, in place of the forecast's times. Measured times always win."""
+    as the map, the board and journeys show it, in place of the forecast's times. Measured times always win. The same
+    for the stops past a wait on single track, where it is larger (trainlive.waiting)."""
     from . import trainlive
+    waits_shown = trainlive.waits_open()
     for trip_id, run in out.items():
         static, times = run['static'], run['times']
-        if static.get('mode') != 'rail' or static.get('replacement') or not times or not trainlive.may_carry(static.get('routeName')):
+        if static.get('mode') != 'rail' or static.get('replacement') or not times:
             continue
-        came = trainlive.carried_for_trip(trip_id, times[0]['serviceDay'] + times[0]['scheduledDeparture'])
+        start = times[0]['serviceDay'] + times[0]['scheduledDeparture']
+        came = trainlive.carried_for_trip(trip_id, start) if trainlive.may_carry(static.get('routeName')) else None
         if came and came['delay'] >= 60 and (came.get('over') or not any(t.get('realtime') for t in times)):
             run['times'] = [{**t, 'realtime': False, 'predictedDelay': came['delay']} if t.get('realtimeState') != 'CANCELED' else t for t in times]
+        plan_run, found = trainlive.expected_for_trip(trip_id, start) if waits_shown else (None, None)
+        if found and found.get('wait'):
+            run['times'] = [_waited(t, plan_run, found['wait']['delays']) for t in run['times']]
+
+
+def _waited(time_: dict, plan_run: dict, delays: dict) -> dict:
+    """A stop's times with its wait on single track, where nothing says later still."""
+    from . import trainlive
+    scheduled_at = time_['serviceDay'] + time_['scheduledDeparture']
+    delay = delays.get(trainlive.stop_index(plan_run, scheduled_at))
+    said = time_.get('predictedDelay') or 0
+    if time_.get('realtime'):
+        said = time_['realtimeDeparture'] - time_['scheduledDeparture']
+    if delay is None or delay <= said or time_.get('realtimeState') == 'CANCELED':
+        return time_
+    return {**time_, 'realtime': False, 'predictedDelay': delay}
 
 
 def _placed(run: dict, update: Optional[dict]) -> dict:

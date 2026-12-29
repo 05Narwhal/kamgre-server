@@ -90,17 +90,23 @@ class Layout:
         """When a train is in which block. `calls`: its stops as (stop id, arrival, departure), in order. Each entry is a
         block of `blocks` with 'enter' and 'exit' (by distance through a point it does not stop at), and since it may
         wait at such a point, 'latest_enter' and 'earliest_exit': how late it can still go in and how soon be out.
-        Legs with a stop that is no point, or with no certain way, are left out."""
+        Legs with a stop that is no point, or with no certain way, are left out. 'call' is the index in `calls` of the
+        stop the leg into the block starts from ('stops_here': the block is entered at that very stop), 'exit_call' of
+        the first stop at or after the block's end."""
+        legs: list = []  # legs[i]: (index in `calls` of the stop before point i of the way, point i is that stop)
         way, times = [], []  # times[i]: ((leaving point i of the way, the latest), (arriving at point i + 1, the soonest))
         out: list = []
 
         def close() -> None:
             out.extend({**b, 'enter': times[b['first']][0][0], 'latest_enter': times[b['first']][0][1],
-                        'exit': times[b['last']][1][0], 'earliest_exit': times[b['last']][1][1]} for b in self.blocks(way, day))
+                        'exit': times[b['last']][1][0], 'earliest_exit': times[b['last']][1][1],
+                        'call': legs[b['first']][0], 'stops_here': legs[b['first']][1], 'exit_call': legs[b['last']][0] + 1}
+                       for b in self.blocks(way, day))
             way.clear()
             times.clear()
+            legs.clear()
 
-        for (s1, _, departure), (s2, arrival, _) in zip(calls, calls[1:]):
+        for i, ((s1, _, departure), (s2, arrival, _)) in enumerate(zip(calls, calls[1:])):
             a, b = self.by_stop.get(s1), self.by_stop.get(s2)
             if a and a == b:
                 continue
@@ -116,6 +122,7 @@ class Layout:
                 done += self.stretches[stretch]['km']
                 after = done / total
                 way.append((stretch, p, q))
+                legs.append((i, not before))
                 left, reached = departure + (arrival - departure) * before, departure + (arrival - departure) * after
                 times.append(((left, departure if not before else arrival - run * (1 - before)),
                               (reached, arrival if after >= 0.999 else departure + run * after)))

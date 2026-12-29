@@ -7,7 +7,7 @@ from django.db import InterfaceError, OperationalError, close_old_connections, c
 
 from prestop_api import analytics, coverage, detected, platforms
 from prestop_api.upstream import UpstreamError, get_json
-from prestop_statistics import blocks, dwell, learned, stays, train_stays
+from prestop_statistics import blocks, dwell, learned, stays, train_stays, train_waits
 from prestop_statistics.collector import ScheduleCache, collect_once
 
 logger = logging.getLogger('prestop collector')
@@ -76,6 +76,13 @@ class Command(BaseCommand):
                     logger.info('train stays learned: %s', learned_trains)
             except Exception as e:  # never let the learning stop the delay collector
                 logger.warning('train stays failed: %r', e)
+            try:
+                # Once a night: was the waiting rule right yesterday (train_waits.py)? Shown only once proven.
+                judged = train_waits.nightly()
+                if judged:
+                    logger.info('train waits judged: %s', judged)
+            except Exception as e:  # never let the proof stop the delay collector
+                logger.warning('train waits failed: %r', e)
             try:
                 # API usage counts: Redis -> AnalyticsHour every poll, and the finished day's visitors each night.
                 analytics.flush()

@@ -301,3 +301,16 @@ class TrainStay(models.Model):
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=['from_number', 'to_number'], name='prestop_train_stay_unique')]
+
+
+class TrainWaitDay(models.Model):
+    """How often the waiting rule (prestop_api/trainwaits.py) was right on one service day, judged at night
+    (train_waits.py): `cases` scored and of them `hits`, the ones never reported afterwards, the orders it could not
+    tell, and each case in `detail`. `version` is the rule's: only the current one counts towards the gate."""
+    day = models.DateField(unique=True)
+    version = models.IntegerField()
+    cases = models.IntegerField(default=0)
+    hits = models.IntegerField(default=0)
+    unscored = models.IntegerField(default=0)
+    unclear = models.IntegerField(default=0)
+    detail = models.JSONField(default=list)

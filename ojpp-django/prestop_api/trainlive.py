@@ -15,6 +15,9 @@ and nothing leaves a change station early. A bus is never early either (a delay 
 bus's timetable is slower than the train's). Several buses at once on one stretch (318/1 and 318/2): the report
 cannot tell them apart, so they keep their timetable. With nothing reported at all a vehicle runs by its timetable.
 
+A train may also be late before anything says so: its set comes from a late train (`carried_delay`), or it has to
+wait on single track for one (`waiting`, the rule in trainwaits.py, shown only once proven: train_waits.py).
+
 One function for the map (scheduled.vehicles), boards (replacement.board_rows), the trip view
 (scheduled.synthetic_entry, trips.load_trips) and journeys (journey_legs), so all show the same delay.
 """
@@ -25,7 +28,7 @@ import threading
 import time
 from typing import Optional
 
-from . import mapping, sz
+from . import mapping, raillayout, sz, trainwaits
 from . import replacement as replaced_by
 
 logger = logging.getLogger(__name__)
@@ -273,9 +276,21 @@ def run_delays(plan: dict, run: dict, updates: dict, reports: dict) -> dict[str,
     if not mapping.is_replacement(run['route']):
         # Nothing of its own yet, or only a smaller forecast: the delay of the train whose set it is (a `sure` stay)
         came = expected(plan, run, updates, reports, own=(found, source))
-        if came:
+        if came and came['delay'] is not None:
             found = [came['delay']] + [None] * (len(run['stops']) - 1)
             source, at, kind = came['source'], came['at'], 'predicted'
+        if came and came.get('wait'):
+            # A wait on single track: later from the stop after the passing place on, where nothing says later still
+            wait = came['wait']
+            found, ahead = list(found), carried(found)
+            if ahead[wait['call']] is None:
+                found[0] = 0  # on time until it waits, or `applied` would call the stops before it late too
+            for j in range(wait['call'] + 1, len(found)):
+                # every later stop, or a delay its stops take up again would be carried on to the last one
+                found[j] = max(ahead[j] or 0, wait['delays'].get(j, 0))
+                if found[j] > (ahead[j] or 0):
+                    kind = 'predicted'
+            source, at = source or wait['source'], at or wait['at']
     if source is None:
         return {}
     t_arr, t_dep = _times(run)
@@ -426,8 +441,22 @@ def expected(plan: Optional[dict], run: dict, updates: dict, reports: dict, now:
     measured, so what it says counts as a forecast until `run` is past a station after its first by those numbers, and
     at most until GUESS_AFTER past its timetable departure. SŽ's own report of `run` as measured (sz-live, sz-delays)
     always wins, and so does a larger forecast. `own`: station_delays' (delays, source) of `run` when the caller has
-    them. 'over' in the answer: it replaces a forecast (the caller drops that one's live times)."""
+    them. 'over' in the answer: it replaces a forecast (the caller drops that one's live times).
+
+    Beside it, 'wait' (`waiting`) when `run` has a wait on single track ahead of it; with no carried delay, 'delay' is
+    then None. The carried delay holds for the whole run, the wait from the stop after the passing place on, and a
+    caller takes the larger of the two and of what is reported."""
     now = time.time() if now is None else now
+    came = _carried_over(plan, run, updates, reports, now, own)
+    wait = waiting(plan, run, updates, reports, now)
+    if not wait:
+        return came
+    return {**(came or {'delay': None, 'source': wait['source'], 'at': wait['at'], 'from': None, 'over': False}), 'wait': wait}
+
+
+def _carried_over(plan: Optional[dict], run: dict, updates: dict, reports: dict, now: float,
+                  own: Optional[tuple[list[Optional[int]], Optional[str]]]) -> Optional[dict]:
+    """`expected`'s carried delay."""
     delays, source = own if own is not None else station_delays(run, updates, reports)[:2]
     if source is not None:
         t_arr, t_dep = _times(run)
@@ -445,6 +474,120 @@ def expected(plan: Optional[dict], run: dict, updates: dict, reports: dict, now:
     return {**came, 'over': source is not None}
 
 
+# ---------------------------------------------------------------- waiting on single track (KG4 T2, trainwaits.py)
+
+WAIT_TTL = 30      # s one look at who waits is reused
+REPORTED = 60      # s: a time in the feed this far ahead still counts as reported (its clock and ours)
+MIN_WAIT = 60      # s: a smaller one is not said
+_waits: dict = {}   # (service day, WAIT_TTL bucket) -> (the plan's trips it was worked out for, `waits`' answer)
+_said: dict = {}    # (service day, trip id) -> the stop of the one wait said of it that day: only first claims are proven
+_waits_lock = threading.Lock()
+
+
+def waits_open() -> bool:
+    """Whether the waiting rule has proven itself (prestop_statistics/train_waits.py)."""
+    from prestop_statistics import train_waits
+    return train_waits.is_open()
+
+
+def _waiting_train(plan: dict, run: dict, updates: dict, reports: dict, now: float) -> Optional[tuple[dict, dict]]:
+    """(the rule's train, what `waiting` says of its reports) of a plan's run; None for one the rule leaves out: run
+    by buses for any part, or on its way with nothing reported."""
+    if replaced(plan, run):
+        return None
+    t_arr, t_dep = _times(run)
+    found, source, at, kind = station_delays(run, updates, reports)
+    measured = source == 'sz' and kind == 'actual'  # SŽ's report names the next station, still ahead
+    known = {j: max(0, d) for j, d in enumerate(found) if d is not None and (measured or t_arr[j] + d <= now + REPORTED)}
+    if not known and t_dep[0] + trainwaits.DUE <= now:
+        return None
+    train = {'key': run['id'], 'calls': [(s['gtfsId'], a, d) for s, a, d in zip(run['stops'], t_arr, t_dep)], 'reports': known}
+    return train, {'source': source, 'at': at}
+
+
+def waits(plan: dict, day, updates: dict, reports: dict, now: float) -> dict[str, dict]:
+    """Train trip id -> its wait on service day `day` of a day's plan, worked out once for all trains every WAIT_TTL s:
+    {'delays': {stop index: s late leaving it (arriving, at the last)}, 'call' (the stop after which it waits), 'stops_here' (whether it waits at
+    that stop), 'point' (the passing place), 'for' (the train waited for), 'source', 'at' (of that train's report)}.
+    As proven (train_waits.py): a train's first wait that adds over trainwaits.TELL, said from when it was due to
+    leave the passing place."""
+    key, trips = (day, int(now // WAIT_TTL)), plan.get('trips')
+    hit = _waits.get(key)
+    if hit and hit[0] is trips:
+        return hit[1]
+    with _waits_lock:
+        hit = _waits.get(key)
+        if hit and hit[0] is trips:
+            return hit[1]
+        value = _work_out_waits(plan, day, updates, reports, now)
+        if len(_waits) > 8:
+            _waits.clear()
+        _waits[key] = (trips, value)
+    return value
+
+
+def _work_out_waits(plan: dict, day, updates: dict, reports: dict, now: float) -> dict[str, dict]:
+    layout = raillayout.layout()
+    trains, sources_of, runs = [], {}, {}
+    for trip_runs in (plan.get('trips') or {}).values():
+        for run in trip_runs:
+            if mapping.is_replacement(run['route']) or _service_date(run) != day:
+                continue
+            made = _waiting_train(plan, run, updates, reports, now)
+            if made:
+                trains.append(made[0])
+                sources_of[run['id']], runs[run['id']] = made[1], run
+    out: dict[str, dict] = {}
+    if layout:
+        by_key = {t['key']: t for t in trains}
+        for train_id, found in trainwaits.predict(layout, day, trains)[0].items():
+            run, train = runs[train_id], by_key[train_id]
+            first = next(((w, said) for w in found if (said := trainwaits.claim(train, w))), None)
+            if not first:
+                continue
+            wait, said = first
+            if now < wait['since'] or _said.get((day, train_id), wait['call']) != wait['call']:
+                continue
+            if wait['stops_here'] and _departed(run, wait['call'], reports):
+                continue  # it has left the passing place: the wait did not happen
+            if len(_said) > 2000:
+                _said.clear()
+            _said[(day, train_id)] = wait['call']
+            cause = runs[wait['for']]
+            # as it leaves each stop (on arrival at the last): a long stop takes some of it up
+            last = len(train['calls']) - 1
+            leaving = {j: round(d if j == last else trainwaits.absorbed(d, train['calls'], j, j + 1)) for j, d in said.items()}
+            out[train_id] = {'delays': {j: d for j, d in leaving.items() if d >= MIN_WAIT}, 'call': wait['call'], 'stops_here': wait['stops_here'],
+                             'point': layout.points[wait['point']]['name'], 'for': mapping.route_name(cause['route']),
+                             'source': sources_of[wait['for']]['source'] or 'sz', 'at': sources_of[wait['for']]['at']}
+    return out
+
+
+def _departed(run: dict, call: int, reports: dict) -> bool:
+    """SŽ reports train `run` as having left its stop `call`."""
+    report = reports.get(number_of(run) or '')
+    return bool(report and report.get('event') == 'departure' and _around(run, report['at'])
+                and sz.station_key(report.get('station') or '') == sz.station_key(run['stops'][call].get('name') or ''))
+
+
+def waiting(plan: Optional[dict], run: dict, updates: dict, reports: dict, now: float) -> Optional[dict]:
+    """The wait (see `waits`) of train `run`, or None: none, the rule not proven yet, or a plan it cannot read."""
+    if not plan or not run.get('serviceDay') or not waits_open():
+        return None
+    try:
+        return waits(plan, _service_date(run), updates, reports, now).get(run['id'])
+    except Exception as e:  # noqa: BLE001 - optional: no answer may fail for it
+        logger.warning('Train waits failed: %r', e)
+        return None
+
+
+def stop_index(run: dict, at: float) -> Optional[int]:
+    """The stop of `run` with timetable departure or arrival `at`."""
+    t_arr, t_dep = _times(run)
+    found = min(range(len(t_dep)), key=lambda j: min(abs(t_dep[j] - at), abs(t_arr[j] - at)))
+    return found if min(abs(t_dep[found] - at), abs(t_arr[found] - at)) <= 90 else None
+
+
 def replaced(plan: dict, run: dict) -> bool:
     """Buses run some of train `run` in that day's plan (a replaced stretch, or a bus on from where it ends)."""
     return bool((plan.get('sections') or {}).get(run['id'])) or any(replaced_by.beyond(plan, run))
@@ -460,18 +603,24 @@ def _run_in(plan: Optional[dict], trip_id: str, when: float) -> Optional[dict]:
     return min(runs, key=lambda r: max(0, _times(r)[1][0] - when, when - _times(r)[0][-1]), default=None)
 
 
-def carried_for_trip(trip_id: str, when: float) -> Optional[dict]:
-    """`expected` for the run of a train trip with a stop at `when` (journeys, boards, the trip view, the train page),
-    from the plan of that time, never waiting for one."""
+def expected_for_trip(trip_id: str, when: float) -> tuple[Optional[dict], Optional[dict]]:
+    """(the run, `expected`) of a train trip with a stop at `when` (boards, the trip view), from the plan of that
+    time, never waiting for one."""
     from . import scheduled
     run = _run_in(plan := scheduled.plan_at(when), trip_id, when)
     if not run or mapping.is_replacement(run['route']):
-        return None
+        return None, None
     try:
-        return expected(plan, run, trip_updates(), sz.reports())
+        return run, expected(plan, run, trip_updates(), sz.reports())
     except (KeyError, IndexError, TypeError) as e:  # a plan we cannot read must not take the answer down
-        logger.warning('Carried delay of %s failed: %r', trip_id, e)
-        return None
+        logger.warning('Expected delay of %s failed: %r', trip_id, e)
+        return None, None
+
+
+def carried_for_trip(trip_id: str, when: float) -> Optional[dict]:
+    """`expected_for_trip`'s carried delay alone (journeys, the train page, buses turning round)."""
+    came = expected_for_trip(trip_id, when)[1]
+    return came if came and came['delay'] is not None else None
 
 
 def may_carry(route_name: Optional[str]) -> bool:
@@ -484,22 +633,36 @@ def may_carry(route_name: Optional[str]) -> bool:
 
 def carried_rows(rows: list[dict]) -> list[dict]:
     """Board rows of trains without a live time of their own, or with only a smaller forecast (`expected`), get the
-    carried delay (as SŽ's forecast: 'predicted'); the rest as they are. New dicts, never the cached rows."""
+    carried delay, and rows past a wait on single track the wait where it is larger (both as SŽ's forecast:
+    'predicted'); the rest as they are. New dicts, never the cached rows."""
     from datetime import datetime
     out = []
+    waits_shown = None
     for row in rows:
-        if row.get('mode') != 'rail' or row.get('replacement') or row.get('canceled') or not row.get('tripId') \
-                or not may_carry(row.get('routeName')):
+        if row.get('mode') != 'rail' or row.get('replacement') or row.get('canceled') or not row.get('tripId'):
+            out.append(row)
+            continue
+        carry = may_carry(row.get('routeName'))
+        waits_shown = waits_open() if waits_shown is None else waits_shown
+        if not carry and not waits_shown:
             out.append(row)
             continue
         at = datetime.fromisoformat(row['scheduledAt']).timestamp()
-        came = carried_for_trip(row['tripId'], at)
+        run, came = expected_for_trip(row['tripId'], at)
         mine = datetime.fromisoformat(row['effectiveAt']).timestamp() - at if row.get('effectiveAt') else None
-        if not came or came['delay'] < 60 or (mine is not None and (not came.get('over') or mine >= came['delay'])):
+        delay, source = None, None
+        if came and came['delay'] is not None and came['delay'] >= 60 and (mine is None or came.get('over') and mine < came['delay']):
+            delay, source = came['delay'], came['source']
+        wait = came and came.get('wait')
+        if wait:
+            waited = wait['delays'].get(stop_index(run, at))
+            if waited is not None and waited > max(delay or 0, mine if mine is not None else 0):
+                delay, source = waited, wait['source']
+        if delay is None:
             out.append(row)
             continue
-        out.append({**row, 'effectiveAt': mapping.iso(at + came['delay']), 'updatedAt': mapping.iso(time.time()), 'quality': 'predicted',
-                    'delaySource': came['source'], 'delayKind': 'predicted'})
+        out.append({**row, 'effectiveAt': mapping.iso(at + delay), 'updatedAt': mapping.iso(time.time()), 'quality': 'predicted',
+                    'delaySource': source, 'delayKind': 'predicted'})
     return out
 
 
