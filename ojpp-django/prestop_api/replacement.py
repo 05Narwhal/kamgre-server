@@ -22,7 +22,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 from typing import Callable, Optional
 
-from . import abroad, mapping, sz, trainlive
+from . import abroad, mapping, onward, sz, trainlive
 
 LOCAL = ZoneInfo('Europe/Ljubljana')
 MATCH_WINDOW = 3 * 3600  # s: a train this far from the bus in time is another day's run
@@ -146,7 +146,7 @@ def stretches(plan: Optional[dict], trip_id: str, when: float) -> tuple[Optional
 
 def crossed(plan: Optional[dict], train: dict) -> list[tuple[int, int, dict]]:
     """The stretches of one run of a train (a plan's trip) a bus runs instead that day: [(a, b, section)], in order."""
-    found = (plan or {}).get('sections', {}).get(train['id']) or []
+    found = [] if onward.is_leg(train) else (plan or {}).get('sections', {}).get(train['id']) or []  # by the feed's stops
     last = len(train['stops']) - 1
     out = []
     for s in found:
@@ -164,7 +164,7 @@ def beyond(plan: Optional[dict], train: dict) -> tuple[Optional[dict], Optional[
     """The sections of one run of a train whose bus runs only before its first station or only on from its last one,
     where the feed splits the train (ICS 14: BUS 14006 Ljubljana – Celje, then the train Celje – Maribor): (before,
     after). No stretch of the train is replaced (crossed leaves them out), but the bus runs for that train."""
-    found = (plan or {}).get('sections', {}).get(train['id']) or []
+    found = [] if onward.is_leg(train) else (plan or {}).get('sections', {}).get(train['id']) or []
     last = len(train['stops']) - 1
     before = next((s for s in found if s['fromIndex'] is None and s['toIndex'] == 0
                    and abs(train['arrivals'][0] - s['end']) <= MATCH_WINDOW), None)

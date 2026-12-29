@@ -17,7 +17,7 @@ import time
 from datetime import timedelta
 from typing import Optional
 
-from . import abroad, sources, stopfix, supplement, trips
+from . import abroad, onward, sources, stopfix, supplement, trips
 from .upstream import Cached, UpstreamError, otp
 
 SERVICE_DAYS = 7
@@ -87,6 +87,7 @@ def served_stops(snap: dict) -> tuple[set, dict]:
     counts = departures([i for i in ids if i in by_stop and not supplement.owns(i) and i not in beyond], 1)
     served |= {i for i, n in counts.items() if n}
     served |= served_abroad(beyond, today)
+    served |= onward.served(today, abroad.AHEAD_DAYS) & set(beyond)  # the feed has no train at these (onward.py)
     # The feeds read here (the Trieste bus) look as far ahead over the border.
     served |= supplement.running_stops(today + timedelta(days=i) for i in range(abroad.AHEAD_DAYS + 1)) & set(beyond)
     seen = live_routes()

@@ -48,6 +48,7 @@ PLACES = {
     'zagreb': 'Zagreb', 'rijeka': 'Reka / Rijeka', 'reka': 'Reka / Rijeka', 'pula': 'Pulj / Pula', 'pulj': 'Pulj / Pula',
     'split': 'Split', 'buzet': 'Buzet', 'cakovec': 'Čakovec', 'durmanec': 'Đurmanec',
     'budapest': 'Budimpešta / Budapest', 'budimpesta': 'Budimpešta / Budapest',
+    'venezia mestre': 'Benetke / Venezia Mestre', 'benetke mestre': 'Benetke / Venezia Mestre',
 }
 
 

@@ -651,7 +651,7 @@ def build_board(stop_id: str, stoptimes: Iterable[dict], kind: str, alerts: list
     row stands by its timetable. `live`: trip id -> the delay its vehicle shows (build_vehicles); a delay beyond MAX_UNCONFIRMED_DELAY stays on
     the board only when the trip's vehicle shows it too, else the row has no live data. `updates`: the trip updates
     (trip_update_index), for the run each is about (update_run). `drops`: the stoptimes left out and why (coverage.note)."""
-    from . import abroad, coverage, gps_habit, stopfix
+    from . import abroad, coverage, gps_habit, onward, stopfix
     live, updates = live or {}, updates or {}
     out = []
     known, now = None, time.time()
@@ -687,7 +687,9 @@ def build_board(stop_id: str, stoptimes: Iterable[dict], kind: str, alerts: list
         if end.get('gtfsId') == stop_id:  # a loop: its own stop says nothing about where it goes, its headsign does
             other_end = st.get('headsign') or trip.get('tripHeadsign') or other_end
         elif abroad.is_abroad_stop(other_end, end.get('gtfsId')):
-            other_end = abroad.place(other_end)
+            # Where the feed ends a train short, its real end (onward.py): "Benetke Mestre", not Gorizia.
+            beyond = onward.end_beyond(route, end, (trip.get('arrivalStoptime') or {}).get('scheduledArrival'), day) if kind == 'departure' else None
+            other_end = beyond or abroad.place(other_end)
         elif mode_of(route.get('mode')) == 'rail':  # an international train: its real end abroad
             ends = abroad.train_ends(route_name(route), *((other_end, None) if kind == 'arrival' else (None, other_end)))
             other_end = ends[0 if kind == 'arrival' else 1] or other_end

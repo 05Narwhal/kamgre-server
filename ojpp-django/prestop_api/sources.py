@@ -20,7 +20,7 @@ from zoneinfo import ZoneInfo
 from django.conf import settings
 from django.db import DatabaseError
 
-from . import abroad, coverage, delay_estimate, mapping, names, stopfix, stopgroups, supplement
+from . import abroad, coverage, delay_estimate, mapping, names, onward, stopfix, stopgroups, supplement
 from .upstream import Cached, Snapshot, UpstreamError, get_json, otp
 
 logger = logging.getLogger(__name__)
@@ -47,7 +47,7 @@ BOARD_Q = '''query($id: String!, $start: Long, $range: Int, $n: Int, $omit: Bool
       serviceDay scheduledArrival scheduledDeparture realtimeArrival realtimeDeparture realtime realtimeState
       headsign stopPosition pickupType dropoffType stop { platformCode }
       trip { gtfsId directionId tripHeadsign route { gtfsId shortName longName mode agency { gtfsId } }
-        departureStoptime { stopPosition scheduledDeparture stop { gtfsId name } } arrivalStoptime { stopPosition stop { gtfsId name } } } } } }'''
+        departureStoptime { stopPosition scheduledDeparture stop { gtfsId name } } arrivalStoptime { stopPosition scheduledArrival stop { gtfsId name } } } } } }'''
 TRIP_FIELDS = 'gtfsId directionId tripHeadsign route { gtfsId } arrivalStoptime { stop { name } }'
 
 
@@ -68,7 +68,10 @@ def _load_stops():
                if s['gtfsId'] in added else s for s in raw]
     # A stop abroad only where a service that calls in Slovenia reaches it (abroad.reached).
     try:
-        beyond = abroad.reached(raw, patterns.get().value['patterns'])
+        ran = patterns.get().value
+        known = {s['gtfsId'] for s in raw}
+        raw = raw + [s for s in ran.get('onward') or [] if s['gtfsId'] not in known]  # beyond the feed's end (onward.py)
+        beyond = abroad.reached(raw, ran['patterns'])
     except UpstreamError as e:
         logger.warning('Stops abroad left out, no patterns: %r', e)
         beyond = {}
@@ -433,18 +436,21 @@ def _same_run(update: dict) -> Optional[tuple]:
 # The realtime feed can be a timetable version ahead of OTP's: its newest trips and routes (IJPP:479070 on
 # route IJPP:66623) are unknown there, so their buses had no line ("?") and no destination. Their trip
 # updates still name the stops they serve, which OTP knows: the line is the one whose pattern serves them.
-PATTERNS_Q = '{ patterns { route { gtfsId } stops { gtfsId name } } }'
+PATTERNS_Q = '{ patterns { route { gtfsId shortName longName mode agency { gtfsId } } stops { gtfsId name } } }'
 
 
 def _load_patterns() -> dict:
+    found = otp().query(PATTERNS_Q, timeout=(5, 90))['patterns']
     patterns = [{'routeId': (p.get('route') or {}).get('gtfsId'), 'stops': [s['gtfsId'] for s in p.get('stops') or []],
                  'last': ((p.get('stops') or [{}])[-1] or {}).get('name') or ''}
-                for p in otp().query(PATTERNS_Q, timeout=(5, 90))['patterns']]
+                for p in found]
+    # A train the feed ends short goes on to its real end (onward.py), with the stops that adds.
+    patterns, beyond = onward.extended_patterns(patterns, [p.get('route') for p in found])
     by_stop: dict[str, set[int]] = {}
     for i, p in enumerate(patterns):
         for stop in p['stops']:
             by_stop.setdefault(stop, set()).add(i)
-    return {'patterns': patterns, 'by_stop': by_stop}
+    return {'patterns': patterns, 'by_stop': by_stop, 'onward': beyond}
 
 
 patterns = Cached(_load_patterns, ttl=6 * 3600, max_stale=48 * 3600, revalidate=6 * 3600)
@@ -751,6 +757,8 @@ def _member_board(stop_id: str, kind: str, start: int, alert_list: list[dict], d
     for _ in range(BOARD_PAGES):
         n = 2 * BOARD_MAX if calls else BOARD_MAX  # OTP takes as long for 300 as for 150 (~0.2 s)
         stop = otp().query(BOARD_Q, {'id': stop_id, 'start': at, 'range': until - at, 'n': n, 'omit': kind == 'departure'}).get('stop')
+        if stop is None and stop_id in onward.data()['stations']:
+            stop = {}  # a station the feed lacks, beyond its end (onward.py)
         if stop is None:
             return None
         page = stop.get('stoptimesWithoutPatterns') or []
@@ -775,11 +783,25 @@ def _member_board(stop_id: str, kind: str, start: int, alert_list: list[dict], d
             break
     if drops is not None:
         drops += noted
+    if beyond is not None and stop_id in onward.data()['stations']:
+        kept = _with_onward(kept, stop_id, kind, start, until, alert_list, live)
     if back:
         coverage.note(drops, 'gone before the board starts', *(r for r in rows if (r['effectiveAt'] or r['scheduledAt']) < mapping.iso(start)))
     # A train with nothing of its own: the delay of the train whose set it is (H8); a train whose set goes on as
     # another: "continues as" (I12).
     return trainlive.stay_rows(trainlive.carried_rows(kept, kind))
+
+
+def _with_onward(rows: list[dict], stop_id: str, kind: str, start: int, until: int, alert_list: list[dict], live: dict) -> list[dict]:
+    """A board beyond the feed's end with the calls it has no rows for (onward.py), in the board's order."""
+    from . import scheduled
+    try:
+        calls = onward.stoptimes(stop_id, scheduled.onward_legs(start, until), start, until)
+    except UpstreamError as e:
+        logger.warning('Calls beyond the feed unknown: %r', e)
+        return rows
+    more = mapping.build_board(stop_id, calls, kind, alert_list, live, foreign=True)
+    return sorted([*rows, *more], key=lambda r: r['scheduledAt']) if more else rows
 
 
 def _without_copies(rows: list[dict], kind: str, drops: Optional[list]) -> list[dict]:

@@ -14,7 +14,7 @@ from datetime import date, datetime, timedelta
 from typing import Optional
 from zoneinfo import ZoneInfo
 
-from . import abroad, closures, mapping, platforms, railtrack, roads, stopfix, stopgroups, supplement, tracks
+from . import abroad, closures, mapping, onward, platforms, railtrack, roads, stopfix, stopgroups, supplement, tracks
 from .geometry import MAX_POINTS, SHAPE_POINTS, cumulative, mend, simplify, slice_between, stop_distances, trim_spurs  # noqa: F401
 from .upstream import UpstreamError, otp
 
@@ -599,6 +599,7 @@ def load_line(route_id: str, day: Optional[date] = None) -> Optional[dict]:
     route = supplement.corrected_route(route, day) if route else supplement.added_route(route_id, day)
     if not route:
         return None
+    route = onward.extended_route(route, day)  # a train the feed ends short goes on to its real end
     line, complete = build_line(route, day, time.monotonic() + LINE_ROAD_WAIT)
     _lines.put(key, line, None if complete else PARTIAL_TTL)
     return line
@@ -655,6 +656,7 @@ def build_line(route: dict, day: date, deadline: Optional[float] = None) -> tupl
     origin, destination = mapping.route_ends(route)
     if rail:  # an international train's line: its real ends abroad (abroad.train_ends)
         comes, goes = abroad.train_ends(mapping.route_name(route), origin, destination)
+        goes = goes or route.get('onwardTo')  # the real end of a train the feed ends short (onward.py)
         origin, destination = comes or origin, goes or destination
     long_name = (f'{origin} – {destination}' if rail and (comes or goes) else route.get('longName')) or ''
     ends = None if rail else mapping.popular_ends(patterns, (origin, destination))

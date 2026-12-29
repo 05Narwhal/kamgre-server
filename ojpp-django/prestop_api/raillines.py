@@ -21,7 +21,7 @@ import logging
 import math
 from datetime import timedelta
 
-from . import abroad, geometry, mapping, railtrack, scheduled, sz
+from . import abroad, geometry, mapping, onward, railtrack, scheduled, sz
 from .upstream import Cached, otp
 
 log = logging.getLogger(__name__)
@@ -144,7 +144,8 @@ def stretches(routes: list[dict], shapes: dict, kind: str = 'detailed') -> dict[
     for operator, stops, shape in _running(routes, shapes):
         if _kind(shape, stops) != kind:
             continue
-        if len(stops) < 2 or not abroad.touches_slovenia(stops, lambda s: s.get('name'), lambda s: s.get('gtfsId')):
+        # A stretch beyond the feed's end (onward.py) is the way on of a train that calls here, wholly abroad.
+        if len(stops) < 2 or not (shape.get('onward') or abroad.touches_slovenia(stops, lambda s: s.get('name'), lambda s: s.get('gtfsId'))):
             continue
         if kind == 'unshaped':  # its stops themselves, by name and place
             places = [geometry.point_at(shape['coords'], shape['cum'], d) for d in shape['distances']]
@@ -195,6 +196,10 @@ def _load_shapes() -> dict[str, dict]:
             out[p['code']] = {'coords': coords, 'cum': geometry.cumulative(coords), 'distances': geometry.stop_distances(coords, stops),
                               'ends': [[stops[0]['lon'], stops[0]['lat']], [stops[-1]['lon'], stops[-1]['lat']]] if stops else None,
                               'stops': [sz.station_key(s.get('name') or '') for s in stops]}
+    for code, shape in onward.shapes().items():
+        stops = shape['stops']
+        out[code] = {**shape, 'ends': [[stops[0]['lon'], stops[0]['lat']], [stops[-1]['lon'], stops[-1]['lat']]],
+                     'stops': [sz.station_key(s['name']) for s in stops], 'onward': True}
     return out
 
 
@@ -257,6 +262,7 @@ def _load() -> list[dict]:
     """The coming week's lines. The merge takes seconds, so it runs again only when the stretches have changed."""
     routes = otp().query(_query(scheduled.service_day()), timeout=(5, 90))['routes']
     abroad.check_dates([p for route in routes for p in route.get('patterns') or []])
+    routes = [*routes, *onward.rail_routes(routes, scheduled.service_day())]
     shapes = feed_shapes.get().value
     followed: dict = {}
     track: list = []  # loaded for a rebuild only, and let go after it

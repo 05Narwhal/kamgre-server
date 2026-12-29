@@ -17,7 +17,7 @@ import time
 from datetime import date, datetime, timedelta
 from typing import Optional
 
-from . import abroad, closures, geometry, mapping, raillayout, railtrack, roads, sz, sztimetables, tracks, trainholds, trainlive, usual_sets, zamudil
+from . import abroad, closures, geometry, mapping, onward, raillayout, railtrack, roads, sz, sztimetables, tracks, trainholds, trainlive, usual_sets, zamudil
 from . import replacement as replaced_by
 from .trips import service_day
 from .upstream import Cached, otp
@@ -67,6 +67,7 @@ def _load_shapes() -> dict[str, dict]:
                 continue
             coords = geometry.simplify(coords)
             out[p['code']] = {'coords': coords, 'cum': geometry.cumulative(coords), 'distances': geometry.stop_distances(coords, stops), 'stops': stops}
+    out.update(onward.shapes())  # the calls beyond the feed's end (onward.py)
     return out
 
 
@@ -124,8 +125,9 @@ def _trips_for(day) -> list[dict]:
 
 def _one_each(trips: list[dict]) -> list[dict]:
     """The trips that run, each train once (abroad.own_runs, before cancelled ones go, or a cancelled SŽ train would
-    live on as its foreign copy)."""
+    live on as its foreign copy), with the calls of the trains the feed ends short (onward.legs)."""
     out = [t for t in abroad.own_runs(trips) if not t.get('canceled')]
+    out += onward.legs(out)
     abroad.learn(out)
     return out
 
@@ -135,6 +137,18 @@ def loaded_trips(day: date) -> list[dict]:
     cache = None if day == service_day() else _day_tables.get(day.isoformat())
     snap = (cache or timetable).peek()
     return snap.value if snap else []
+
+
+def onward_legs(start: float, until: float) -> list[dict]:
+    """The legs beyond the feed's end (onward.py) in the timetables of the service days `start` to `until` touches;
+    another day's than today's is waited for briefly, today's never."""
+    days = {datetime.fromtimestamp(t, closures.LOCAL).date() for t in (start, until)}
+    found = {}
+    for day in sorted(days):
+        if day not in (service_day(), service_day() - timedelta(days=1)):
+            day_timetable(day).wait(6)
+        found.update({(t['id'], t['serviceDay']): t for t in loaded_trips(day) if onward.is_leg(t)})
+    return list(found.values())
 
 
 def _service_date(trip: dict) -> date:
@@ -177,11 +191,13 @@ def _derive_into(slot: dict, trips: list[dict], defer_timetables: bool = False) 
         deferred = defer_timetables and (old[-1] is not None or key[-1] is None)
         if all(same(a, b) for a, b in zip(old[:rest], key[:rest])) and (not loaded or deferred or same(old[-1], key[-1])):
             return slot
-    real = replaced_by.sections(trips)
+    # A leg beyond the feed's end has no replacements of its own, and shares its train's id: the plan is the feed's runs.
+    own = [t for t in trips if not onward.is_leg(t)]
+    real = replaced_by.sections(own)
     built = {'buses': [], 'suppressed': {}, 'decided': {}}
     if loaded:
         try:
-            built = closures.build(trips, real, loaded, key[-1])
+            built = closures.build(own, real, loaded, key[-1])
         except Exception as e:  # a notice we cannot read must not take the trains off the map
             logger.warning('Synthetic replacement buses failed: %r', e)
     synthetic, suppressed = built['buses'], built['suppressed']
@@ -190,7 +206,7 @@ def _derive_into(slot: dict, trips: list[dict], defer_timetables: bool = False) 
     for train, extra in closures.sections(synthetic).items():
         merged.setdefault(train, []).extend(extra)
     by_trip: dict[str, list[dict]] = {}
-    for t in trips:
+    for t in own:
         by_trip.setdefault(t['id'], []).append(t)
     slot.update(key=key, sections=merged, synthetic=synthetic, by_id={b['id']: b for b in synthetic}, trips=by_trip,
                 suppressed=suppressed, decided=built['decided'])
@@ -354,7 +370,8 @@ def locate(trip: dict, shape: Optional[dict], now: float) -> Optional[dict]:
     stop it is at or heading to, whether it stands there, and its speed; None if not running."""
     arr, dep = trip['arrivals'], trip['departures']
     # A bus with one stop in Slovenia (Sežana -> Opčine): it waits there until it leaves the country.
-    if not dep[0] - BOARDING <= now <= (dep[0] if len(arr) == 1 else arr[-1] + ARRIVED):
+    # A leg beyond the feed's end (onward.py) stands at the joint from the feed's arrival, however long that is.
+    if not min(dep[0] - BOARDING, trip.get('standsFrom', dep[0])) <= now <= (dep[0] if len(arr) == 1 else arr[-1] + ARRIVED):
         return None
     distances = shape['distances'] if shape and len(shape['distances']) == len(arr) else None
     for i in range(len(arr)):
@@ -474,7 +491,7 @@ def off_replaced(fed: list[dict], now: Optional[float] = None, drops: Optional[l
     replaced = _derive()['sections']
     if not any(v.get('mode') == 'rail' and v.get('tripId') in replaced for v in fed):
         return fed
-    trips = {t['id']: t for t in timetable.get().value if t['id'] in replaced}
+    trips = {t['id']: t for t in timetable.get().value if t['id'] in replaced and not onward.is_leg(t)}
     out = []
     for v in fed:
         sections = replaced_by.active(replaced.get(v.get('tripId')), now, BOARDING) if v.get('mode') == 'rail' else []
@@ -683,7 +700,7 @@ def vehicles(now: Optional[float] = None, skip_trips: frozenset = frozenset(), l
         held_on_track = {}
     for trip in trips + [b for b in derived['synthetic'] if not b.get('connecting')]:  # a connecting bus is only a change
         times = trip.get('scheduledDepartures') or trip['departures']
-        if not times[0] - BOARDING <= now <= times[-1] + ARRIVED + mapping.MAX_UNCONFIRMED_DELAY:
+        if not min(times[0] - BOARDING, trip.get('standsFrom', times[0])) <= now <= times[-1] + ARRIVED + mapping.MAX_UNCONFIRMED_DELAY:
             continue  # not on its way even when very late
         # A train number runs once: the feed can list it on two routes (LP 4208, 23 Oct 2026), one train on the map.
         train_run = None if mapping.is_replacement(trip['route']) else (mapping.route_name(trip['route']), times[0])
@@ -709,7 +726,9 @@ def vehicles(now: Optional[float] = None, skip_trips: frozenset = frozenset(), l
             category = None
         else:
             category = sz.train_parts(mapping.route_name(trip['route']))[0]
-        sections = replaced_by.active(replaced.get(trip['id']), now, BOARDING)
+        # A leg beyond the feed's end shares the trip's id; the plan's replaced stretches count the feed's own stops.
+        beyond_end = onward.is_leg(trip)
+        sections = replaced_by.active(None if beyond_end else replaced.get(trip['id']), now, BOARDING)
         if holding:
             at = _on_path(holding[0].path, timed, shape, now)
         else:
@@ -718,7 +737,7 @@ def vehicles(now: Optional[float] = None, skip_trips: frozenset = frozenset(), l
                 at = _held(names, shape, held, at)
         # D3: a train on a stretch the day's plan runs by bus is not drawn there (whatever the bus's own clock says); it
         # stands, marked, at the station where it goes on, shortly before it leaves.
-        awaits = None if not at or replacement else replaced_by.waits(derived, trip, at['stop'], at['stopped'], timed['departures'][at['stop']], now)
+        awaits = None if not at or replacement or beyond_end else replaced_by.waits(derived, trip, at['stop'], at['stopped'], timed['departures'][at['stop']], now)
         if not at or awaits is False or (awaits is None and any(replaced_by.inside(s, at['stop']) for s in sections)):
             coverage.note(drops, 'not on its way by its times' if not at else 'a bus runs this stretch', trip)
             continue

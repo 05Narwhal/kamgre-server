@@ -28,7 +28,7 @@ import threading
 import time
 from typing import Optional
 
-from . import mapping, raillayout, sz, trainwaits
+from . import mapping, onward, raillayout, sz, trainwaits
 from . import replacement as replaced_by
 
 logger = logging.getLogger(__name__)
@@ -348,7 +348,7 @@ def _by_number(plan: dict) -> dict[str, list[dict]]:
         out: dict[str, list[dict]] = {}
         for runs in trips.values():
             for r in runs:
-                if not mapping.is_replacement(r['route']):
+                if not mapping.is_replacement(r['route']) and not onward.is_leg(r):
                     number = sz.train_parts(mapping.route_name(r['route']))[1]
                     if number:
                         out.setdefault(number, []).append(r)
@@ -545,7 +545,7 @@ def _work_out_waits(plan: dict, day, updates: dict, reports: dict, now: float) -
     trains, sources_of, runs = [], {}, {}
     for trip_runs in (plan.get('trips') or {}).values():
         for run in trip_runs:
-            if mapping.is_replacement(run['route']) or _service_date(run) != day:
+            if mapping.is_replacement(run['route']) or onward.is_leg(run) or _service_date(run) != day:
                 continue
             made = _waiting_train(plan, run, updates, reports, now)
             if made:

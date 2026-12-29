@@ -429,9 +429,9 @@ def overview(today: date, now: Optional[float] = None) -> dict:
 
 
 def _runs_by_id() -> dict[str, dict]:
-    from . import scheduled
+    from . import onward, scheduled
     snap = scheduled.timetable.peek()
-    return {t['id']: t for t in (snap.value if snap else [])}
+    return {t['id']: t for t in (snap.value if snap else []) if not onward.is_leg(t)}
 
 
 def station(stop_ids: list[str], days: int, today: date, mode: str = 'rail') -> Optional[dict]:
