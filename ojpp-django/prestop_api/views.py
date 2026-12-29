@@ -498,6 +498,10 @@ def vehicles(request):
     if route and request.GET.get('turnaround') == '1':
         # L4: vehicles on another line's trip that go on as a trip of this line, after the line's own (opt-in: the shared answer stays as it was)
         items += turnaround.vehicles_into(route)
+    incoming = request.GET.get('incoming')
+    if route and incoming:
+        # KG4 R1: only the vehicle coming to run that trip of the line, which no vehicle runs yet
+        items = turnaround.coming_for(route, incoming[:200])
     return envelope(items, snapshot_status(sources.positions, 60), used=['gtfs-rt:vehicles', 'gtfs-rt:trip-updates', 'sz:live', 'sz:delays'])
 
 
