@@ -117,14 +117,15 @@ class PredictedDelayTests(SimpleTestCase):
             [j] = journeys.build_journeys(plan([first, second]), request(slack=slack), [])
         return j
 
-    def test_a_transfer_that_works_on_paper_but_not_with_the_route_s_usual_four_minutes(self):
+    def test_a_usual_delay_marks_the_change_risky_and_never_missed(self):
         self.assertEqual(self.journey()['transfers'][0]['status'], 'safe')  # 5 min on paper
         j = self.journey(usual={'09:40': 240.0})
         first, second = [l for l in j['legs'] if l['mode'] != 'walk']
         self.assertEqual((first['predictedDelaySeconds'], first['predictionBasis']), (240, 'history'))
         self.assertEqual((second['predictedDelaySeconds'], second['predictionBasis']), (None, None))
-        self.assertEqual((j['transfers'][0]['status'], j['transfers'][0]['availableSeconds']), ('tight', 60))
-        self.assertEqual(self.journey(usual={'09:40': 360.0})['transfers'][0]['status'], 'missed')
+        self.assertNotIn('risk', j['transfers'][0])  # 1 min left, no walk to make
+        late = self.journey(usual={'09:40': 360.0})['transfers'][0]
+        self.assertEqual((late['status'], late['availableSeconds'], late['risk']), ('safe', 300, {'usualDelaySeconds': 360}))
 
     def test_normal_mode_shows_the_prediction_but_keeps_the_timetable_status(self):
         first = ride('10:00:00', '10:20:00', 'IJPP:t1')

@@ -1263,6 +1263,26 @@ def _one_ride(parts: list[dict]) -> dict:
     }
 
 
+def next_connections(journeys: list[dict]) -> None:
+    """`risk.next` on each risky change: the earliest ride in this answer, between the same two stops, that a rider
+    arriving with the usual delay still catches. No further search is made, so there may be an earlier one."""
+    rides = [l for j in journeys for l in j['legs'] if l['mode'] != 'walk' and not l['canceled'] and not l.get('oftenMissing')]
+    for j in journeys:
+        for t in j['transfers']:
+            if 'risk' not in t:
+                continue
+            at = next(i for i, l in enumerate(j['legs']) if l['id'] == t['legId'])
+            leg = j['legs'][at]
+            previous = next(l for l in reversed(j['legs'][:at]) if l['mode'] != 'walk')
+            ready = _ts(previous['effectiveArrival']) + t['risk']['usualDelaySeconds'] + t['requiredSeconds']
+            ends = (leg['origin'].get('stopId'), leg['destination'].get('stopId'))
+            later = [r for r in rides if r['tripId'] != leg['tripId'] and (r['origin'].get('stopId'), r['destination'].get('stopId')) == ends
+                     and _ts(r['effectiveDeparture']) >= ready]
+            if all(ends) and later:
+                first = min(later, key=lambda r: _ts(r['effectiveDeparture']))
+                t['risk']['next'] = {'routeName': first['routeName'], 'departure': first['effectiveDeparture']}
+
+
 def build_journeys(data: dict, req: dict, alerts: list[dict], plan_for=None) -> list[dict]:
     """`plan_for(when)`: the replacement plan of the service day at `when` (scheduled.plan_at); with it,
     train legs over a stretch a bus replaces that day ride the bus there (journey_legs.py)."""
@@ -1438,18 +1458,28 @@ def build_journeys(data: dict, req: dict, alerts: list[dict], plan_for=None) -> 
                     status, meets = 'safe', True
                 elif req.get('riskMode') == 'insane':
                     # Within the rider's allowance (down to -1 min) is a bet, labelled tight when under 2 min spare.
-                    # Predicted delays count as live ones do: a transfer the arriving bus's usual delay breaks is missed.
+                    # Carried delays count as live ones do; a usual delay only marks the change risky (below).
                     available += predictions.transfer_shift(previous, leg)
                     meets = available >= required + safety
                     status = 'missed' if available < required + min(0, safety) else ('tight' if available < required + RISKY_TRANSFER else 'safe')
                 else:
                     status, meets, _ = transfer_walk.rate(available, required, safety)
+                # Risky: the arriving ride's usual delay leaves less than the walk needs. Nothing else about the change
+                # moves. The next vehicle running late now gives that time back.
+                risk = None
+                if status not in ('missed', 'unknown') and not m.get('held'):
+                    late = predictions.usual_arrival(previous, previous_meta.get('tripStart'))
+                    spare = _ts(leg['effectiveDeparture']) - _ts(previous['effectiveArrival']) + predictions.late_now(leg)
+                    if late is not None and spare - late < required:
+                        previous['predictedDelaySeconds'] = late  # the ride says the same number as the change
+                        risk = {'usualDelaySeconds': late}
                 transfers.append({'requiredSeconds': required, 'safetySeconds': safety, 'availableSeconds': round(available),
                                   'platform': m['platform'] or None, 'meetsSafetyMargin': meets, 'status': status, 'legId': leg['id'],
                                   # A4: the walk on its own (minutes in the app), what it is, and comfortable or tight.
                                   'walkSeconds': required, 'walkKind': walk_kind,
                                   **({'rating': transfer_walk.rating_of(status)} if status != 'unknown' else {}),
-                                  **({'held': True} if m.get('held') else {})})
+                                  **({'held': True} if m.get('held') else {}),
+                                  **({'risk': risk} if risk else {})})
             previous, previous_meta, walking = leg, m, 0.0
         notices = []
         for leg in legs:
@@ -1474,4 +1504,5 @@ def build_journeys(data: dict, req: dict, alerts: list[dict], plan_for=None) -> 
     # A town means its stations: journeys through another stop only when none leaves or arrives at them.
     if not all(j['_stray'] for j in journeys):
         journeys = [j for j in journeys if not j['_stray']]
+    next_connections(journeys)
     return [{k: v for k, v in j.items() if k != '_stray'} for j in journeys]

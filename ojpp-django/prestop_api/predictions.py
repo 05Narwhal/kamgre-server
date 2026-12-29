@@ -194,16 +194,28 @@ def annotate(legs: list[dict], raws: list[Optional[dict]], now: Optional[float] 
             leg.update(effectiveDeparture=leg['scheduledDeparture'], effectiveArrival=leg['scheduledArrival'], delaySeconds=None, delayProvenance=None)
 
 
+def late_now(leg: dict) -> int:
+    """Seconds a ride's vehicle is running late now, beyond the live times in the effective ones (previous-trip)."""
+    return max(0, leg.get('predictedDelaySeconds') or 0) if leg.get('predictionBasis') == 'previous-trip' else 0
+
+
 def transfer_shift(previous: dict, leg: dict) -> int:
-    """Seconds a transfer gains (+) or loses (-) from predicted delays beyond the live times already in the effective ones:
-    the arriving leg's predicted delay always counts against it; the leaving leg's only when its vehicle is running late
-    now (previous-trip): "usually late" is not something to bet a connection on."""
-    shift = 0
-    if previous.get('predictionBasis') in ('previous-trip', 'history'):
-        shift -= max(0, previous.get('predictedDelaySeconds') or 0)
-    if leg.get('predictionBasis') == 'previous-trip':
-        shift += max(0, leg.get('predictedDelaySeconds') or 0)
-    return shift
+    """Seconds a transfer gains (+) or loses (-) from delays carried from the vehicles' previous trips. A usual delay
+    (history) moves nothing: it only marks the change as risky (usual_arrival)."""
+    return late_now(leg) - late_now(previous)
+
+
+RISK_FROM = 60  # s: a usual delay under a minute is not worth a warning
+
+
+def usual_arrival(leg: dict, trip_start: Optional[int]) -> Optional[int]:
+    """The usual delay (s) of a ride a change is made from: the median of at least 5 of its trips (usual_delays), only
+    when the ride's own prediction is history (nothing live or carried). `trip_start`: its departure from the first stop,
+    seconds after midnight. The depot start delay, learned from 3 samples, is not used."""
+    if leg.get('predictionBasis') != 'history' or trip_start is None:
+        return None
+    median = (usual(leg['routeId'], _service_day(_ts(leg['scheduledDeparture']))) or {}).get(_hhmm(trip_start))
+    return round(median) if median is not None and median >= RISK_FROM else None
 
 
 # ---------------------------------------------------------------- staying on the vehicle (contract 3)
