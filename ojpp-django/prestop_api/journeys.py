@@ -1469,7 +1469,7 @@ def build_journeys(data: dict, req: dict, alerts: list[dict], plan_for=None) -> 
                 risk = None
                 if status not in ('missed', 'unknown') and not m.get('held'):
                     late = predictions.usual_arrival(previous, previous_meta.get('tripStart'))
-                    spare = _ts(leg['effectiveDeparture']) - _ts(previous['effectiveArrival']) + predictions.late_now(leg)
+                    spare = _ts(leg['effectiveDeparture']) - _ts(previous['effectiveArrival']) + predictions.late_leaving(leg)
                     if late is not None and spare - late < required:
                         previous['predictedDelaySeconds'] = late  # the ride says the same number as the change
                         risk = {'usualDelaySeconds': late}
@@ -1481,6 +1481,8 @@ def build_journeys(data: dict, req: dict, alerts: list[dict], plan_for=None) -> 
                                   **({'held': True} if m.get('held') else {}),
                                   **({'risk': risk} if risk else {})})
             previous, previous_meta, walking = leg, m, 0.0
+        for leg in legs:
+            leg.pop('waitLate', None)  # the transfers are rated: not part of the answer
         notices = []
         for leg in legs:
             for alert_id in leg['alertIds']:

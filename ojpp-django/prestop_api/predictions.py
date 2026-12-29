@@ -3,6 +3,8 @@
 Each transit leg gets `predictedDelaySeconds` and `predictionBasis`, best first:
 
 - `live`: the feed's own estimate for this trip (OTP's realtime times);
+- `train-wait`: a train that must wait on single track for a late one (trainwaits.py, once proven), where that makes it
+  later than anything above; `waitsFor` says for whom.
 - `previous-trip`: the trip hasn't started, but the vehicle that runs it (learned in prestop_statistics.stays) is
   on its previous trip now, late: that delay minus what the layover usually takes up; when the vehicle is still a
   few trips earlier, the delay is carried along its `sure` stays (each layover taking up its share, previous_trip);
@@ -195,17 +197,51 @@ def annotate(legs: list[dict], raws: list[Optional[dict]], now: Optional[float] 
         if basis == 'previous-trip' and leg['mode'] == 'rail' and leg.get('delaySeconds') is not None:
             # the carried delay beat the train's own forecast (trainlive.expected): that forecast's times go, as on the board
             leg.update(effectiveDeparture=leg['scheduledDeparture'], effectiveArrival=leg['scheduledArrival'], delaySeconds=None, delayProvenance=None)
+        _train_wait(leg, now)
 
 
-def late_now(leg: dict) -> int:
-    """Seconds a ride's vehicle is running late now, beyond the live times in the effective ones (previous-trip)."""
+def _train_wait(leg: dict, now: Optional[float] = None) -> None:
+    """A train leg that must wait on single track for a late one (trainlive.waiting), where that is later than what is
+    live or carried: 'predictedDelaySeconds' is how late it gets off the train, basis 'train-wait', 'waitsFor' whom it
+    waits for. 'waitLate' is how late it leaves and arrives beyond the effective times (the planner drops it)."""
+    from . import trainlive
+    if leg['mode'] != 'rail' or not leg.get('tripId') or leg.get('replacement') or leg.get('canceled') or not trainlive.waits_open():
+        return
+    departs, arrives = _ts(leg['scheduledDeparture']), _ts(leg['scheduledArrival'])
+    if not -trainlive.HOLD_AFTER <= departs - (now or time.time()) <= PREVIOUS_AHEAD:
+        return
+    run, came = trainlive.expected_for_trip(leg['tripId'], departs)
+    wait = came and came.get('wait')
+    if not wait:
+        return
+    on, off = trainlive.stop_index(run, departs), trainlive.stop_index(run, arrives)
+    leaves = (wait.get('leaves') if on == wait['call'] else wait['delays'].get(on)) or 0
+    gets_off = wait['delays'].get(off) or 0
+    carried = late_leaving(leg)
+    late = (max(carried, round(leaves - (_ts(leg['effectiveDeparture']) - departs))),
+            max(carried, round(gets_off - (_ts(leg['effectiveArrival']) - arrives))))
+    if late == (carried, carried):
+        return  # what is live or carried already says as much
+    live = leg['predictedDelaySeconds'] or 0
+    leg.update(predictedDelaySeconds=max(gets_off, live), predictionBasis='train-wait', waitsFor=trainlive.waits_for(wait), waitLate=late)
+
+
+def late_leaving(leg: dict) -> int:
+    """Seconds a ride's vehicle leaves later than the live times in the effective ones (previous-trip, train-wait)."""
+    if leg.get('predictionBasis') == 'train-wait':
+        return leg['waitLate'][0]
     return max(0, leg.get('predictedDelaySeconds') or 0) if leg.get('predictionBasis') == 'previous-trip' else 0
 
 
+def late_arriving(leg: dict) -> int:
+    """The same on arrival: a wait on the way makes a ride arrive later than it left."""
+    return leg['waitLate'][1] if leg.get('predictionBasis') == 'train-wait' else late_leaving(leg)
+
+
 def transfer_shift(previous: dict, leg: dict) -> int:
-    """Seconds a transfer gains (+) or loses (-) from delays carried from the vehicles' previous trips. A usual delay
-    (history) moves nothing: it only marks the change as risky (usual_arrival)."""
-    return late_now(leg) - late_now(previous)
+    """Seconds a transfer gains (+) or loses (-) from delays carried from the vehicles' previous trips and from waits on
+    single track. A usual delay (history) moves nothing: it only marks the change as risky (usual_arrival)."""
+    return late_leaving(leg) - late_arriving(previous)
 
 
 RISK_FROM = 60  # s: a usual delay under a minute is not worth a warning

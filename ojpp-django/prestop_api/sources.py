@@ -557,7 +557,9 @@ def _load_vehicles(drops: Optional[list] = None):
     # Trains without a position feed (SŽ) are placed by their timetable, never instead of a live report.
     try:
         from . import scheduled
-        trains = scheduled.vehicles(skip_trips=frozenset(v['tripId'] for v in live if v.get('tripId')), updates=updates, drops=drops)
+        fed = {v['tripId']: (v['latitude'], v['longitude']) for v in live if v['mode'] == 'rail' and v.get('tripId')}
+        trains = scheduled.vehicles(skip_trips=frozenset(v['tripId'] for v in live if v.get('tripId')), updates=updates, drops=drops,
+                                    obstacles=fed, remember=True)
         live = scheduled.off_replaced(live, drops=drops)  # N13: a fed train on a stretch its bus runs is the bus (N-B)
     except UpstreamError as e:
         logger.warning('Scheduled trains unavailable: %r', e)
@@ -777,7 +779,7 @@ def _member_board(stop_id: str, kind: str, start: int, alert_list: list[dict], d
         coverage.note(drops, 'gone before the board starts', *(r for r in rows if (r['effectiveAt'] or r['scheduledAt']) < mapping.iso(start)))
     # A train with nothing of its own: the delay of the train whose set it is (H8); a train whose set goes on as
     # another: "continues as" (I12).
-    return trainlive.stay_rows(trainlive.carried_rows(kept))
+    return trainlive.stay_rows(trainlive.carried_rows(kept, kind))
 
 
 def _without_copies(rows: list[dict], kind: str, drops: Optional[list]) -> list[dict]:

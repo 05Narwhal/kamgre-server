@@ -111,7 +111,15 @@ def train(number: str, day: date, lang: str) -> Optional[dict]:
     return {'number': number, 'name': name or number, 'category': category, 'date': day.isoformat(),
             'routeId': route_id, 'tripId': run['id'], 'trip': trip,
             'vehicle': vehicle_of(number_of(run['route']) or number, trip) if day == scheduled.service_day() else None,
-            'alerts': alerts, **({'trainClass': planned} if (planned := usual_sets.class_of(number, day)) else {}), **stay_links(number, day, run)}
+            'alerts': alerts, **({'trainClass': planned} if (planned := usual_sets.class_of(number, day)) else {}), **stay_links(number, day, run),
+            **waiting_of(run)}
+
+
+def waiting_of(run: dict) -> dict:
+    """{'waitsFor': who it waits for on single track, where and how long} of a run, while a proven wait is ahead."""
+    from . import trainlive
+    wait = trainlive.wait_for_trip(run['id'], (run.get('scheduledDepartures') or run['departures'])[0])
+    return {'waitsFor': wait} if wait else {}
 
 
 def stay_links(number: str, day: date, run: dict) -> dict:

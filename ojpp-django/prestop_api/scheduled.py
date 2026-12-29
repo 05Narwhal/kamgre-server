@@ -17,7 +17,7 @@ import time
 from datetime import date, datetime, timedelta
 from typing import Optional
 
-from . import abroad, closures, geometry, mapping, railtrack, roads, sz, sztimetables, tracks, trainlive, usual_sets, zamudil
+from . import abroad, closures, geometry, mapping, raillayout, railtrack, roads, sz, sztimetables, tracks, trainholds, trainlive, usual_sets, zamudil
 from . import replacement as replaced_by
 from .trips import service_day
 from .upstream import Cached, otp
@@ -492,11 +492,158 @@ def off_replaced(fed: list[dict], now: Optional[float] = None, drops: Optional[l
     return out
 
 
+# ---------------------------------------------------------------- one train at a time on single track (KG4 T3, trainholds.py)
+
+HOLD_AHEAD = 3600       # s: a train starting this soon may hold one already on its way
+HOLD_BEHIND = 3 * 3600  # s: one that ended this long ago may still have held the ones after it
+SHOW_HOLD = 300         # s before a hold the app is told of it, so that it does not run the train past the place
+SAY_HOLD = 60           # s: a shorter one is drawn and not said
+_entered: dict = {}     # (trip id, service day) -> the blocks it was drawn into, where it is never held after all
+_uses: dict = {}        # (trip id, service day, first departure, last arrival) -> raillayout.occupancy of its timetable
+
+
+def _shape_of(shape_index: dict, trip: dict) -> Optional[dict]:
+    shape = shape_index.get(trip['pattern'])
+    if trip.get('cut') and shape:  # a foreign copy cut to its part abroad: its own stops along the same line
+        shape = {**shape, 'distances': geometry.stop_distances(shape['coords'], trip['stops'])}
+    return shape
+
+
+def _track_uses(layout, trip: dict) -> list[dict]:
+    t_arr, t_dep = trainlive.timetable_of(trip)
+    key = (trip['id'], trip.get('serviceDay'), t_dep[0], t_arr[-1])
+    if key not in _uses:
+        if len(_uses) > 3000:
+            _uses.clear()
+        _uses[key] = layout.occupancy([(s['gtfsId'], a, d) for s, a, d in zip(trip['stops'], t_arr, t_dep)], _service_date(trip))
+    return _uses[key]
+
+
+def _x_of(distances: list, d: float) -> float:
+    """Where `d` metres along the shape is among its stops: the index of one, plus the share of the leg after it."""
+    for i, (a, b) in enumerate(zip(distances, distances[1:])):
+        if d <= b:
+            return i + (max(d, a) - a) / (b - a) if b > a else float(i)
+    return float(len(distances) - 1)
+
+
+def _point_of(x: float, stops: list[dict], shape: Optional[dict]) -> tuple[float, float]:
+    """(lon, lat) of `x` (see `_x_of`)."""
+    i = min(int(x), len(stops) - 1)
+    f, j = x - i, min(i + 1, len(stops) - 1)
+    if shape and len(shape['distances']) == len(stops):
+        d = shape['distances']
+        return tuple(geometry.point_at(shape['coords'], shape['cum'], d[i] + f * (d[j] - d[i])))
+    a, b = stops[i], stops[j]
+    return a['lon'] + (b['lon'] - a['lon']) * f, a['lat'] + (b['lat'] - a['lat']) * f
+
+
+def _on_path(path, trip: dict, shape: Optional[dict], now: float) -> Optional[dict]:
+    """`locate` for a train held on its way (trainholds.Path), which may stand between two stops."""
+    if not path.start - BOARDING <= now <= path.end + ARRIVED:
+        return None
+    x, standing, rate = path.at(now)
+    n = len(trip['stops'])
+    distances = shape['distances'] if shape and len(shape['distances']) == n else None
+    i = min(int(x), n - 1)
+    f = x - i
+    if f < 1e-6 or i == n - 1:
+        return {'distance': distances[i] if distances else None, 'stop': i, 'stopped': True, 'speed': 0.0}
+    if not distances:
+        return {'distance': None, 'stop': i + 1, 'stopped': False, 'speed': None, 'fraction': f}
+    meters = max(0.0, distances[i + 1] - distances[i])
+    return {'distance': distances[i] + f * meters, 'stop': i + 1, 'stopped': standing, 'speed': 0.0 if standing else rate * meters}
+
+
+def _single_track(trips: list[dict], derived: dict, updates: dict, live: dict, now: float, shape_index: dict, obstacles: dict,
+                  owns: dict, remember: bool) -> dict:
+    """(trip id, service day) -> (its trainholds.Train, the names of those it waits for) of the trains held so that two
+    are never drawn through each other on a single track. `obstacles`: trip id -> (lat, lon) of a train the feed places
+    itself. `owns` collects each train's live delays, for the caller. `remember`: what is drawn now is kept, so that no
+    train is later put back to before a block it was seen in (each worker process keeps its own)."""
+    layout = raillayout.layout()
+    if not layout:
+        return {}
+    trains, names, seen = [], {}, set()
+    for trip in trips:
+        if mapping.is_replacement(trip['route']):
+            continue
+        t_arr, t_dep = trainlive.timetable_of(trip)
+        run_key = (mapping.route_name(trip['route']), t_dep[0])  # listed on two routes, one train (LP 4208)
+        if not t_dep[0] - HOLD_AHEAD <= now <= t_arr[-1] + HOLD_BEHIND or run_key in seen or trip['id'] in (derived.get('suppressed') or {}) \
+                or trainlive.replaced(derived, trip):
+            continue
+        seen.add(run_key)
+        uses = _track_uses(layout, trip)
+        if not uses:
+            continue
+        own = owns[id(trip)] = trainlive.of(derived, trip, updates, live)
+        timed = trainlive.applied(trip, own)
+        path = trainholds.Path(list(zip(timed['arrivals'], timed['departures'])))
+        shape = _shape_of(shape_index, trip)
+        measured = shape if shape and len(shape['distances']) == len(trip['stops']) else None
+        # Where it is known to have been, it is not put back: a reported delay (never a recorded 0, which may be no
+        # report) at a station it has reached, or the station SŽ names as its next.
+        found = trainlive.station_delays(trip, updates, live)[0]
+        past = max((j for j, d in enumerate(found) if d and d > 0 and t_arr[j] + d <= now), default=0)
+        position, x = obstacles.get(trip['id']), None
+        report = live.get(trainlive.number_of(trip) or '') if own and own['source'] == 'sz' else None
+        if report and own['reported'] is not None:
+            key = sz.station_key(report.get('next') or '')
+            past = max(past, next((k for k, s in enumerate(trip['stops']) if key and sz.station_key(s.get('name') or '') == key), 0))
+            at = locate(timed, shape, now)
+            kept = _held({'stops': trip.get('stations') or trip['stops']}, shape, report, at)
+            if measured and kept and kept != at and kept['distance'] is not None:
+                x = _x_of(measured['distances'], kept['distance'])
+            if report.get('coords'):
+                position = report['coords']
+        if position and measured:
+            x = _x_of(measured['distances'], geometry.project_stops(measured['coords'], [{'lat': position[0], 'lon': position[1]}])[0][0])
+        if x is not None:
+            path.move(x, now)
+        key = (trip['id'], trip.get('serviceDay'))
+        names[key] = mapping.route_name(trip['route']) or trip['id']
+        trains.append(trainholds.Train(key, trainholds.Path(list(zip(t_arr, t_dep))), path, uses, past=past, fixed=bool(position),
+                                       entered=set(_entered.get(key, ()))))
+    trainholds.hold(trains)
+    if remember:
+        if len(_entered) > 4000:
+            _entered.clear()
+        for t in trains:
+            if t.path.start <= now:
+                _entered.setdefault(t.key, set()).update(u['id'] for u in t.uses if t.path.leave(u['x']) < now)
+    return {t.key: (t, names) for t in trains if t.holds}
+
+
+def _held_for(held: Optional[tuple], own: Optional[dict], timed: dict, shape: Optional[dict], now: float) -> Optional[dict]:
+    """Where a train drawn waiting on single track stands, for whom and until when ({'train', 'station', 'until',
+    'latitude', 'longitude'}), from SHOW_HOLD before it gets there: by the position rule, or by a proven wait."""
+    found = None
+    if held:
+        train, names = held
+        hold = next((h for h in train.holds if h['until'] > now and h['late'] >= SAY_HOLD), None)
+        if hold and hold['from'] - now <= SHOW_HOLD:
+            found = (names[hold['for']], raillayout.layout().points[hold['point']]['name'], hold['until'], hold['x'])
+    wait = own and own.get('wait')
+    if not found and wait and wait['leaves'] is not None:
+        call = wait['call']
+        if timed['departures'][call] > now and timed['arrivals'][call] - now <= SHOW_HOLD:
+            found = (wait['waitsFor']['train'], wait['waitsFor']['station'], timed['departures'][call], float(call))
+    if not found:
+        return None
+    train_name, station, until, x = found
+    lon, lat = _point_of(x, timed['stops'], shape)
+    return {'train': train_name, 'station': station, 'until': mapping.iso(until), 'latitude': round(lat, 6), 'longitude': round(lon, 6)}
+
+
 def vehicles(now: Optional[float] = None, skip_trips: frozenset = frozenset(), live: Optional[dict] = None,
-             updates: Optional[dict] = None, drops: Optional[list] = None) -> list[dict]:
+             updates: Optional[dict] = None, drops: Optional[list] = None, obstacles: Optional[dict] = None,
+             remember: bool = False) -> list[dict]:
     """Trains and SŽ replacement buses by their timetable, moved by their live delay (trainlive.py): SŽ's report
     (`live`, by train number) or the GTFS-RT trip updates (`updates`, sources.trip_updates) of the train they run for.
-    `drops`: collects the runs on their way that are left out and why (coverage.note)."""
+    A train whose place is estimated waits rather than be drawn through another on a single track (`_single_track`,
+    which `obstacles` and `remember` are for). `drops`: collects the runs on their way that are left out and why
+    (coverage.note)."""
     from . import coverage
     now = now or time.time()
     trips = timetable.get().value
@@ -509,6 +656,12 @@ def vehicles(now: Optional[float] = None, skip_trips: frozenset = frozenset(), l
     out, seen = [], {(mapping.route_name(t['route']), (t.get('scheduledDepartures') or t['departures'])[0]) for t in trips
                      if t['id'] in skip_trips and not mapping.is_replacement(t['route'])}
     stands = {}  # vehicle id -> the leg abroad it stands at the border station on (see the end)
+    owns: dict = {}  # id(trip) -> its live delays, worked out once
+    try:
+        held_on_track = _single_track(trips, derived, updates, live, now, shape_index, obstacles or {}, owns, remember)
+    except Exception as e:  # noqa: BLE001 - the rule is about drawing only: without it the trains are still drawn
+        logger.warning('Single-track rule failed: %r', e)
+        held_on_track = {}
     for trip in trips + [b for b in derived['synthetic'] if not b.get('connecting')]:  # a connecting bus is only a change
         times = trip.get('scheduledDepartures') or trip['departures']
         if not times[0] - BOARDING <= now <= times[-1] + ARRIVED + mapping.MAX_UNCONFIRMED_DELAY:
@@ -518,12 +671,11 @@ def vehicles(now: Optional[float] = None, skip_trips: frozenset = frozenset(), l
         if trip['id'] in skip_trips or trip['id'] in seen or train_run in seen or trip['id'] in suppressed:
             coverage.note(drops, 'has a live vehicle' if trip['id'] in skip_trips else 'run by a replacement timetable' if trip['id'] in suppressed else 'listed twice', trip)
             continue
-        shape = shape_index.get(trip['pattern'])
-        if trip.get('cut') and shape:  # a foreign copy cut to its part abroad: its own stops along the same line
-            shape = {**shape, 'distances': geometry.stop_distances(shape['coords'], trip['stops'])}
+        shape = _shape_of(shape_index, trip)
+        holding = held_on_track.get((trip['id'], trip.get('serviceDay')))
         replacement = mapping.is_replacement(trip['route'])
         run = trainlive.train_of(derived, trip) if replacement else trip
-        own = trainlive.of(derived, trip, updates, live) if run else None
+        own = owns[id(trip)] if id(trip) in owns else trainlive.of(derived, trip, updates, live) if run else None
         number = sz.train_parts(mapping.route_name(run['route']))[1] if run else None
         # SŽ's report of the number, when it is what moves this vehicle; `held` when it names this vehicle's next stop
         # (the bus while it runs the train's stretch), not the stop of the vehicle before it
@@ -539,9 +691,12 @@ def vehicles(now: Optional[float] = None, skip_trips: frozenset = frozenset(), l
         else:
             category = sz.train_parts(mapping.route_name(trip['route']))[0]
         sections = replaced_by.active(replaced.get(trip['id']), now, BOARDING)
-        at = locate(timed, shape, now)
-        if held:
-            at = _held(names, shape, held, at)
+        if holding:
+            at = _on_path(holding[0].path, timed, shape, now)
+        else:
+            at = locate(timed, shape, now)
+            if held:
+                at = _held(names, shape, held, at)
         # D3: a train on a stretch the day's plan runs by bus is not drawn there (whatever the bus's own clock says); it
         # stands, marked, at the station where it goes on, shortly before it leaves.
         awaits = None if not at or replacement else replaced_by.waits(derived, trip, at['stop'], at['stopped'], timed['departures'][at['stop']], now)
@@ -607,6 +762,12 @@ def vehicles(now: Optional[float] = None, skip_trips: frozenset = frozenset(), l
             out[-1]['delaySource'] = own['source']
             if beyond or own.get('kind') == 'predicted':
                 out[-1]['delayKind'] = 'predicted'  # SŽ's forecast, or the last delay in Slovenia carried abroad: not a measurement
+        if not replacement:
+            if held_for := _held_for(holding, own, timed, shape, now):
+                out[-1]['heldFor'] = held_for  # it stands there: drawn so, with a note, and the app does not run it past
+            wait = own and own.get('wait')
+            if wait and at['stop'] <= wait['call'] + 1:
+                out[-1]['waitsFor'] = wait['waitsFor']  # later for a wait on single track, proven (train_waits.py)
         if replacement:
             out[-1]['replacement'] = True
             # The train it runs for ("LPV 1896"), as its line and board rows name it

@@ -302,20 +302,25 @@ def _carried_live(out: dict[str, dict]) -> None:
             run['times'] = [{**t, 'realtime': False, 'predictedDelay': came['delay']} if t.get('realtimeState') != 'CANCELED' else t for t in times]
         plan_run, found = trainlive.expected_for_trip(trip_id, start) if waits_shown else (None, None)
         if found and found.get('wait'):
-            run['times'] = [_waited(t, plan_run, found['wait']['delays']) for t in run['times']]
+            times = [_waited(t, plan_run, found['wait']) for t in run['times']]
+            if any(a is not b for a, b in zip(times, run['times'])):
+                run['times'], run['waitsFor'] = times, trainlive.waits_for(found['wait'])
 
 
-def _waited(time_: dict, plan_run: dict, delays: dict) -> dict:
-    """A stop's times with its wait on single track, where nothing says later still."""
+def _waited(time_: dict, plan_run: dict, wait: dict) -> dict:
+    """A stop's times with its wait on single track, where nothing says later still. At the stop it waits at it
+    arrives as it would and only leaves later ('predictedLeaves')."""
     from . import trainlive
-    scheduled_at = time_['serviceDay'] + time_['scheduledDeparture']
-    delay = delays.get(trainlive.stop_index(plan_run, scheduled_at))
-    said = time_.get('predictedDelay') or 0
+    j = trainlive.stop_index(plan_run, time_['serviceDay'] + time_['scheduledDeparture'])
+    here = j == wait['call']
+    delay = wait.get('leaves') if here else wait['delays'].get(j)
+    said = arrives = time_.get('predictedDelay') or 0
     if time_.get('realtime'):
         said = time_['realtimeDeparture'] - time_['scheduledDeparture']
+        arrives = time_['realtimeArrival'] - time_['scheduledArrival']
     if delay is None or delay <= said or time_.get('realtimeState') == 'CANCELED':
         return time_
-    return {**time_, 'realtime': False, 'predictedDelay': delay}
+    return {**time_, 'realtime': False, 'predictedDelay': arrives if here else delay, **({'predictedLeaves': delay} if here else {})}
 
 
 def _placed(run: dict, update: Optional[dict]) -> dict:
@@ -401,13 +406,14 @@ def build_trip(entry: dict, typical: dict[str, float], geometry: bool = True, dw
         nxt = static['stops'][i + 1]['stopId'] if i + 1 < len(static['stops']) else None
         # The delay of the train whose set this is (_carried_live): expected times, never called live.
         ahead = st.get('predictedDelay') if not live and not canceled else None
+        leaves = (st.get('predictedLeaves') if not live and not canceled else None) or ahead  # later out of a waiting stop
         stops.append({
             'stopId': stop['stopId'], 'name': stop['name'], 'latitude': stop['latitude'], 'longitude': stop['longitude'],
             'distance': stop['distance'],
             'scheduledArrival': mapping.iso(day + st['scheduledArrival']), 'scheduledDeparture': mapping.iso(day + st['scheduledDeparture']),
             'effectiveArrival': mapping.iso(day + st['realtimeArrival']) if live and not canceled else mapping.iso(day + st['scheduledArrival'] + ahead) if ahead else None,
-            'effectiveDeparture': mapping.iso(day + st['realtimeDeparture']) if live and not canceled else mapping.iso(day + st['scheduledDeparture'] + ahead) if ahead else None,
-            **({'predicted': True} if ahead else {}),
+            'effectiveDeparture': mapping.iso(day + st['realtimeDeparture']) if live and not canceled else mapping.iso(day + st['scheduledDeparture'] + leaves) if leaves else None,
+            **({'predicted': True} if leaves else {}),
             'canceled': canceled,
             **({} if country is None else {'abroad': True, **({'country': country} if country else {})}),
             'typicalSeconds': typical.get(f'{stop["stopId"]}>{nxt}') if nxt else None,
@@ -432,6 +438,7 @@ def build_trip(entry: dict, typical: dict[str, float], geometry: bool = True, dw
         'geometry': static['geometry'] if geometry else [], 'stops': stops,
         **{k: static[k] for k in ('originArea', 'destinationArea', 'destinationBays', 'originBays', 'comesFrom') if static.get(k)},
         **({'replacement': True} if static.get('replacement') else {}),
+        **({'waitsFor': entry['waitsFor']} if entry.get('waitsFor') else {}),  # a train waiting on single track
         **(_outside_slovenia(static, stops, entry['serviceDate']) if static['mode'] == 'rail' else {}),
     }
 
