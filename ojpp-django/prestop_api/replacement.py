@@ -290,6 +290,8 @@ def bus_row(entry: dict, bus: dict, kind: str, here: str) -> dict:
         row.update({k: None for k in ('updatedAt', 'quality') if k in entry})
     row.pop('replacedByBus', None)
     row.pop('comesFrom', None)
+    row.pop('destinationCountry', None)  # the train's end and its change of number are not the bus's
+    row.pop('numberChange', None)
     if leave and ends[0]:
         row['comesFrom'] = ends[0]
     if bus['stops'][k].get('bay'):

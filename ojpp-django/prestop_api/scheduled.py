@@ -128,8 +128,15 @@ def _one_each(trips: list[dict]) -> list[dict]:
     live on as its foreign copy), with the calls of the trains the feed ends short (onward.legs)."""
     out = [t for t in abroad.own_runs(trips) if not t.get('canceled')]
     out += onward.legs(out)
-    abroad.learn(out)
+    abroad.learn(out, _around(out))
     return out
+
+
+def _around(trips: list[dict]) -> list[dict]:
+    """The timetables in memory of the days beside those of `trips`, never waiting: a night train's legs are filed on
+    two days (abroad.learn)."""
+    days = {_service_date(t) for t in trips}
+    return [t for day in {d + timedelta(days=side) for d in days for side in (-1, 1)} - days for t in loaded_trips(day)]
 
 
 def loaded_trips(day: date) -> list[dict]:
@@ -160,7 +167,7 @@ def _load_timetable() -> list[dict]:
     """Today's trains and yesterday's (for those still running after midnight)."""
     today = service_day()
     trips = _trips_for(today) + _trips_for(today - timedelta(days=1))
-    abroad.learn(trips)  # a night train is only whole across the two days
+    abroad.learn(trips, _around(trips))  # a night train is only whole across the two days
     closures.warm()
     return trips
 

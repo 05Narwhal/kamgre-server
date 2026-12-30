@@ -131,13 +131,19 @@ class TrainCopies(SimpleTestCase):
                      'scheduledAt': mapping.iso(DAY + 20 * 3600 + 31 * 60), 'effectiveAt': None}]
 
         names = {'lj': 'Ljubljana', 'je': 'Jesenice', 'vi': 'Villach Hauptbahnhof'}
-        with mock.patch.object(sources, 'stop_names', return_value=names), mock.patch.object(scheduled, 'plan_at') as load:
+        with mock.patch.object(sources, 'stop_names', return_value=names):
             self.assertEqual(sources._without_copies(rows('lj'), 'departure', None), [])
             self.assertEqual(sources._without_copies(rows('je'), 'arrival', None), [])
             onward = sources._without_copies(rows('je'), 'departure', None)
             self.assertEqual([r['scheduledAt'] for r in onward], [mapping.iso(DAY + 20 * 3600 + 41 * 60)])  # SŽ's time there
             self.assertEqual(sources._without_copies(rows('vi'), 'arrival', None), rows('vi'))
-        self.assertEqual(datetime.fromtimestamp(load.call_args.args[0], journeys.LOCAL).date().isoformat(), '2026-12-27')  # that day's first
+
+    def test_a_board_loads_the_day_of_a_foreign_leg_before_its_rows(self):
+        with mock.patch.object(scheduled, 'plan_at') as load:
+            sources._load_copy_days([{'serviceDay': DAY, 'trip': {'gtfsId': 'IJPP:496504'}}, {'trip': None}])
+            load.assert_not_called()  # SŽ's own trains need no other day
+            sources._load_copy_days([{'serviceDay': DAY, 'trip': {'gtfsId': 'IJPP:INTL-18'}}])
+        self.assertEqual(datetime.fromtimestamp(load.call_args.args[0], journeys.LOCAL).date().isoformat(), '2026-12-27')
 
     def test_a_day_sz_does_not_run_the_train_keeps_the_copys_row(self):
         abroad.own_runs([_copy(), _sz()])

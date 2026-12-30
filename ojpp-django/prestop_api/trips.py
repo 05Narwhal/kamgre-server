@@ -489,6 +489,8 @@ def whole_trip(trip: dict, route_name: Optional[str] = None, deadline: Optional[
                 left = came
             stops[k] = {**stops[k], f'scheduled{side}': row[f'scheduled{side}'], f'effective{side}': left}
     live = any(row.get('effectiveDeparture') or row.get('effectiveArrival') for row in (*before, *after))
+    changes = abroad.number_changes(run, legs)
+    stops = [{**s, 'numberChange': changes[s['stopId']]} if s['stopId'] in changes else s for s in stops]
     out = {**trip, 'stops': stops, 'length': round(end + (tail_at[-1] if tail_at else 0.0), 1), **({'realtime': True} if live else {})}
     if trip['geometry']:
         out['geometry'] = _chain([head_line, trip['geometry'], tail_line])
@@ -576,11 +578,19 @@ def _outside_slovenia(static: dict, stops: list[dict], day: date) -> dict:
             out.update({'stopsBefore': whole['before']} if whole['before'] else {})
             out.update({'stopsAfter': whole['after']} if whole['after'] else {})
             out.update({'comesFrom': whole['comes']} if whole['comes'] else {})
-            out.update({'destination': whole['goes']} if whole['goes'] else {})
+            # A leg the feed cuts at the border goes on to where the whole run ends, in Slovenia too.
+            goes = whole['goes'] or (_named(whole['after'][-1]) if whole['after'] else None)
+            out.update({'destination': goes} if goes else {})
     origin, destination = out.get('comesFrom') or static.get('comesFrom'), out.get('destination') or static['destination']
-    if stops and (origin or destination != stops[-1]['name']):
-        out['longName'] = f'{origin or stops[0]["name"]} – {destination}'
+    first = _named(out['stopsBefore'][0]) if out.get('stopsBefore') else stops[0]['name'] if stops else None
+    if stops and (origin or out.get('stopsBefore') or destination != stops[-1]['name']):
+        out['longName'] = f'{origin or first} – {destination}'
     return out
+
+
+def _named(row: dict) -> str:
+    """A stop of another leg (abroad._row) by the name it goes under."""
+    return stopfix.renamed(row.get('stopId'), row['name'])
 
 
 # ---------------------------------------------------------------- lines

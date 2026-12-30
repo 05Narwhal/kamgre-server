@@ -683,16 +683,21 @@ def build_board(stop_id: str, stoptimes: Iterable[dict], kind: str, alerts: list
         if foreign and effective == scheduled:
             realtime = False
         end = ((trip.get('departureStoptime' if kind == 'arrival' else 'arrivalStoptime') or {}).get('stop') or {})
+        rail, country = mode_of(route.get('mode')) == 'rail', None
+        if rail and end.get('gtfsId') != stop_id:  # the feed cuts a train at the border: where the whole run ends
+            end = abroad.run_end(trip.get('gtfsId'), day, kind) or end
         other_end = stopfix.renamed(end.get('gtfsId'), end.get('name'))
         if end.get('gtfsId') == stop_id:  # a loop: its own stop says nothing about where it goes, its headsign does
             other_end = st.get('headsign') or trip.get('tripHeadsign') or other_end
         elif abroad.is_abroad_stop(other_end, end.get('gtfsId')):
+            country = abroad.country_of(other_end, end.get('gtfsId'))
             # Where the feed ends a train short, its real end (onward.py): "Benetke Mestre", not Gorizia.
             beyond = onward.end_beyond(route, end, (trip.get('arrivalStoptime') or {}).get('scheduledArrival'), day) if kind == 'departure' else None
             other_end = beyond or abroad.place(other_end)
-        elif mode_of(route.get('mode')) == 'rail':  # an international train: its real end abroad
+        elif rail:  # an international train: its real end abroad
             ends = abroad.train_ends(route_name(route), *((other_end, None) if kind == 'arrival' else (None, other_end)))
-            other_end = ends[0 if kind == 'arrival' else 1] or other_end
+            if found := ends[0 if kind == 'arrival' else 1]:
+                other_end, country = found, abroad.country_of_place(found, rail=True)
         route_id = route.get('gtfsId') or f'{stop_id.split(":")[0]}:unknown'
         trip_id = trip.get('gtfsId') or f'{route_id}-{scheduled}'
         # A listed trip that almost never runs (gps_habit.trip_verdict, B1): gone until live data for it comes.
@@ -709,6 +714,7 @@ def build_board(stop_id: str, stoptimes: Iterable[dict], kind: str, alerts: list
             'operatorId': (route.get('agency') or {}).get('gtfsId') or f'{route_id.split(":")[0]}:unknown',
             'routeName': route_name(route) or '?', **city_of(route, route_id), 'mode': mode_of(route.get('mode')),
             'destination': other_end or st.get('headsign') or trip.get('tripHeadsign') or '',
+            **({'destinationCountry': country} if country else {}),
             'scheduledAt': iso(scheduled),
             'effectiveAt': iso(effective) if realtime and not canceled else None,
             'updatedAt': iso(time.time()) if realtime else None,
@@ -719,6 +725,8 @@ def build_board(stop_id: str, stoptimes: Iterable[dict], kind: str, alerts: list
             'alertIds': [a['id'] for a in alerts if (stop_id in a['stopIds'] or route_id in a['routeIds']) and alert_active(a, scheduled)],
             **({'tripStart': f'{start // 3600 % 24:02d}:{start % 3600 // 60:02d}'} if isinstance(start, int) else {}),
         })
+        if rail and (change := abroad.number_change(trip_id, day, stop_id)):
+            out[-1]['numberChange'] = change
         if is_replacement(route):
             out[-1]['replacement'] = True
         if verdict == 'irregular':

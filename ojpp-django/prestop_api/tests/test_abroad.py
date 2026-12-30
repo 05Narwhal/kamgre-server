@@ -624,3 +624,132 @@ class PlannerAcrossTheBorderTests(SimpleTestCase):
             self.assertEqual(journeys._location(place)['location'], {'stopLocation': {'stopLocationId': 'IJPP:1168537'}})
             home = {**place, 'name': 'Kranj', 'stopId': 'IJPP:1121237'}
             self.assertIn('coordinate', journeys._location(home)['location'])  # a merged stop at home still starts from its position
+
+
+def _a_day_after(legs):
+    """The same legs as the next service day's timetable holds them."""
+    return [{**abroad._a_day_later(leg), 'serviceDay': leg['serviceDay'] + 86400} for leg in legs]
+
+
+class BoardEndTests(SimpleTestCase):
+    """KG5 T1: a board abroad names where the train really ends, though the feed cuts it at the border."""
+
+    def setUp(self):
+        for table in (abroad._feed_ends, abroad._carriers, abroad._home, abroad._runs, abroad._station_countries):
+            patcher = mock.patch.dict(table, clear=True)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        patcher = mock.patch('prestop_api.stopfix.renamed', side_effect=lambda sid, name: name)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def row(self, leg, stop, kind='departure'):
+        """The board row a station has of `leg`, as OTP lists its stoptime."""
+        i = next(i for i, s in enumerate(leg['stops']) if s['name'] == stop)
+        route = {**leg['route'], 'agency': {'gtfsId': 'IJPP:1161'}}
+        ends = {name: {'stop': leg['stops'][k], 'scheduledDeparture': leg['scheduledDepartures'][k] - DAY, 'scheduledArrival': leg['scheduledArrivals'][k] - DAY}
+                for name, k in (('departureStoptime', 0), ('arrivalStoptime', -1))}
+        at = leg['scheduledDepartures'][i] - DAY
+        st = {'stop': {'gtfsId': leg['stops'][i]['gtfsId']}, 'serviceDay': DAY, 'scheduledDeparture': at, 'realtimeDeparture': at,
+              'scheduledArrival': at, 'realtimeArrival': at, 'stopPosition': i, 'trip': {'gtfsId': leg['id'], 'route': route, **ends}}
+        with mock.patch('prestop_api.gps_habit.ghost_mode', return_value='off'):
+            [row] = mapping.build_board(leg['stops'][i]['gtfsId'], [st], kind, [], foreign=abroad.is_abroad_stop(stop, leg['stops'][i]['gtfsId']))
+        return row
+
+    def test_graz_reads_maribor_and_maribor_reads_graz(self):
+        # S 4099: ÖBB's leg ends at Šentilj, SŽ's goes on as MV 4099. Another category, the same number.
+        graz = _leg('IJPP:INTL-9', 'S 4099', ('Graz Hauptbahnhof', 5), ('Šentilj', 60))
+        home = _leg('IJPP:497158', 'MV 4099', ('Šentilj', 61), ('Maribor', 71))
+        abroad.learn([graz, home])
+        row = self.row(graz, 'Graz Hauptbahnhof')
+        self.assertEqual((row['destination'], row.get('destinationCountry'), row.get('numberChange')), ('Maribor', None, None))
+        back = self.row(home, 'Maribor', 'arrival')
+        self.assertEqual((back['destination'], back['destinationCountry']), ('Gradec / Graz', 'AT'))
+        static = {'routeName': 'S 4099', 'id': graz['id'], 'destination': 'Šentilj'}
+        with mock.patch('prestop_api.scheduled.loaded_trips', return_value=[graz, home]), mock.patch('prestop_api.scheduled._service_date', return_value=date(2027, 1, 4)):
+            page = trips._outside_slovenia(static, [{'name': 'Šentilj'}], date(2027, 1, 4))
+        self.assertEqual((page['destination'], page['longName']), ('Maribor', 'Gradec / Graz – Maribor'))
+
+    def test_a_train_that_ends_at_the_border_stays(self):
+        short = _leg('IJPP:INTL-7', 'R 7352', ('Zaprešić', 900), ('Ilirska Bistrica', 933))
+        abroad.learn([short])
+        self.assertEqual(self.row(short, 'Zaprešić')['destination'], 'Ilirska Bistrica')
+
+    def test_one_days_timetable_joins_a_leg_that_runs_past_midnight(self):
+        # MV 873: the Graz leg of this evening, and SŽ's few minutes after midnight filed as this service day's first.
+        home = _leg('IJPP:496620', 'MV 873', ('Šentilj', 17), ('Maribor', 26))
+        graz = _leg('IJPP:INTL-b', 'MV 873', ('Graz Hauptbahnhof', 1407), ('Šentilj', 1457))
+        abroad.learn([home, graz])
+        self.assertEqual(self.row(graz, 'Graz Hauptbahnhof')['destination'], 'Maribor')
+
+    def test_a_train_cancelled_beyond_the_border_no_longer_goes_on(self):
+        graz = _leg('IJPP:INTL-9', 'S 4099', ('Graz Hauptbahnhof', 5), ('Šentilj', 60))
+        abroad.learn([graz, _leg('IJPP:497158', 'MV 4099', ('Šentilj', 61), ('Maribor', 71))])
+        abroad.learn([graz])  # SŽ cancelled its part: the next reading has no such trip
+        self.assertEqual(self.row(graz, 'Graz Hauptbahnhof')['destination'], 'Šentilj')
+
+    def test_a_loaded_day_without_the_train_is_not_guessed_from_this_one(self):
+        # Its last day of running: this morning's Šentilj - Maribor minutes say nothing of tonight's Graz leg.
+        home = _leg('IJPP:496620', 'MV 873', ('Šentilj', 17), ('Maribor', 26))
+        graz = _leg('IJPP:INTL-b', 'MV 873', ('Graz Hauptbahnhof', 1407), ('Šentilj', 1457))
+        abroad.learn([home, graz], _a_day_after([_leg('IJPP:3', 'LP 1', ('Ljubljana', 600), ('Jesenice', 700))]))
+        self.assertEqual(self.row(graz, 'Graz Hauptbahnhof')['destination'], 'Šentilj')
+
+    def test_legs_filed_on_two_days_join_through_the_next_days_timetable(self):
+        graz = _leg('IJPP:INTL-b', 'MV 873', ('Graz Hauptbahnhof', 1407), ('Šentilj', 1457))
+        home = _leg('IJPP:496620', 'MV 873', ('Šentilj', 17), ('Maribor', 26))
+        abroad.learn([graz], _a_day_after([home]))
+        self.assertEqual(self.row(graz, 'Graz Hauptbahnhof')['destination'], 'Maribor')
+
+    def test_a_full_table_of_runs_drops_the_days_furthest_from_now(self):
+        stop = S['Maribor']
+        far = {(f'IJPP:{n}', DAY - 400 * 86400): (None, stop, {}) for n in range(3)}
+        abroad._runs.update(far)
+        with mock.patch.object(abroad, 'RUNS_KEPT', 1), mock.patch('prestop_api.abroad.time.time', return_value=DAY):
+            abroad.learn([_leg('IJPP:INTL-9', 'S 4099', ('Graz Hauptbahnhof', 5), ('Šentilj', 60)), _leg('IJPP:497158', 'MV 4099', ('Šentilj', 61), ('Maribor', 71))])
+        self.assertEqual({day for _, day in abroad._runs}, {DAY})
+
+    def test_two_pieces_of_one_trip_each_know_their_far_side(self):
+        # A foreign copy cut to what SŽ's trip does not reach keeps its id on both pieces.
+        first = _leg('IJPP:INTL-1', 'EC 115', ('München Hauptbahnhof', 616), ('Jesenice', 930))
+        home = _leg('IJPP:2', 'EC 115', ('Jesenice', 935), ('Dobova', 1114))
+        second = _leg('IJPP:INTL-1', 'EC 115', ('Dobova', 1135), ('Zagreb Glavni kolodvor', 1160))
+        abroad.learn([first, home, second])
+        self.assertEqual(self.row(first, 'München Hauptbahnhof')['destination'], 'Zagreb')
+        self.assertEqual(self.row(second, 'Zagreb Glavni kolodvor', 'arrival')['destination'], 'München')
+
+    def test_a_change_of_number_is_told_where_it_happens(self):
+        en415 = [_leg('IJPP:INTL-a', 'EN 415', ('München Hauptbahnhof', 130), ('Jesenice', 402)),
+                 _leg('IJPP:496514', 'EN 415', ('Jesenice', 413), ('Dobova', 603))]
+        coaches = [_leg('IJPP:INTL-z', 'EN 40465', ('Dobova', 605), ('Zagreb Glavni kolodvor', 630)),
+                   _leg('IJPP:INTL-y', 'EN 40237', ('Dobova', 605), ('Zagreb Glavni kolodvor', 630)),
+                   _leg('IJPP:INTL-s', 'EN 40237', ('Stuttgart Hauptbahnhof', -200), ('Jesenice', 402)),
+                   _leg('IJPP:INTL-u', 'EN 40465', ('Zürich HB', -190), ('Jesenice', 402))]
+        en414 = [_leg('IJPP:INTL-4a', 'EN 414', ('Zagreb Glavni kolodvor', 1162), ('Dobova', 1187)),
+                 _leg('IJPP:496513', 'EN 414', ('Dobova', 1202), ('Jesenice', 1394)),
+                 _leg('IJPP:INTL-4b', 'EN 414', ('Jesenice', 1397), ('Stuttgart Hauptbahnhof', 1957)),
+                 _leg('IJPP:INTL-4c', 'EN 40414', ('Zagreb Glavni kolodvor', 1162), ('Dobova', 1187)),
+                 _leg('IJPP:INTL-4d', 'EN 40414', ('Jesenice', 1397), ('Zürich HB', 2000))]
+        abroad.learn([*en415, *coaches, *en414])
+        self.assertEqual(abroad.number_changes(en415[1], abroad.legs_of('EN 415', [*en415, *coaches])),
+                         {'IJPP:1122782': {'from': 'EN 415', 'to': 'EN 40237 / EN 40465'}})
+        self.assertEqual(abroad.number_changes(en414[1], abroad.legs_of('EN 414', en414)), {'IJPP:1122836': {'from': 'EN 414', 'to': 'EN 40414'}})
+        self.assertEqual(self.row(en415[1], 'Jesenice').get('numberChange'), None)
+        self.assertEqual(self.row(en415[1], 'Dobova', 'arrival')['numberChange'], {'from': 'EN 415', 'to': 'EN 40237 / EN 40465'})
+        self.assertEqual(self.row(coaches[0], 'Dobova')['numberChange'], {'from': 'EN 415', 'to': 'EN 40465'})
+
+    def test_coaches_coupled_from_halfway_do_not_give_their_end_to_the_train(self):
+        # EN 415 from Salzburg and the Stuttgart coaches run as one train from there: 415 still comes from Salzburg.
+        train = _leg('IJPP:INTL-a', 'EN 415', ('München Hauptbahnhof', 130), ('Villach Hauptbahnhof', 351), ('Jesenice', 402))
+        longer = _leg('IJPP:INTL-s', 'EN 40237', ('Stuttgart Hauptbahnhof', -200), ('München Hauptbahnhof', 130), ('Villach Hauptbahnhof', 351), ('Jesenice', 402))
+        home = _leg('IJPP:496514', 'EN 415', ('Jesenice', 413), ('Dobova', 603))
+        onward = _leg('IJPP:INTL-z', 'EN 40237', ('Dobova', 605), ('Zagreb Glavni kolodvor', 630))
+        abroad.learn([train, longer, home, onward])
+        row = self.row(train, 'Villach Hauptbahnhof', 'arrival')
+        self.assertEqual((row['destination'], row['destinationCountry']), ('München', 'DE'))
+
+    def test_a_country_for_a_place_named_without_its_stop(self):
+        self.assertEqual([abroad.country_of_place(name) for name in ('Opčine', 'Trst / Trieste', 'Gorizia Corso Italia (I)', 'Maribor', '', None)],
+                         ['IT', 'IT', 'IT', None, None, None])
+        abroad.learn([_leg('IJPP:INTL-1', 'EC 115', ('Stuttgart Hauptbahnhof', 100), ('Jesenice', 500))])
+        self.assertEqual((abroad.country_of_place('Stuttgart', rail=True), abroad.country_of_place('Stuttgart')), ('DE', None))

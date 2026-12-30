@@ -15,6 +15,7 @@ import csv
 import logging
 import os
 import re
+import time
 from datetime import date, datetime, timedelta
 from functools import lru_cache
 from typing import Callable, Iterator, Optional, Sequence, TypeVar
@@ -50,6 +51,12 @@ PLACES = {
     'budapest': 'Budimpešta / Budapest', 'budimpesta': 'Budimpešta / Budapest',
     'venezia mestre': 'Benetke / Venezia Mestre', 'benetke mestre': 'Benetke / Venezia Mestre',
 }
+# The country of each place above, for a row that names one without its stop (a replacement bus, the table of trains).
+_PLACE_COUNTRY = {PLACES[key]: country for country, keys in {
+    'AT': 'villach lavamund bleiburg spielfeld graz wien salzburg', 'IT': 'opcine trst gorizia tarvisio cividale',
+    'HR': 'zagreb rijeka pula split buzet cakovec durmanec', 'HU': 'budapest', 'DE': 'munchen', 'CH': 'zurich',
+}.items() for key in keys.split()}
+_PLACE_COUNTRY['Benetke / Venezia Mestre'] = 'IT'
 
 
 def _words(name: str) -> list[str]:
@@ -93,6 +100,15 @@ def place(name: Optional[str]) -> str:
             if found:
                 return found
     return _MAIN_STATION.sub('', _MARK.sub('', name or '').strip()).strip()
+
+
+_station_countries: dict[str, str] = {}  # a rail station abroad, as riders read it -> its country (learn)
+
+
+def country_of_place(text: Optional[str], rail: bool = False) -> Optional[str]:
+    """The country of a place abroad as a row names it ('Dunaj / Wien' -> 'AT'); None for one in Slovenia or unknown.
+    `rail`: also a station abroad that trains call at, by the name it goes under ('Stuttgart')."""
+    return _PLACE_COUNTRY.get(text) or (_station_countries.get(text) if rail else None) or country_of(text)
 
 
 def reached(stops: Sequence[dict], runs: Sequence[dict]) -> dict[str, set[str]]:
@@ -566,7 +582,10 @@ def _running_through(run: dict, legs: Sequence[dict]) -> tuple[Optional[dict], i
     the minutes after midnight of a train from abroad as its own trip of the next day (RG 873, Graz – Maribor: Šentilj
     00:17 – Maribor 00:27), inside the foreign leg of the evening before. By name: the two feeds' stop ids differ."""
     names = [s.get('name') for s in run['stops']]
+    number = _number(_route_name(run['route'])) if run.get('route') else None
     for leg in legs:
+        if number and _number(_route_name(leg['route'])) != number:
+            continue  # another number's coaches coupled to it (EN 40237 with EN 415 from Salzburg): their ends, not its
         for at in range(len(leg['stops']) - len(names) + 1 if len(leg['stops']) > len(names) else 0):
             if leg['scheduledDepartures'][at] == run['scheduledDepartures'][0] and [s.get('name') for s in leg['stops'][at:at + len(names)]] == names:
                 return leg, at
@@ -639,9 +658,108 @@ def _a_day_earlier(leg: dict) -> dict:
     return {**leg, 'scheduledDepartures': [t - 86400 for t in leg['scheduledDepartures']], 'scheduledArrivals': [t - 86400 for t in leg['scheduledArrivals']]}
 
 
-def learn(trips: Sequence[dict]) -> None:
+# (a rail leg's trip id, its service day) -> (first stop, last stop, {stop id: numberChange}) of the whole run it is a
+# part of; a stop is None where the run does not go beyond the leg's own (learn). The feed cuts a train at the border,
+# so a board of a station abroad lists a leg that ends there: its real end is the run's.
+_runs: dict[tuple[str, int], tuple[Optional[dict], Optional[dict], dict[str, dict]]] = {}
+RUNS_KEPT = 8000  # entries, the oldest days go first
+
+
+def run_end(trip_id: Optional[str], service_day: int, kind: str) -> Optional[dict]:
+    """Where the whole run of a rail leg comes from (`kind` 'arrival') or goes to ('departure'): the stop, when that is
+    further than the leg itself goes; None otherwise, or when not known."""
+    found = _runs.get((trip_id, service_day))
+    return found[0 if kind == 'arrival' else 1] if found else None
+
+
+def number_change(trip_id: Optional[str], service_day: int, stop_id: Optional[str]) -> Optional[dict]:
+    """{'from', 'to'} where the run of this leg goes on under another number at `stop_id` (number_changes)."""
+    found = _runs.get((trip_id, service_day))
+    return found[2].get(stop_id) if found else None
+
+
+def number_changes(run: dict, legs: Sequence[dict]) -> dict[str, dict]:
+    """{stop id: {'from', 'to'}}: where `run`'s train goes on under another number (EN 415 after Dobova is EN 40237 and
+    EN 40465), or a part of it does (EN 414's coaches to Zürich leave Jesenice as EN 40414). `legs`: the train's other
+    legs (legs_of). Another category with the same number (S 4099, MV 4099) is no change."""
+    head, tail = segments(run, legs)
+    parts = [(t, a, b) for t, a, b in [*head, (run, 0, len(run['stops'])), *tail] if b - a > 0]
+    out: dict[str, dict] = {}
+    for (before, _, end), (after, start, _) in zip(parts, parts[1:]):
+        stop, at = after['stops'][start]['gtfsId'], before['scheduledArrivals'][end - 1]
+        name = _route_name(before['route'])
+        number = _number(name)
+        leaving = [after, *(t for t in legs if t['stops'][0]['gtfsId'] == stop and 0 <= t['scheduledDepartures'][0] - at <= MAX_GAP)]
+        other = {_number(n): n for t in leaving if _number(n := _route_name(t['route'])) != number}
+        if other:
+            out[stop] = {'from': name, 'to': ' / '.join(other[key] for key in sorted(other))}
+    return out
+
+
+def _a_day_later(leg: dict) -> dict:
+    return {**leg, 'scheduledDepartures': [t + 86400 for t in leg['scheduledDepartures']], 'scheduledArrivals': [t + 86400 for t in leg['scheduledArrivals']]}
+
+
+def _trains_of_days(trips: Sequence[dict]) -> dict[int, dict[str, list[dict]]]:
+    """{service day: {train number: its legs and those of the coaches it carries}} of the timetable's trains."""
+    out: dict[int, dict[str, list[dict]]] = {}
+    seen = set()
+    for t in trips:
+        number = _number(_route_name(t['route'])) if t['route'].get('mode') == 'RAIL' else None
+        key = (t['id'], t['serviceDay'], t['stops'][0]['gtfsId'])
+        if not number or key in seen:
+            continue
+        seen.add(key)
+        day = out.setdefault(t['serviceDay'], {})
+        for train in filter(None, (number, _carriers.get(number))):
+            day.setdefault(train, []).append(t)
+    return out
+
+
+def _learn_runs(known: dict[int, dict[str, list[dict]]], days: dict[tuple, list[dict]], rides: dict[tuple, Optional[dict]], carried: dict[tuple, list[dict]]) -> None:
+    """Keeps for every leg of `days` ((service day, number) -> legs) where its whole run starts and ends and where its
+    number changes. A night train's legs are filed on two days: the days beside it are read from `known`
+    (_trains_of_days), and only a day whose timetable is not loaded is taken to run as this one. A leg that turns out
+    to be the whole train forgets what an earlier reading said of it (the rest cancelled since)."""
+    found: dict[tuple[str, int], tuple[Optional[dict], Optional[dict], dict]] = {}
+    for (day, number), own in days.items():
+        ride = rides.get((day, number))
+        others = [*own, *carried.get((day, number), [])]
+        beside, guessed = [], []
+        for side, shift in ((-1, _a_day_earlier), (1, _a_day_later)):
+            near = next((key for hours in (24, 23, 25) if (key := day + side * hours * 3600) in known), None)
+            if near is None:
+                guessed.append(shift)
+            else:
+                beside += known[near].get(number, [])
+        alone = len(others) + len(beside) + bool(ride) < 2
+        pool = [] if alone else [*others, *([ride] if ride else []), *beside, *(shift(t) for shift in guessed for t in others)]
+        for leg in own:
+            key = (leg['id'], leg['serviceDay'])
+            # Two pieces of one trip share its id (a cut copy, the calls beyond Gorizia): each knows the far side.
+            was = found.get(key, (None, None, {}))
+            if alone:
+                found[key] = was
+                continue
+            head, tail = segments(leg, pool)
+            first = head[0][0]['stops'][head[0][1]] if head else None
+            last = tail[-1][0]['stops'][tail[-1][2] - 1] if tail else None
+            found[key] = (first or was[0], last or was[1], {**was[2], **number_changes(leg, pool)})
+    for key, value in found.items():
+        if any(value):
+            _runs[key] = value
+        else:
+            _runs.pop(key, None)
+    if len(_runs) > RUNS_KEPT:  # the days furthest from now go first; two timetables may be read at once
+        now = time.time()
+        for key in sorted(list(_runs), key=lambda key: abs(key[1] - now), reverse=True)[:len(_runs) - RUNS_KEPT]:
+            _runs.pop(key, None)
+
+
+def learn(trips: Sequence[dict], around: Sequence[dict] = ()) -> None:
     """Each train's real ends from a day's timetable, for whatever reads only a name (board rows, vehicles, lines,
-    journeys: train_ends). Kept between days: a train that runs on Saturdays is still known on Monday."""
+    journeys: train_ends). Kept between days: a train that runs on Saturdays is still known on Monday. `around`: what is
+    in memory of the other service days (scheduled._around), read only to join this day's legs."""
     days: dict[tuple, list[dict]] = {}
     for t in trips:
         number = _number(_route_name(t['route'])) if t['route'].get('mode') == 'RAIL' else None
@@ -653,8 +771,8 @@ def learn(trips: Sequence[dict]) -> None:
     for (day, number), legs in ordered:
         # Through coaches ride in the train here. A night train's leg to the border is filed the day before the one
         # from the other border (EN 40465 from Zürich and on to Zagreb), so yesterday's legs count too.
-        before = next((days[key] for hours in (24, 23, 25) if (key := (day - hours * 3600, number)) in days), [])
-        ride = rides[day, number] = carrier([*legs, *before], runs)
+        before = next((days[key] for hours in (24, 23, 25) if (key := (day - hours * 3600, number)) in days), None)
+        ride = rides[day, number] = carrier([*legs, *(before or map(_a_day_earlier, legs))], runs)
         if ride and (train := _number(_route_name(ride['route']))) != number:
             _carriers[number] = train
             carried.setdefault((day, train), []).extend(legs)
@@ -678,6 +796,13 @@ def learn(trips: Sequence[dict]) -> None:
     for number, (comes, goes) in found.items():
         known = _feed_ends.get(number, (None, None))
         _feed_ends[number] = (comes or known[0], goes or known[1])
+    for t in trips:
+        if t['route'].get('mode') == 'RAIL':
+            for stop in t['stops']:
+                if is_abroad_stop(stop.get('name'), stop.get('gtfsId')) and (country := country_of(stop.get('name'), stop.get('gtfsId'))):
+                    _station_countries[place(stop.get('name'))] = country
+    mine = {t['serviceDay'] for t in trips}
+    _learn_runs(_trains_of_days([*(t for t in around if t['serviceDay'] not in mine), *trips]), days, rides, carried)
 
 
 def as_one_train(vehicles: Sequence[dict]) -> list[dict]:

@@ -767,6 +767,7 @@ def _member_board(stop_id: str, kind: str, start: int, alert_list: list[dict], d
             if key not in seen:
                 seen.add(key)
                 calls.append(st)
+        _load_copy_days(page)
         noted: list = []
         # A correction of this feed (supplement.py, replaces.txt): its runs in, the ones it replaces out.
         shown = supplement.corrected_board(stop_id, calls, start - back, until - start + back, updates)
@@ -804,22 +805,29 @@ def _with_onward(rows: list[dict], stop_id: str, kind: str, start: int, until: i
     return sorted([*rows, *more], key=lambda r: r['scheduledAt']) if more else rows
 
 
+def _load_copy_days(stoptimes: list[dict]) -> None:
+    """Loads the timetables of the days on which a foreign feed's train calls here, before the rows are built: the
+    train's whole run and SŽ's own copy of it are learned from them (abroad.learn). Today's never waits."""
+    days = {st['serviceDay'] for st in stoptimes if 'INTL' in (((st.get('trip') or {}).get('gtfsId')) or '') and st.get('serviceDay')}
+    if not days:
+        return
+    from . import scheduled
+    for day in days:
+        try:
+            scheduled.plan_at(day + 12 * 3600, wait=6)
+        except UpstreamError as e:
+            logger.warning('Trains abroad unknown: %r', e)
+
+
 def _without_copies(rows: list[dict], kind: str, drops: Optional[list]) -> list[dict]:
     """`rows` without a foreign feed's copy of a train SŽ's own row stands for (abroad.listed_by_sz); the copy that
-    stays where SŽ's train ends or starts reads SŽ's time. Another date's trains are loaded first (today's never
-    waits), so its copies are known."""
-    copies = [(r, _row_day(r)) for r in rows if r.get('mode') == 'rail' and 'INTL' in (r.get('tripId') or '')]
+    stays where SŽ's train ends or starts reads SŽ's time. The days' trains are loaded before (_load_copy_days)."""
+    copies = [r for r in rows if r.get('mode') == 'rail' and 'INTL' in (r.get('tripId') or '')]
     if not copies:
         return rows
-    from . import scheduled
-    for day in {day for _, day in copies}:
-        try:
-            scheduled.plan_at(datetime(day.year, day.month, day.day, 12, tzinfo=ZoneInfo('Europe/Ljubljana')).timestamp(), wait=6)
-        except UpstreamError as e:
-            logger.warning('Copies of SŽ trains unknown on %s: %r', day, e)
     names = stop_names()
     gone, moved = set(), {}
-    for row, _ in copies:
+    for row in copies:
         day = row['id'].partition('@')[2].split('/')[0]
         if not day.isdigit():
             continue
@@ -926,13 +934,20 @@ def _board(stop_id: str, kind: str, start: int, language: str, drops: Optional[l
     except UpstreamError:
         alert_list = []
     members = members or stop_group(stop_id, wait=True)
+
+    def countries(rows: Optional[list[dict]]) -> Optional[list[dict]]:
+        """A replacement bus's end abroad, and any other named without its stop, gets its country too."""
+        for row in rows or []:
+            if 'destinationCountry' not in row and (country := abroad.country_of_place(row.get('destination'), rail=row.get('mode') == 'rail')):
+                row['destinationCountry'] = country
+        return rows
     if len(members) == 1:
         own, runs = _member_board(stop_id, kind, start, alert_list, drops), {}
         if own:  # one feed: its own second bus stays, a train it lists twice is one (mapping.copy_of)
             copies = [e for e in own if mapping.copy_of(e, runs) is not None]
             coverage.note(drops, 'same run from another stop or feed', *copies)
             own = [e for e in own if not any(e is c for c in copies)]
-        return _capped(_with_live_platforms(own, stop_id, kind, start, drops), drops)
+        return countries(_capped(_with_live_platforms(own, stop_id, kind, start, drops), drops))
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(max_workers=min(4, len(members))) as pool:
         boards = list(pool.map(lambda m: _member_board(m, kind, start, alert_list, drops), members))
@@ -949,7 +964,7 @@ def _board(stop_id: str, kind: str, start: int, language: str, drops: Optional[l
         seen.add(entry['id'])
         # Which of the merged stops it leaves from, by that stop's own name (stopgroups.py).
         entries.append({**entry, 'stopName': names[entry['stopId']]} if entry.get('stopId') in names else entry)
-    return _capped(_with_live_platforms(entries, stop_id, kind, start, drops), drops)
+    return countries(_capped(_with_live_platforms(entries, stop_id, kind, start, drops), drops))
 
 
 def _row_day(entry: dict):
