@@ -402,6 +402,13 @@ def owns(gtfs_id: str) -> bool:
     return _feed_of(gtfs_id) is not None
 
 
+def off_road(stop_id: str) -> bool:
+    """A boat pier or a lift station: only a timetable read here has it, so the gateway is given its position and not
+    its id (it answers LOCATION_NOT_FOUND to an id it does not know)."""
+    feed = _feed_of(stop_id)
+    return bool(feed) and any(feed['routes'][rid].get('vehicle') for rid in feed['stopRoutes'].get(stop_id, ()))
+
+
 def stale(trip_id: str) -> bool:
     """A trip OTP names under a feed read here that the feed does not have: OTP's older table of that feed (Ptuj,
     Nov 2026), with times the operator no longer runs and no trip page."""

@@ -105,6 +105,15 @@ class OtherLines(SimpleTestCase):
         self.assertEqual(supplement.timetable_runs(noon, 600, 600), [])
         self.assertEqual(list(city_journeys._feeds()), ['Zlatoperka'])
 
+    def test_the_gateway_is_given_a_piers_and_a_lifts_position_not_an_id_it_does_not_know(self):
+        # Koper - Piran pomol and Maribor - the cable car's top answered LOCATION_NOT_FOUND on the real gateway (KG5 Z).
+        for stop_id in ('Zlatoperka:piran', 'PohorskaVzpenjaca:zgornja', 'GradVzpenjaca:spodnja'):
+            place = {'name': 'x', 'latitude': 45.5, 'longitude': 13.5, 'stopId': stop_id}
+            self.assertEqual(journeys._location(place)['location'], {'coordinate': {'latitude': 45.5, 'longitude': 13.5}})
+        station = {'name': 'Koper', 'latitude': 45.5, 'longitude': 13.5, 'stopId': 'IJPP:1123012'}
+        with mock.patch.object(journeys, '_merged', return_value=False), mock.patch.object(journeys, 'site_stops', return_value=set()):
+            self.assertEqual(journeys._location(station)['location'], {'stopLocation': {'stopLocationId': 'IJPP:1123012'}})
+
     def test_a_pier_stays_apart_from_a_bus_stop_beside_it(self):
         stops = mapping.build_stops(supplement.stops() + [
             {'gtfsId': 'IJPP:1', 'name': 'Piran pomol', 'lat': 45.52647, 'lon': 13.56667, 'routes': [{'gtfsId': 'IJPP:r', 'mode': 'BUS'}]}])
