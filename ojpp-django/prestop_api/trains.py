@@ -80,6 +80,7 @@ def train(number: str, day: date, lang: str) -> Optional[dict]:
     run = find_run(number, day)
     if not run:
         return None
+    trips.night_before(run, day, wait=DAY_WAIT)
     found = trips.load_trips([run['id']], day).get(run['id'])
     trip = trips.build_trip(found, {}, geometry=False) if found else None  # polled: the shape comes once, from /trips
     carried = number_of(run['route']) != number  # through coaches in another train (abroad.carrier): their own ends

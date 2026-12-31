@@ -59,7 +59,7 @@ def served_abroad(beyond: dict, today) -> set[str]:
     q = f'{{ routes(ids: {json.dumps(routes)}) {{ patterns {{ stops {{ gtfsId name }} trips {{ activeDates }} }} }} }}'
     answered = otp().query(q, timeout=(5, 120))['routes'] or []
     # None for a line it lacks: a feed read here always, any other only when its ids changed under us (no answer).
-    unknown = [i for i, route in zip(routes, answered) if route is None and not supplement.owns(i)]
+    unknown = [i for i, route in zip(routes, answered) if route is None and not supplement.has_line(i)]
     if unknown:
         raise UpstreamError(f'OTP lacks {len(unknown)} lines abroad, e.g. {unknown[0]}')
     patterns = [p for route in answered if route for p in route.get('patterns') or []]

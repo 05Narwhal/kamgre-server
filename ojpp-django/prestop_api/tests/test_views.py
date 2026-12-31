@@ -80,6 +80,7 @@ class FacadeTests(TestCase):
         self.assertEqual(other, [])
         self.assertEqual(set(items[0]), {'id', 'title', 'message', 'operatorId', 'stopIds', 'routeIds', 'validFrom', 'validTo', 'sourceUrl', 'kind', 'source', 'from', 'to'})
 
+    @mock.patch('prestop_api.operator_notices.by_hand', lambda language: [])  # its own notices only
     def test_far_future_alerts_wait_until_they_are_near(self):
         """The whole list reaches weeks ahead, for planning; a line's only its next days."""
         now = time.time()

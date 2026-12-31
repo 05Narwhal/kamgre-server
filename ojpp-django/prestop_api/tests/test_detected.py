@@ -70,6 +70,7 @@ class DetectTests(TestCase):
 
 
 @override_settings(ROOT_URLCONF='ojpp_core.urls_prestop')
+@mock.patch('prestop_api.operator_notices.by_hand', lambda language: [])  # its own notices only
 class AlertAndVoteTests(TestCase):
     def setUp(self):
         detected._cache['rows'] = None

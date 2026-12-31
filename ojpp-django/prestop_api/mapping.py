@@ -722,7 +722,9 @@ def build_board(stop_id: str, stoptimes: Iterable[dict], kind: str, alerts: list
             **({'delaySource': 'gtfs-rt'} if realtime and not canceled else {}),  # OTP's realtime is the GTFS-RT feed's
             'canceled': canceled,
             'platform': (st.get('stop') or {}).get('platformCode') or None,
-            'alertIds': [a['id'] for a in alerts if (stop_id in a['stopIds'] or route_id in a['routeIds']) and alert_active(a, scheduled)],
+            # A station's own notice (operator_notices.by_hand) is about no ride from it: no row is marked.
+            'alertIds': [a['id'] for a in alerts if (stop_id in a['stopIds'] or route_id in a['routeIds']) and not a.get('_station_only')
+                         and alert_active(a, scheduled)],
             **({'tripStart': f'{start // 3600 % 24:02d}:{start % 3600 // 60:02d}'} if isinstance(start, int) else {}),
         })
         if rail and (change := abroad.number_change(trip_id, day, stop_id)):

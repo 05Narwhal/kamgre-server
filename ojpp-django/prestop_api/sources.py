@@ -76,6 +76,12 @@ def _load_stops():
         logger.warning('Stops abroad left out, no patterns: %r', e)
         beyond = {}
     beyond = {**beyond, **abroad.reached(extra, supplement.patterns())}  # a hand-kept feed's own runs (Koper - Trst)
+    # Whole trains the national feed lacks (data/gtfs/IJPP): the stops only they call at, the stations abroad they reach.
+    national = supplement.national_stops()
+    known = {s['gtfsId'] for s in raw}
+    raw = raw + [s for s in national if s['gtfsId'] not in known]
+    for stop, lines in abroad.reached(national, supplement.patterns()).items():
+        beyond[stop] = beyond.get(stop, set()) | lines
     # Hand-placed poles and those placed on their lines' road (stopplace.py) stay put and place their merged marker.
     fixed = frozenset(overrides['stops']) | stopfix.placed_ids(raw, overrides, snaps)
     raw = [s for s in stopfix.correct(raw, overrides, snaps)
@@ -442,8 +448,13 @@ PATTERNS_Q = '{ patterns { route { gtfsId shortName longName mode agency { gtfsI
 def _load_patterns() -> dict:
     found = otp().query(PATTERNS_Q, timeout=(5, 90))['patterns']
     patterns = [{'routeId': (p.get('route') or {}).get('gtfsId'), 'stops': [s['gtfsId'] for s in p.get('stops') or []],
+                 'first': ((p.get('stops') or [{}])[0] or {}).get('name') or '',
                  'last': ((p.get('stops') or [{}])[-1] or {}).get('name') or ''}
                 for p in found]
+    # A hand-kept whole train yields to the feed once it lists the number (supplement.feed_lists).
+    from . import sz
+    supplement.feed_lists(sz.train_parts(mapping.route_name(p['route']))[1] for p in found
+                          if (p.get('route') or {}).get('mode') == 'RAIL')
     # A train the feed ends short goes on to its real end (onward.py), with the stops that adds.
     patterns, beyond = onward.extended_patterns(patterns, [p.get('route') for p in found])
     by_stop: dict[str, set[int]] = {}
@@ -676,6 +687,7 @@ def _build_alerts(raw: list[dict], language: str) -> list[dict]:
     out = closures.notice_alerts(mapping.build_alerts(raw, language))
     from . import operator_notices
     out += operator_notices.alerts(out)  # notices on operators' own websites (Arriva, SŽ)
+    out += operator_notices.by_hand(language)  # kept by hand (data/hand_notices.json)
     if not settings.PRESTOP_DETECTED_ALERTS:
         return out
     try:  # vehicles standing where they shouldn't (detected.py)
@@ -757,8 +769,8 @@ def _member_board(stop_id: str, kind: str, start: int, alert_list: list[dict], d
     for _ in range(BOARD_PAGES):
         n = 2 * BOARD_MAX if calls else BOARD_MAX  # OTP takes as long for 300 as for 150 (~0.2 s)
         stop = otp().query(BOARD_Q, {'id': stop_id, 'start': at, 'range': until - at, 'n': n, 'omit': kind == 'departure'}).get('stop')
-        if stop is None and stop_id in onward.data()['stations']:
-            stop = {}  # a station the feed lacks, beyond its end (onward.py)
+        if stop is None and (stop_id in onward.data()['stations'] or any(s['gtfsId'] == stop_id for s in supplement.national_stops())):
+            stop = {}  # a station the feed lacks: beyond its end (onward.py), or of a whole train it lacks
         if stop is None:
             return None
         page = stop.get('stoptimesWithoutPatterns') or []

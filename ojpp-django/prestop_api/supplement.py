@@ -20,6 +20,10 @@ than OTP has it); `add`: the folder's runs come on top of OTP's (two of Koper's 
 runs of the line are dropped on every day of the folder's dates, whether the folder runs it that day or not (Postojna's
 school runs, which OTP also runs through the school holidays).
 
+The correction of the national feed (`data/gtfs/IJPP`, mode `add`; scripts/build-trains-hzpp.py) holds whole trains it
+lacks: its stops may be new to OTP (national_stops), its runs are trains, drawn and found by number like the feed's
+(rail_runs, scheduled.py), and it yields to the feed (feed_lists).
+
 A folder with a `fills.txt` (route_id) is not a feed of its own: its runs of those lines join the operator's file of the
 same id (Kranj's), on the days that file runs none of the line. Ridango's Kranj file has no Sunday service, while Arriva's
 timetable runs line 15 on Sundays and holidays (NEP, 10 runs) and OTP's older copy has them (Nov 2026).
@@ -43,6 +47,7 @@ logger = logging.getLogger(__name__)
 LOCAL = ZoneInfo('Europe/Ljubljana')
 LIMIT = 16 * 1024 * 1024
 LOCAL_GTFS = Path(__file__).resolve().parent / 'data' / 'gtfs'
+NATIONAL = 'IJPP'  # the correction of the national feed: whole trains it lacks
 
 # Line colours the operator's file lacks (gtfs-generators/kranj/fix_gtfs.py).
 KRANJ_COLORS = {'1': '00AEEF', '2': 'FFF200', '3': 'A54786', '4': 'EC008C', '5': '231F20', '6': '00A650',
@@ -263,9 +268,41 @@ def _feeds() -> dict[str, dict]:
     if not feeds():
         return {}
     try:
-        return gtfs.get().value
+        return _yielding(gtfs.get().value)
     except UpstreamError:
         return {}
+
+
+_listed: frozenset = frozenset()  # train numbers the national feed lists itself (feed_lists)
+_yield: dict = {'of': None, 'listed': None, 'value': None}
+
+
+def feed_lists(numbers: Iterable[str]) -> None:
+    """The train numbers the national feed lists (sources._load_patterns): the national correction's train of one of
+    them is dropped everywhere, or it would stand twice."""
+    global _listed
+    _listed = frozenset(numbers)
+
+
+def _yielding(feeds: dict) -> dict:
+    """`feeds` without the national correction's trains the feed lists. The same object while neither changes: callers
+    key what they work out by it (city_journeys._feeds)."""
+    if NATIONAL not in feeds or not _listed:
+        return feeds
+    if _yield['of'] is not feeds or _yield['listed'] != _listed:
+        from . import sz
+        feed = feeds[NATIONAL]
+        gone = {rid for rid, r in feed['routes'].items() if sz.train_parts(r['shortName'])[1] in _listed}
+        trips = {tid: t for tid, t in feed['trips'].items() if t['routeId'] not in gone}
+        # `replaces` stays whole: a correction without it would read as a replacement of the whole national feed.
+        kept = {**feed, 'routes': {rid: r for rid, r in feed['routes'].items() if rid not in gone}, 'trips': trips, **_index(trips)}
+        _yield.update(of=feeds, listed=_listed, value={**feeds, NATIONAL: kept} if gone else feeds)
+    return _yield['value']
+
+
+def has_line(route_id: str) -> bool:
+    """Whether a feed read here (a correction too) has the line."""
+    return any(route_id in feed['routes'] for feed in _feeds().values())
 
 
 def _feed_of(gtfs_id: str) -> Optional[dict]:
@@ -401,6 +438,55 @@ def added_lines() -> dict[str, list[dict]]:
             for sid, rids in feed['stopRoutes'].items():
                 out[sid] = [{'gtfsId': rid, 'mode': feed['routes'][rid]['mode'], 'agency': {'gtfsId': feed['routes'][rid]['agency']['gtfsId']}}
                             for rid in sorted(rids)]
+    return out
+
+
+def national_stops() -> list[dict]:
+    """The national correction's stops in the shape of sources.STOPS_Q's, each with its lines: those OTP lacks are
+    added to its stops (Varaždin), and abroad.reached reads them all."""
+    feed = _feeds().get(NATIONAL)
+    if not feed:
+        return []
+    lines = added_lines()
+    return [{**_stop(feed, sid), 'vehicleMode': 'RAIL', 'platformCode': None, 'parentStation': None, 'routes': lines.get(sid, [])}
+            for sid in sorted(feed['stopRoutes'])]
+
+
+def rail_runs(day: date) -> list[dict]:
+    """The national correction's trains of service day `day`, as scheduled.py's timetable trips."""
+    feed = _feeds().get(NATIONAL)
+    if not feed:
+        return []
+    base = day_start(day)
+    out = []
+    for t in feed['trips'].values():
+        if not runs(feed, t['serviceId'], day):
+            continue
+        arrivals, departures = [base + s['arrival'] for s in t['stops']], [base + s['departure'] for s in t['stops']]
+        out.append({'id': t['id'], 'route': feed['routes'][t['routeId']], 'pattern': _pattern_code(t), 'headsign': t['headsign'],
+                    'stops': [_stop(feed, s['stopId']) for s in t['stops']], 'arrivals': arrivals, 'departures': departures,
+                    'delays': [None] * len(arrivals), 'scheduledArrivals': list(arrivals), 'scheduledDepartures': list(departures),
+                    'serviceDay': base, 'canceled': False})
+    return out
+
+
+def rail_lines() -> list[dict]:
+    """The national correction's lines in the shape of raillines._query's answer, one pattern per run of stops with the
+    days it runs."""
+    feed = _feeds().get(NATIONAL)
+    if not feed:
+        return []
+    out = []
+    for rid, route in feed['routes'].items():
+        patterns: dict[str, dict] = {}
+        for t in feed['trips'].values():
+            if t['routeId'] != rid:
+                continue
+            p = patterns.setdefault(_pattern_code(t), {'code': _pattern_code(t), 'stops': [_stop(feed, s['stopId']) for s in t['stops']],
+                                                       'trips': [{'activeDates': []}]})
+            p['trips'][0]['activeDates'] += sorted(d for (sid, d), runs_then in feed['exceptions'].items() if sid == t['serviceId'] and runs_then)
+        out.append({'gtfsId': rid, 'shortName': route['shortName'], 'mode': route['mode'], 'agency': {'gtfsId': route['agency']['gtfsId']},
+                    'patterns': list(patterns.values())})
     return out
 
 
@@ -631,6 +717,8 @@ def running(now: float, margin: int = 1800) -> list[dict]:
         for day in (today - timedelta(days=1), today):
             base = day_start(day)
             for t in feed['trips'].values():
+                if feed['routes'][t['routeId']]['mode'] == 'RAIL':
+                    continue  # a live position with no trip is a bus's, never put on a train
                 if base + t['stops'][0]['departure'] - margin <= now <= base + t['stops'][-1]['arrival'] + margin and runs(feed, t['serviceId'], day):
                     out.append({'id': t['id'], 'routeId': t['routeId'], 'date': day.strftime('%Y%m%d'),
                                 'stops': [(feed['stops'][s['stopId']]['lat'], feed['stops'][s['stopId']]['lon'], base + s['departure'])

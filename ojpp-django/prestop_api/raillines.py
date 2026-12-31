@@ -21,7 +21,7 @@ import logging
 import math
 from datetime import timedelta
 
-from . import abroad, geometry, mapping, onward, railtrack, scheduled, sz
+from . import abroad, geometry, mapping, onward, railtrack, scheduled, supplement, sz
 from .upstream import Cached, otp
 
 log = logging.getLogger(__name__)
@@ -200,6 +200,11 @@ def _load_shapes() -> dict[str, dict]:
         stops = shape['stops']
         out[code] = {**shape, 'ends': [[stops[0]['lon'], stops[0]['lat']], [stops[-1]['lon'], stops[-1]['lat']]],
                      'stops': [sz.station_key(s['name']) for s in stops], 'onward': True}
+    for line in supplement.rail_lines():  # whole trains the feed lacks (data/gtfs/IJPP)
+        for p in line['patterns']:
+            stops = p['stops']
+            out[p['code']] = {**onward.along_rails(stops), 'ends': [[stops[0]['lon'], stops[0]['lat']], [stops[-1]['lon'], stops[-1]['lat']]],
+                              'stops': [sz.station_key(s['name']) for s in stops]}
     return out
 
 
@@ -262,7 +267,7 @@ def _load() -> list[dict]:
     """The coming week's lines. The merge takes seconds, so it runs again only when the stretches have changed."""
     routes = otp().query(_query(scheduled.service_day()), timeout=(5, 90))['routes']
     abroad.check_dates([p for route in routes for p in route.get('patterns') or []])
-    routes = [*routes, *onward.rail_routes(routes, scheduled.service_day())]
+    routes = [*routes, *onward.rail_routes(routes, scheduled.service_day()), *supplement.rail_lines()]
     shapes = feed_shapes.get().value
     followed: dict = {}
     track: list = []  # loaded for a rebuild only, and let go after it

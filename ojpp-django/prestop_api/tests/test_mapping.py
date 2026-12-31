@@ -376,6 +376,13 @@ class BoardTests(SimpleTestCase):
         [entry] = mapping.build_board('IJPP:s', [stoptime('IJPP:1', 'IJPP:x', 'IJPP:y')], 'departure', [current, later])
         self.assertEqual(entry['alertIds'], ['alert:now'])
 
+    def test_a_stations_own_notice_marks_no_row(self):
+        """KG5 T2: a closure in one direction, kept by hand for the station, warned on every train the other way."""
+        departs = 1791496800 + 36000
+        own = {'id': 'x:closure', 'stopIds': ['IJPP:s'], 'routeIds': [], '_from': departs - 60, '_to': None, '_station_only': True}
+        [entry] = mapping.build_board('IJPP:s', [stoptime('IJPP:1', 'IJPP:x', 'IJPP:y')], 'departure', [own])
+        self.assertEqual(entry['alertIds'], [])
+
 
 def otp_alert(id_, translations, start=NOW - 100, end=NOW + 100, entities=None):
     return {'id': id_, 'feed': 'IJPP', 'alertUrl': 'https://potniski.sz.si/inf', 'effectiveStartDate': start, 'effectiveEndDate': end,

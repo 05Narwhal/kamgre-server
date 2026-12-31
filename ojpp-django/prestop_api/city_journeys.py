@@ -107,8 +107,14 @@ def _live(run: dict, update: Optional[dict]) -> Optional[dict]:
             'board': [b and not s for b, s in zip(run['board'], skipped)], 'alight': [a and not s for a, s in zip(run['alight'], skipped)]}
 
 
-def _network(lo: float, hi: float, operators: list[str]) -> tuple[list[Optional[dict]], dict]:
-    """Every run of the service days around lo..hi (None: cancelled, or not by a chosen operator) and the stop index."""
+def _ridden(feed: dict, trip: dict, modes: Optional[list]) -> bool:
+    """Whether a search for `modes` ('bus', 'rail') takes this run."""
+    return modes is None or ('rail' if feed['routes'][trip['routeId']]['mode'] == 'RAIL' else 'bus') in modes
+
+
+def _network(lo: float, hi: float, operators: list[str], modes: Optional[list] = None) -> tuple[list[Optional[dict]], dict]:
+    """Every run of the service days around lo..hi (None: cancelled, not by a chosen operator or not of `modes`) and the
+    stop index."""
     allowed = set(companies.expand(operators)) if operators else None
     updates = trainlive.trip_updates()
     runs: list[Optional[dict]] = []
@@ -117,7 +123,8 @@ def _network(lo: float, hi: float, operators: list[str]) -> tuple[list[Optional[
     while day <= last:
         day_runs, day_at = _day_runs(day)
         offset = len(runs)
-        runs += [_live(r, updates.get(r['trip']['id'])) if allowed is None or r['agency'] in allowed else None for r in day_runs]
+        runs += [_live(r, updates.get(r['trip']['id'])) if (allowed is None or r['agency'] in allowed) and _ridden(r['feed'], r['trip'], modes) else None
+                 for r in day_runs]
         for sid, refs in day_at.items():
             at.setdefault(sid, []).extend((offset + i, p) for i, p in refs)
         day += timedelta(days=1)
@@ -263,7 +270,7 @@ def town_options(req: dict, lo: float, hi: float) -> list[dict]:
     access, egress = _near(o['latitude'], o['longitude'], CITY_WALK), _near(d['latitude'], d['longitude'], CITY_WALK)
     if not access or not egress:
         return []
-    runs, at = _network(lo, hi + LONGEST, req.get('operators') or [])
+    runs, at = _network(lo, hi + LONGEST, req.get('operators') or [], req.get('modes'))
     speed = _speed(req)
     found = _options(runs, at, access, egress, lo, hi, _slack(req), speed, 1 if req.get('maxTransfers') == 0 else 2)
     on_foot = _seconds(geometry.distance([o['longitude'], o['latitude']], [d['longitude'], d['latitude']]), speed)
@@ -504,7 +511,7 @@ def _feeds_near(place: dict) -> set[str]:
 def _hub_for(place: dict, other: dict) -> Optional[dict]:
     """The station nearest `place` whose city buses serve it, when `other` is outside the town (no stop of the same
     city feed near it: inside a town the town search answers)."""
-    feeds = _feeds_near(place)
+    feeds = _feeds_near(place) - {supplement.NATIONAL}  # trains of the national feed's own stations: no town
     if not feeds or feeds & _feeds_near(other):
         return None
     here = [place['longitude'], place['latitude']]
@@ -609,7 +616,7 @@ def _hub_time(req: dict, end: str, hub: dict, asked: float, arriving: bool) -> t
     # Arriving: back over the whole day (a page of the day before asks from its end, 04:00); leaving the town: on over
     # the day (a few hours between buses); to it: the next few hours (the rider reaches the station after the asked time).
     lo, hi = (asked - DAY, asked) if arriving else (asked, asked + (DAY if end == 'origin' else LONGEST))
-    net = _network(lo - LONGEST, hi + 2 * LONGEST, req.get('operators') or [])
+    net = _network(lo - LONGEST, hi + 2 * LONGEST, req.get('operators') or [], req.get('modes'))
     found = [x for x in _options(*net, *((hub_stops, near) if end == 'destination' else (near, hub_stops)), lo, hi, 0, speed, rides=1)
              if not arriving or x['arrive'] <= asked]
     if not found:
@@ -724,7 +731,7 @@ def add(data: dict, req: dict, anchor: Optional[int], query, budget: int, hub: O
         edges = planner._edges(data)
         times = _times(edges, req)
         try:
-            net = _network(times[0] - LONGEST, times[1] + 2 * LONGEST, req.get('operators') or []) if times else None
+            net = _network(times[0] - LONGEST, times[1] + 2 * LONGEST, req.get('operators') or [], req.get('modes')) if times else None
             found = _hub_joined(edges, req, hub[0], net) if net else []
         except (KeyError, IndexError, ValueError, TypeError) as e:
             logger.warning('City bus search failed: %r', e)
@@ -735,10 +742,12 @@ def add(data: dict, req: dict, anchor: Optional[int], query, budget: int, hub: O
                 seen.add(sig)
                 added.append(e)
         return {**data, 'planConnection': {**(data.get('planConnection') or {}), 'edges': added}}, None
-    if 'bus' not in req['modes'] or req['via'] or not _feeds():
+    if req['via'] or not _feeds():
         return data, None
+    # Only feeds with a run of a searched mode: the national correction's trains are all there is for a search by rail.
+    usable = {name for name, feed in _feeds().items() if any(_ridden(feed, t, req['modes']) for t in feed['trips'].values())}
     idle = _idle(req['dateTime'].astimezone(LOCAL).date())
-    starts, ends = _feeds_near(req['origin']) - idle, _feeds_near(req['destination']) - idle
+    starts, ends = (_feeds_near(req[end]) & usable - idle for end in ('origin', 'destination'))
     if not starts and not ends:
         return data, None  # no city bus anywhere near: nothing to add
     edges = planner._edges(data)
@@ -751,7 +760,7 @@ def add(data: dict, req: dict, anchor: Optional[int], query, budget: int, hub: O
             o, d = _spot(req['origin']), _spot(req['destination'])
             found += [_edge(_legs(x, o, d, _speed(req))) for x in options]
         times = _times(edges, req) or (req['dateTime'].timestamp(), req['dateTime'].timestamp())
-        net = _network(times[0] - LONGEST, times[1] + 2 * LONGEST, req.get('operators') or [])
+        net = _network(times[0] - LONGEST, times[1] + 2 * LONGEST, req.get('operators') or [], req.get('modes'))
         found += joined(edges, req, net)
         if not req.get('pageCursor') and not found:
             found += hub_search(edges, req, net, query, min(2, budget))

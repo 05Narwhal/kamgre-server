@@ -554,8 +554,19 @@ def _run_of(route_name: str, trip_id: str, day: date) -> tuple[list[dict], Optio
     loaded = {id(t): t for d in (day - timedelta(days=1), day, day + timedelta(days=1)) for t in scheduled.loaded_trips(d)}
     run = next((t for t in loaded.values() if t['id'] == trip_id and scheduled._service_date(t) == day and not t.get('cut')), None)
     legs = abroad.legs_of(route_name, list(loaded.values()))
+    night_before(run, day)
     # Through coaches: a carrier whose coaches' legs are not all loaded is not among legs_of's; it is the one asked for.
     return legs if run is None or any(t is run for t in legs) else [*legs, run], run
+
+
+def night_before(run: Optional[dict], day: date, wait: float = 0) -> None:
+    """A train starting in the small hours may have come from abroad on the timetable of the day before (MV 873 from
+    Graz): loads that one, waiting up to `wait` s for it. Today's and yesterday's are in today's, always in memory."""
+    from . import scheduled
+    departures = run and (run.get('scheduledDepartures') or run.get('departures'))
+    before, today = day - timedelta(days=1), scheduled.service_day()
+    if departures and departures[0] < abroad.service_day_of(day) + abroad.EARLY and before not in (today, today - timedelta(days=1)):
+        scheduled.day_timetable(before).wait(wait)
 
 
 def as_coaches(trip: dict, route_name: str, day: date) -> dict:
@@ -666,7 +677,8 @@ def build_line(route: dict, day: date, deadline: Optional[float] = None) -> tupl
     origin, destination = mapping.route_ends(route)
     if rail:  # an international train's line: its real ends abroad (abroad.train_ends)
         comes, goes = abroad.train_ends(mapping.route_name(route), origin, destination)
-        goes = goes or route.get('onwardTo')  # the real end of a train the feed ends short (onward.py)
+        # the real ends of a train the feed has short (onward.py)
+        comes, goes = comes or route.get('onwardFrom'), goes or route.get('onwardTo')
         origin, destination = comes or origin, goes or destination
     long_name = (f'{origin} – {destination}' if rail and (comes or goes) else route.get('longName')) or ''
     ends = None if rail else mapping.popular_ends(patterns, (origin, destination))

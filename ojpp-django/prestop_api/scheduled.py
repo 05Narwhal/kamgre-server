@@ -17,7 +17,7 @@ import time
 from datetime import date, datetime, timedelta
 from typing import Optional
 
-from . import abroad, closures, geometry, mapping, onward, raillayout, railtrack, roads, sz, sztimetables, tracks, trainholds, trainlive, usual_sets, zamudil
+from . import abroad, closures, geometry, mapping, onward, raillayout, railtrack, roads, supplement, sz, sztimetables, tracks, trainholds, trainlive, usual_sets, zamudil
 from . import replacement as replaced_by
 from .trips import service_day
 from .upstream import Cached, otp
@@ -68,6 +68,7 @@ def _load_shapes() -> dict[str, dict]:
             coords = geometry.simplify(coords)
             out[p['code']] = {'coords': coords, 'cum': geometry.cumulative(coords), 'distances': geometry.stop_distances(coords, stops), 'stops': stops}
     out.update(onward.shapes())  # the calls beyond the feed's end (onward.py)
+    out.update({p['code']: onward.along_rails(p['stops']) for line in supplement.rail_lines() for p in line['patterns']})
     return out
 
 
@@ -120,6 +121,9 @@ def _trips_for(day) -> list[dict]:
                     'serviceDay': st[0]['serviceDay'],
                     'canceled': all(s.get('realtimeState') == 'CANCELED' for s in st),
                 })
+    # Whole trains the feed lacks (data/gtfs/IJPP), unless that day lists the number itself.
+    listed = {abroad._number(mapping.route_name(t['route'])) for t in out if t['route'].get('mode') == 'RAIL'}
+    out += [t for t in supplement.rail_runs(day) if abroad._number(mapping.route_name(t['route'])) not in listed]
     return _one_each(out)
 
 
@@ -430,7 +434,7 @@ def city_buses(now: Optional[float] = None, skip_trips: frozenset = frozenset(),
     positions, where their timetable puts them (quality "scheduled"), on the feed's shape or else on the roads
     between their stops. A run a live vehicle is drawn on (`skip_trips`: one the feed reports without a trip, matched
     by mapping.LooseVehicles) is left to it."""
-    from . import coverage, gps_habit, supplement
+    from . import coverage, gps_habit
     now = now or time.time()
     out = []
     for trip in supplement.timetable_runs(now, BOARDING, ARRIVED):

@@ -1,5 +1,8 @@
 """Slovenia only: places abroad are text, never stops, shapes or vehicles (abroad.py)."""
+import csv
+import json
 from datetime import date, datetime, timedelta
+from pathlib import Path
 from zoneinfo import ZoneInfo
 from unittest import mock
 
@@ -751,5 +754,64 @@ class BoardEndTests(SimpleTestCase):
     def test_a_country_for_a_place_named_without_its_stop(self):
         self.assertEqual([abroad.country_of_place(name) for name in ('Opčine', 'Trst / Trieste', 'Gorizia Corso Italia (I)', 'Maribor', '', None)],
                          ['IT', 'IT', 'IT', None, None, None])
-        abroad.learn([_leg('IJPP:INTL-1', 'EC 115', ('Stuttgart Hauptbahnhof', 100), ('Jesenice', 500))])
-        self.assertEqual((abroad.country_of_place('Stuttgart', rail=True), abroad.country_of_place('Stuttgart')), ('DE', None))
+        abroad.learn([_leg('IJPP:INTL-1', 'EC 115', ('Szombathely', 100), ('Jesenice', 500))])
+        self.assertEqual((abroad.country_of_place('Szombathely', rail=True), abroad.country_of_place('Szombathely')), ('HU', None))
+
+
+class TrainTableTests(SimpleTestCase):
+    """data/international_trains.csv names each train as the feed names its leg in Slovenia (KG5 T2)."""
+
+    def test_the_rows_follow_the_feed_names(self):
+        with mock.patch.dict(abroad._feed_ends, clear=True):
+            self.assertEqual(abroad.train_ends('MV 873', 'Šentilj', 'Maribor'), ('Gradec / Graz', None))
+            self.assertEqual(abroad.train_ends('MV 39', 'Jesenice', 'Ljubljana')[0], 'Beljak / Villach')
+            self.assertEqual(abroad.train_ends('RG 430', 'Dobova', 'Ljubljana')[0], 'Zagreb')
+            self.assertEqual(abroad.train_ends('EN 414', 'Dobova', 'Jesenice')[1], 'Stuttgart')
+        self.assertEqual(abroad._PLACE_COUNTRY['Stuttgart'], 'DE')
+
+    def test_every_row_is_a_train_the_feed_has_under_that_name(self):
+        """Against every train route of 2026-12-29 (fixtures/train_routes.json), SŽ's own legs: a row under another
+        name matches nothing. The five known to match none stay listed here."""
+        routes = json.loads((Path(__file__).with_name('fixtures') / 'train_routes.json').read_text(encoding='utf-8'))
+        own = {name.upper() for rid, agency, name, *_ in routes if agency == 'IJPP:1161' and 'INTL' not in rid}
+        with open(abroad.TRAINS_CSV, encoding='utf-8') as f:
+            listed = {row['train'].strip().upper() for row in csv.DictReader(line for line in f if not line.startswith('#'))}
+        self.assertEqual(listed - own, {'EC 214', 'EN 1272', 'EN 1273', 'MV 1246', 'MV 1247'})
+
+
+class NightBeforeTests(SimpleTestCase):
+    """A train starting in the small hours reads the day before's timetable for its legs abroad (MV 873 from Graz)."""
+
+    def _asked(self, hour: float, day: date, today: date = date(2026, 12, 31)):
+        from prestop_api import scheduled
+        run = {'scheduledDepartures': [abroad.service_day_of(day) + int(hour * 3600)]}
+        with mock.patch.object(scheduled, 'day_timetable') as table, mock.patch.object(scheduled, 'service_day', return_value=today):
+            trips.night_before(run, day, wait=8)
+        return [c.args[0] for c in table.call_args_list]
+
+    def test_only_a_train_of_the_small_hours_on_another_day_loads_it(self):
+        self.assertEqual(self._asked(0.3, date(2027, 1, 4)), [date(2027, 1, 3)])
+        self.assertEqual(self._asked(10, date(2027, 1, 4)), [])
+        # Today's and yesterday's are in today's timetable: never loaded again, never waited for.
+        self.assertEqual(self._asked(0.3, date(2027, 1, 1)), [])
+        self.assertEqual(self._asked(0.3, date(2026, 12, 31)), [])
+
+
+class RemovalRuleTests(SimpleTestCase):
+    """A train goes only when neither its own railway nor the neighbour lists it for that date (KG5 T2). Nothing kept
+    by hand takes a train away: a train the feed lists, which no file of ours knows, stays in the day's timetable."""
+
+    def test_an_invented_train_only_the_feed_lists_stays(self):
+        from prestop_api import scheduled
+        day = date(2027, 1, 4)
+        stops = [{'gtfsId': 'IJPP:1122804', 'name': 'Ljubljana', 'lat': 46.058, 'lon': 14.511},
+                 {'gtfsId': 'IJPP:1122782', 'name': 'Dobova', 'lat': 45.9, 'lon': 15.66}]
+        calls = [{'stop': stop, 'serviceDay': abroad.service_day_of(day), 'scheduledArrival': at, 'scheduledDeparture': at}
+                 for stop, at in zip(stops, (36000, 39600))]
+        route = {'gtfsId': 'IJPP:r9999', 'shortName': 'R 9999', 'mode': 'RAIL', 'agency': {'gtfsId': 'IJPP:1161'},
+                 'patterns': [{'code': 'p', 'tripsForDate': [{'gtfsId': 'IJPP:t9999', 'stoptimesForDate': calls}]}]}
+        feed = mock.Mock(query=mock.Mock(return_value={'routes': [route]}))
+        with mock.patch.object(scheduled, 'otp', return_value=feed), \
+                mock.patch.object(scheduled.replacement_ids, 'get', return_value=mock.Mock(value=[])), \
+                mock.patch.object(scheduled, 'loaded_trips', return_value=[]), mock.patch.object(abroad, 'learn'):
+            self.assertEqual([t['id'] for t in scheduled._trips_for(day)], ['IJPP:t9999'])

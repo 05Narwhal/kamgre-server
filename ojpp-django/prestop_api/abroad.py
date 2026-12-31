@@ -46,6 +46,7 @@ PLACES = {
     'graz': 'Gradec / Graz', 'gradec': 'Gradec / Graz',
     'wien': 'Dunaj / Wien', 'dunaj': 'Dunaj / Wien',
     'munchen': 'München', 'monakovo': 'München', 'salzburg': 'Salzburg', 'zurich': 'Zürich',
+    'stuttgart': 'Stuttgart',
     'zagreb': 'Zagreb', 'rijeka': 'Reka / Rijeka', 'reka': 'Reka / Rijeka', 'pula': 'Pulj / Pula', 'pulj': 'Pulj / Pula',
     'split': 'Split', 'buzet': 'Buzet', 'cakovec': 'Čakovec', 'durmanec': 'Đurmanec',
     'budapest': 'Budimpešta / Budapest', 'budimpesta': 'Budimpešta / Budapest',
@@ -54,7 +55,7 @@ PLACES = {
 # The country of each place above, for a row that names one without its stop (a replacement bus, the table of trains).
 _PLACE_COUNTRY = {PLACES[key]: country for country, keys in {
     'AT': 'villach lavamund bleiburg spielfeld graz wien salzburg', 'IT': 'opcine trst gorizia tarvisio cividale',
-    'HR': 'zagreb rijeka pula split buzet cakovec durmanec', 'HU': 'budapest', 'DE': 'munchen', 'CH': 'zurich',
+    'HR': 'zagreb rijeka pula split buzet cakovec durmanec', 'HU': 'budapest', 'DE': 'munchen stuttgart', 'CH': 'zurich',
 }.items() for key in keys.split()}
 _PLACE_COUNTRY['Benetke / Venezia Mestre'] = 'IT'
 
@@ -107,7 +108,7 @@ _station_countries: dict[str, str] = {}  # a rail station abroad, as riders read
 
 def country_of_place(text: Optional[str], rail: bool = False) -> Optional[str]:
     """The country of a place abroad as a row names it ('Dunaj / Wien' -> 'AT'); None for one in Slovenia or unknown.
-    `rail`: also a station abroad that trains call at, by the name it goes under ('Stuttgart')."""
+    `rail`: also a station abroad that trains call at, by the name it goes under ('Szombathely')."""
     return _PLACE_COUNTRY.get(text) or (_station_countries.get(text) if rail else None) or country_of(text)
 
 

@@ -50,6 +50,7 @@ from .upstream import Cached, UpstreamError, get_json, session, url_list
 
 logger = logging.getLogger(__name__)
 LOCAL = ZoneInfo('Europe/Ljubljana')
+HAND = Path(__file__).resolve().parent / 'data' / 'hand_notices.json'
 ARRIVA_POSTS = 'https://arriva.si/wp-json/wp/v2/posts'
 ARRIVA_LIMIT = 4 * 1024 * 1024
 MAX_AGE_DAYS = 100     # posts older than this are history; a road closure can run for months after its post
@@ -459,6 +460,27 @@ def alerts(known: list[dict]) -> list[dict]:
     alerts from other sources."""
     listed = sz_list.alerts(known)  # first: it can retitle what `known` has, and the posts are checked against both
     return arriva_site_alerts() + listed + sz_alerts([*known, *listed])
+
+
+def by_hand(language: str, now: Optional[float] = None) -> list[dict]:
+    """Notices no source here serves, kept by hand with their source and the day it was read (data/hand_notices.json):
+    a closure abroad on a line from Slovenia. They tie to stations, never to lines, and closures.py does not read them."""
+    now = now or time.time()
+    out = []
+    for n in json.loads(HAND.read_text(encoding='utf-8')) if HAND.exists() else []:
+        first, last = date.fromisoformat(n['from']), date.fromisoformat(n['to'])
+        start = datetime(first.year, first.month, first.day, tzinfo=LOCAL).timestamp()
+        end = datetime(last.year, last.month, last.day, 23, 59, 59, tzinfo=LOCAL).timestamp()
+        if end < now:
+            continue
+        text = n['sl' if language == 'sl' else 'en']
+        out.append({
+            'id': n['id'], 'title': text['title'], 'message': text['message'], 'operatorId': n['operatorId'],
+            'stopIds': list(n['stopIds']), 'routeIds': [], 'validFrom': mapping.iso(start), 'validTo': mapping.iso(end),
+            'from': mapping.iso(start), 'to': mapping.iso(end), 'sourceUrl': n['sourceUrl'], 'kind': n['kind'],
+            'source': 'operator-site', '_from': start, '_to': end, '_aliases': [n['id']], '_station_only': True,
+        })
+    return out
 
 
 def arriva_site_alerts() -> list[dict]:

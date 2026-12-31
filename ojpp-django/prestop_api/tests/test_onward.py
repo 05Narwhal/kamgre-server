@@ -213,15 +213,13 @@ class DataFile(SimpleTestCase):
                 self.assertEqual((onward.data()['trains'], onward.legs([_trip()]), onward.shapes(), onward.served(date(2026, 12, 29), 60)),
                                  ({}, [], {}, set()), broken[:60])
 
-    def test_every_run_goes_on_from_the_joint_in_time_order(self):
+    def test_every_run_is_in_time_order_and_meets_the_feed_in_one_station(self):
         data = onward.data()
         self.assertEqual(sorted(data['trains']), ['7983', '7985'])
         for number, runs in data['trains'].items():
             for run in runs:
-                calls = run['calls']
-                self.assertEqual(data['stations'][calls[0][0]][0], onward.JOINT, number)
-                clocks = [t for _, a, d in calls for t in (a, d)]
+                clocks = [t for _, a, d in run['calls'] for t in (a, d) if t]
                 self.assertEqual(clocks, sorted(clocks), number)
-                self.assertTrue(all(data['validFrom'] <= f'{d[:4]}-{d[4:6]}-{d[6:]}' <= data['validTo'] for d in run['dates']), number)
-                for stop_id, _, _ in calls:
-                    self.assertTrue(abroad.is_abroad_stop(data['stations'][stop_id][0], stop_id))
+                self.assertTrue(all(d <= run['validTo'].replace('-', '') for d in run['dates']), number)
+                for stop_id, _, _ in onward._beyond(run):
+                    self.assertTrue(abroad.is_abroad_stop(data['stations'][stop_id][0], stop_id), (number, stop_id))

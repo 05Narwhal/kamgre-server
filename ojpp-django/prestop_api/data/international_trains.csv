@@ -1,19 +1,22 @@
 # The fallback for international trains' real first and last stations (abroad.train_ends): the feed's own legs come
-# first (abroad.learn), this fills an end they don't reach or a train not seen yet (EN 414, MV 1470 to Pula).
+# first (abroad.learn), this fills an end they don't reach or a train not seen yet (EN 414 to Stuttgart).
 # Only the ends abroad are shown, as destination or origin text.
 # Source: vagonweb.cz train pages, 2026 timetable (www.vagonweb.cz/razeni/vlak.php?zeme=SZ&kategorie=EC&cislo=115&rok=2026),
 # read 2026-10-15 for every SŽ EC/EN/MV train and every RG/IC train that ends at a border station in the feed.
+# A row is found by the whole name of the train's leg in Slovenia; names corrected to the feed's of 31 Dec 2026 (and
+# EN 414's end, to the feed's own leg to Stuttgart Hbf). Open: MV 1246 and 1247 keep the 2026 table's Budapest and
+# match nothing (the feed calls them 1246 and 1247 and ends them at Hodoš); no source read for 2027 says more.
 # Check again after each December timetable change. An empty column: that end is in Slovenia.
 train,from,to
-EC 38,,Villach Hbf
-EC 39,Villach Hbf,
+MV 38,,Villach Hbf
+MV 39,Villach Hbf,
 EC 70,,Wien Hbf
 EC 71,Wien Hbf,
 EC 78,Zagreb GK,Wien Hbf
 EC 79,Wien Hbf,Zagreb GK
 EC 115,München Hbf,Zagreb GK
 EC 214,Zagreb GK,
-EN 414,Zagreb Gl.Kol.,Salzburg Hbf
+EN 414,Zagreb Gl.Kol.,Stuttgart Hbf
 EN 415,Salzburg Hbf,Zagreb Gl.Kol.
 EN 1272,Split,Wien Hbf
 EN 1273,Wien Hbf,Split
@@ -22,17 +25,14 @@ MV 246,Budapest-Déli,
 MV 247,,Budapest-Déli
 MV 311,Villach Hbf,
 MV 317,Villach Hbf,
-MV 430,Zagreb GK,
-MV 431,,Zagreb GK
+RG 430,Zagreb GK,
+RG 431,,Zagreb GK
 MV 480,Rijeka,
 MV 481,,Rijeka
 MV 575,Graz Hbf,
 MV 577,Graz Hbf,
 MV 1246,Budapest-Keleti,
 MV 1247,,Budapest-Keleti
-MV 1281,,Rijeka
-MV 1470,,Pula
-MV 1471,Pula,
 MV 1472,Zagreb GK,Pula
 MV 1473,Pula,
 MV 1474,,Pula
@@ -41,19 +41,19 @@ RG 18,,Villach Hbf
 RG 310,,Villach Hbf
 RG 312,,Villach Hbf
 RG 313,Villach Hbf,
-RG 572,,Graz Hbf
-RG 573,Graz Hbf,
-RG 574,,Graz Hbf
-RG 576,,Graz Hbf
-RG 670,,Graz Hbf
-RG 672,,Graz Hbf
-RG 677,Graz Hbf,
-RG 678,,Graz Hbf
-RG 679,Graz Hbf,
-RG 771,Graz Hbf,
-RG 774,,Graz Hbf
-RG 775,Graz Hbf,
-RG 778,,Graz Hbf
-RG 779,Graz Hbf,
-RG 873,Graz Hbf,
-RG 877,Graz Hbf,
+MV 572,,Graz Hbf
+MV 573,Graz Hbf,
+MV 574,,Graz Hbf
+MV 576,,Graz Hbf
+MV 670,,Graz Hbf
+MV 672,,Graz Hbf
+MV 677,Graz Hbf,
+MV 678,,Graz Hbf
+MV 679,Graz Hbf,
+MV 771,Graz Hbf,
+MV 774,,Graz Hbf
+MV 775,Graz Hbf,
+MV 778,,Graz Hbf
+MV 779,Graz Hbf,
+MV 873,Graz Hbf,
+MV 877,Graz Hbf,
