@@ -1318,6 +1318,13 @@ def train_history(request, number):
 def statistics_overview(request):
     from . import buses, scheduled, trains
     data = {**trains.overview(scheduled.service_day()), 'buses': buses.now()}
+    try:  # the dashed curve beside the live one: the page stands without it
+        from prestop_statistics import usual
+        found = usual.usual(scheduled.service_day(), datetime.now(usual.LOCAL).hour)
+        if found:
+            data['usual'] = found
+    except Exception as e:  # noqa: BLE001 - the cache or the database away
+        logger.warning('No usual day for the overview: %r', e)
     return envelope(data, snapshot_status(sources.positions, 60), used=['gtfs-rt:trip-updates', 'sz:live', 'sz:delays'], source_updated=mapping.iso(time.time()))
 
 

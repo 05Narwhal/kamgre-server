@@ -48,6 +48,13 @@ class BusEndpointTests(TestCase):
         self.assertEqual([(x['vehicleId'], x['delaySeconds']) for x in b['biggestDelays']], [('v3', 600), ('v2', 240)])
         self.assertEqual(body['running'], 1)  # the trains' own figures stay as they were
 
+    def test_the_overview_carries_the_usual_day_and_stands_without_it(self):
+        found = {'kind': 'workday', 'hour': 12, 'trains': {'shares': [0.0] * 16 + [1.0], 'days': 5}}
+        for answer, expected in ((mock.Mock(return_value=found), found), (mock.Mock(return_value=None), None), (mock.Mock(side_effect=OSError('cache away')), None)):
+            with mock.patch.object(scheduled, 'timetable', fixed([])), mock.patch('prestop_statistics.usual.usual', answer):
+                body = self.client.get('/api/v1/statistics/overview').json()['data']
+            self.assertEqual((body.get('usual'), body['running']), (expected, 1))
+
     def test_the_lines_over_a_period_against_the_one_before(self):
         for i in range(1, 8):
             route_day(TODAY - timedelta(days=i), 'LPP:6', 10, 8, 1, 1200, hours={'7': [10, 8, 1200]}, name='6')
