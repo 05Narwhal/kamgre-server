@@ -10,6 +10,12 @@ pattern with no shape is its stops joined by straight lines. `follow` keeps a sh
 where it leaves it, takes the way along the track from where it left to where it comes back. Abroad only a straight
 piece of the feed is replaced (a dense shape there may be on a line the file does not hold), and a train with no shape
 is taken from station to station (`between`). The track is read from the files only; nothing here asks OpenStreetMap.
+
+A shape so followed is only near the track (up to OFF beside it). `match` turns it into one way ON the track, from the
+train's first station to its last: chosen as a whole, on the left of a double line (the files' `oneway`), on the
+station's usual or announced track, changing track only at a switch. That takes a while for every train in the
+timetable, so only the shapes pass does it (`computing`, manage.py road_shapes); the web workers read what it stored
+(`matched`).
 """
 import hashlib
 import heapq
@@ -17,6 +23,7 @@ import json
 import logging
 import math
 import threading
+from contextlib import contextmanager
 from pathlib import Path
 
 from . import border, geometry
@@ -25,7 +32,7 @@ logger = logging.getLogger(__name__)
 
 DATA = Path(__file__).resolve().parent / 'data' / 'slovenia_rail.json'
 ABROAD = DATA.with_name('rail_abroad.json')
-RULES = 3       # in the stored keys of lines: raise it when they are worked out differently
+RULES = 5       # in the stored keys of lines: raise it when they are worked out differently
 SCALE = 1_000_000  # the files' coordinates are whole 1 / SCALE degrees
 STRAIGHT = 300.0  # m: abroad, a segment this long that leaves the track is a straight piece of the feed
 ASIDE = 3000.0    # m: how far either side of a straight piece the shape may be off the track and still be replaced with it
@@ -44,22 +51,48 @@ CELL = 50.0
 AROUND = ((0, 0), (-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (-1, 1), (1, -1), (1, 1))  # the nearest cells first
 _KX = 111_320 * math.cos(math.radians(46.1))
 
+# `match`: what choosing a way costs, in metres of it.
+WRONG_WAY = 3.0       # times its length: against the direction trains run on that track
+SIDING = 1.3          # times its length: a siding, a crossover, a yard track
+SWITCH = 60.0         # leaving the straight way at a switch: every change of track
+TURN_BACK = 3000.0    # reversing at a stop where the shape turns back
+NOT_NAMED = 1500.0    # calling at a station on another track than the train's announced or usual one
+NO_PLATFORM = 300.0   # calling on a side track with no platform number
+GUIDE_FREE = 12.0     # m: this close to the shape costs nothing more ...
+GUIDE_HALF = 50.0     # ... and every this many metres further off costs the way's length once more
+CORRIDOR = (60.0, 300.0)  # m either side of the shape the track is looked at: first narrow, then for a shape that cut
+STATION = 150.0       # m: at a stop, its tracks this far from the shape
+NEAR_STOP = 500.0     # m before and after a stop the corridor is at least STATION wide
+ABEAM = 15.0          # m: a track point this close to the cross-section of the shape at a gate stands for its track there
+PARALLEL = 0.86       # cosine: a track more than 30 degrees across the shape is not the one the train is on
+SPLIT = 2000.0        # m: a leg with no way is tried in pieces this long, so that only the piece that lacks track is left
+EXACT = 1.0           # m: how far the stored line may be from the way it stands for
+
 
 def _xy(p) -> tuple[float, float]:
     return p[0] * _KX, p[1] * geometry.KY
 
 
 class Track:
-    def __init__(self, tracks: list[list]):
+    def __init__(self, tracks: list[list], oneway: list | tuple = (), refs: dict | None = None, service: list | tuple = ()):
+        """`tracks`: lines of [lon, lat]. By a track's index: `oneway` (1: trains run as its points do, -1: against,
+        0: either), `refs` (its platform number), `service` (the indices of sidings, crossovers, yard tracks)."""
         self.points: list[list] = []
         self.xy: list[tuple[float, float]] = []
-        self.links: list[list[tuple[int, float]]] = []
+        self.links: list[list[tuple[int, float, float]]] = []  # (point, metres, what the metres cost that way)
+        self.track_of: list[int] = []  # the track each point was first on
+        self.refs: dict[int, str] = {}
+        self.service: set[int] = set()
+        refs, sidings = refs or {}, set(service)
         self.left: list[list] = []  # stretches `follow` found off the track but had no way along it for: [from, to]
         self.grid: dict[tuple[int, int], list[int]] = {}
         joints: dict[tuple[int, int], int] = {}  # where tracks end -> the one point they share there
-        for coords in tracks:
+        for n, coords in enumerate(tracks):
             dense = geometry.densify(coords, STEP)
             previous = -1
+            run = oneway[n] if n < len(oneway) else 0
+            siding = SIDING if n in sidings else 1.0
+            costs = (siding * (WRONG_WAY if run < 0 else 1.0), siding * (WRONG_WAY if run > 0 else 1.0))
             for k, p in enumerate(dense):
                 end = k in (0, len(dense) - 1)
                 at = (round(p[0] * SCALE), round(p[1] * SCALE)) if end else None
@@ -69,21 +102,27 @@ class Track:
                     self.points.append(p)
                     self.xy.append(_xy(p))
                     self.links.append([])
+                    self.track_of.append(n)
                     self.grid.setdefault(self._cell(*self.xy[i]), []).append(i)
                     if end:
                         joints[at] = i
-                if previous >= 0 and previous != i and all(j != previous for j, _ in self.links[i]):
-                    self._join(previous, i)
+                if not end:  # a joint is shared: what it is called is its own track's business
+                    if n in refs:
+                        self.refs[i] = refs[n]
+                    if n in sidings:
+                        self.service.add(i)
+                if previous >= 0 and previous != i and all(j != previous for j, _, _ in self.links[i]):
+                    self._join(previous, i, *costs)
                 previous = i
 
     @staticmethod
     def _cell(x: float, y: float) -> tuple[int, int]:
         return int(x // CELL), int(y // CELL)
 
-    def _join(self, i: int, j: int) -> None:
+    def _join(self, i: int, j: int, forward: float = 1.0, backward: float = 1.0) -> None:
         d = math.dist(self.xy[i], self.xy[j])
-        self.links[i].append((j, d))
-        self.links[j].append((i, d))
+        self.links[i].append((j, d, forward))
+        self.links[j].append((i, d, backward))
 
     def _around(self, x: float, y: float, radius: float):
         cx, cy = self._cell(x, y)
@@ -105,7 +144,7 @@ class Track:
                 px, py = x - ax, y - ay
                 if px * px + py * py <= reach:
                     return True
-                for j, d in links[i]:
+                for j, d, _ in links[i]:
                     dx, dy = xy[j][0] - ax, xy[j][1] - ay
                     s = px * dx + py * dy
                     if 0 < s < d * d and (px * dy - py * dx) ** 2 <= reach * d * d:
@@ -118,7 +157,7 @@ class Track:
         # A segment within `radius` has a point within radius + STEP: each point stands for the segment it starts.
         for i in self._around(x, y, radius + STEP):
             ax, ay = self.xy[i]
-            for b, _ in self.links[i]:
+            for b, _, _ in self.links[i]:
                 dx, dy = self.xy[b][0] - ax, self.xy[b][1] - ay
                 t = max(0.0, min(1.0, ((x - ax) * dx + (y - ay) * dy) / ((dx * dx + dy * dy) or 1e-9)))
                 best = min(best, math.hypot(x - ax - t * dx, y - ay - t * dy))
@@ -155,7 +194,7 @@ class Track:
                 continue
             if i in goals and (not found or cost + goals[i] < found[0]):
                 found = (cost + goals[i], (i, before))
-            for j, d in self.links[i]:
+            for j, d, _ in self.links[i]:
                 c = cost + d
                 if j != before and c < best.get((j, i), math.inf) and c + h(j) <= limit \
                         and (before < 0 or not self._reverses(before, i, j)):
@@ -185,6 +224,205 @@ class Track:
             return None
         path = self._search(starts, goals, _xy(b), DETOUR * (length or geometry.distance(a, b)) + SLACK)
         return None if path is None or len(path) < 2 else [self.points[k] for k in path]
+
+    # ---------------------------------------------------------------- one way on the track (`match`)
+
+    def _gate(self, guide: list, cum: list, d: float, radius: float) -> list[int]:
+        """One point of each track that runs alongside the shape where it is `d` metres along, within `radius`."""
+        g = _xy(geometry.point_at(guide, cum, d))
+        before, after = (_xy(geometry.point_at(guide, cum, v)) for v in (max(0.0, d - 30), min(cum[-1], d + 30)))
+        came, goes = (g[0] - before[0], g[1] - before[1]), (after[0] - g[0], after[1] - g[1])
+        through = (after[0] - before[0], after[1] - before[1])
+        # Where the shape turns back (a train reversing at a station) the two ends together point anywhere: the way it
+        # came, else the way it goes. Both are also tried where the straight cross-section finds no track.
+        tries = [came, goes] if came[0] * goes[0] + came[1] * goes[1] < 0 else [through, came, goes]
+        for tx, ty in tries:
+            length = math.hypot(tx, ty)
+            if length < 1:
+                continue
+            found = self._abeam(g, (tx / length, ty / length), radius)
+            if found:
+                return found
+        return []
+
+    def _abeam(self, at: tuple, way: tuple, radius: float) -> list[int]:
+        (gx, gy), (tx, ty) = at, way
+        found: dict[int, tuple[float, int]] = {}
+        for i in self._around(gx, gy, radius):
+            x, y = self.xy[i]
+            off = abs((x - gx) * tx + (y - gy) * ty)
+            if off > ABEAM or not any(abs((self.xy[j][0] - x) * tx + (self.xy[j][1] - y) * ty) >= PARALLEL * m
+                                      for j, m, _ in self.links[i]):
+                continue
+            n = self.track_of[i]
+            if n not in found or off < found[n][0]:
+                found[n] = (off, i)
+        return [i for _, i in found.values()]
+
+    def _calls(self, points: list[int], ref: str | None) -> dict[int, float]:
+        """What calling at a stop on each of its tracks costs; `ref`: the train's track there, when one of them is it."""
+        if ref and any(self.refs.get(i) == ref for i in points):
+            return {i: 0.0 if self.refs.get(i) == ref else NOT_NAMED for i in points}
+        return {i: NO_PLATFORM if i in self.service and i not in self.refs else 0.0 for i in points}
+
+    def _corridor(self, part: list, radius: float, stops: tuple[bool, bool]) -> dict[int, float]:
+        """Track point -> metres from `part` of the shape, of those within `radius` of it (STATION near a stop at its
+        start or end, `stops`)."""
+        line = [_xy(p) for p in geometry.densify(part, STEP)]
+        length = sum(map(math.dist, line, line[1:]))
+        out: dict[int, float] = {}
+        done = 0.0
+        for k, (x, y) in enumerate(line):
+            done += math.dist(line[k - 1], (x, y)) if k else 0.0
+            near = stops[0] and done <= NEAR_STOP or stops[1] and length - done <= NEAR_STOP
+            reach = max(radius, STATION) if near else radius
+            sides = [(line[a], line[a + 1]) for a in (k - 1, k) if 0 <= a < len(line) - 1]
+            for i in self._around(x, y, reach + STEP / 2):
+                px, py = self.xy[i]
+                best = out.get(i, math.inf)
+                for (ax, ay), (bx, by) in sides:
+                    dx, dy = bx - ax, by - ay
+                    t = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / ((dx * dx + dy * dy) or 1e-9)))
+                    best = min(best, math.hypot(px - ax - t * dx, py - ay - t * dy))
+                if best <= reach:
+                    out[i] = best
+        return out
+
+    def _straight_on(self, before: int, at: int) -> int:
+        """Where the way from `before` through `at` goes on without taking the switch."""
+        (ax, ay), (bx, by) = self.xy[before], self.xy[at]
+
+        def ahead(link: tuple) -> float:
+            cx, cy = self.xy[link[0]]
+            return ((bx - ax) * (cx - bx) + (by - ay) * (cy - by)) / (link[1] or 1e-9)
+
+        return max((l for l in self.links[at] if l[0] != before), key=ahead, default=(-1,))[0]
+
+    def _leg(self, sources: dict, goals: set, near: dict) -> tuple[dict, dict]:
+        """Dijkstra from the states `sources` ((point, the one before it) -> cost) over the points of `near`, until
+        every one of `goals` is reached; (state at a goal -> cost, the way back: state -> state)."""
+        best = dict(sources)
+        came: dict = {}
+        queue = [(cost, i, before) for (i, before), cost in sources.items()]
+        heapq.heapify(queue)
+        left, found = set(goals), {}
+        while queue and left:
+            cost, i, before = heapq.heappop(queue)
+            if cost > best[i, before]:
+                continue
+            if i in goals:
+                found[i, before] = cost
+                left.discard(i)
+            links = self.links[i]
+            straight = self._straight_on(before, i) if before >= 0 and len(links) > 2 else None
+            for j, d, w in links:
+                if j == before or j not in near or before >= 0 and self._reverses(before, i, j):
+                    continue
+                c = cost + d * w * (1 + max(0.0, near[j] - GUIDE_FREE) / GUIDE_HALF)
+                if straight is not None and j != straight:
+                    c += SWITCH
+                if c < best.get((j, i), math.inf):
+                    best[j, i] = c
+                    came[j, i] = (i, before)
+                    heapq.heappush(queue, (c, j, i))
+        return found, came
+
+    def match(self, guide: list, stops: list | tuple = (), wanted: dict | None = None) -> tuple[list, list]:
+        """(one way along the track as `guide` runs, from its first stop to its last, the stretches it lacks track
+        for). `guide` is a shape near the track (`follow`); `stops` ({'lat', 'lon'}) are where it calls, `wanted` their
+        index -> the platform number the train uses there. A stretch with no way stays as the shape has it.
+
+        The way is chosen as a whole: a shortest way through one gate after another (the tracks abeam each stop),
+        carrying to the next gate what every track at the last one has cost."""
+        if len(guide) < 2:
+            return guide, []
+        wanted = wanted or {}
+        cum = geometry.cumulative(guide)
+        placed = [(k, s) for k, s in enumerate(stops) if s.get('lat') is not None]
+        gates: list[tuple[float, int | None]] = []  # (metres along the shape, the stop there)
+        if len(placed) > 1:
+            for (k, _), d in zip(placed, geometry.stop_distances(guide, [s for _, s in placed])):
+                if not gates or d > gates[-1][0] + 1:
+                    gates.append((d, k))
+        if len(gates) < 2:
+            gates = [(0.0, None), (cum[-1], None)]
+
+        def calls(gate: tuple) -> dict[int, float]:
+            d, stop = gate
+            points = self._gate(guide, cum, d, STATION if stop is not None else CORRIDOR[0])
+            return self._calls(points, wanted.get(stop)) if stop is not None else dict.fromkeys(points, 0.0)
+
+        def turns_back(d: float) -> bool:
+            if not 20 < d < cum[-1] - 20:
+                return False
+            (ax, ay), (bx, by), (cx, cy) = (_xy(geometry.point_at(guide, cum, v)) for v in (max(0.0, d - 150), d, min(cum[-1], d + 150)))
+            ux, uy, vx, vy = bx - ax, by - ay, cx - bx, cy - by
+            return ux * vx + uy * vy < -0.5 * math.hypot(ux, uy) * math.hypot(vx, vy)
+
+        out: list = []
+        gaps: list = []
+        layers: list = []  # per leg since the last gap: (the way back, source state -> the state at the gate before)
+        current = {(i, -1): c for i, c in calls(gates[0]).items()}
+
+        def add(points: list) -> None:
+            for p in points:
+                if not out or p != out[-1]:
+                    out.append(p)
+
+        def trace() -> None:
+            if not layers:
+                return
+            state = min(current, key=current.get)
+            legs = []
+            for came, origin in reversed(layers):
+                path = [state[0]]
+                while state in came:
+                    state = came[state]
+                    path.append(state[0])
+                legs.append(path[::-1])
+                state = origin[state]
+            for path in reversed(legs):
+                add([self.points[i] for i in path])
+            layers.clear()
+
+        k = 0
+        while k + 1 < len(gates):
+            (start, stop), (end, then) = gates[k], gates[k + 1]
+            goals = calls(gates[k + 1])
+            found: dict = {}
+            if current and goals:
+                sources = dict(current)
+                origin = {s: s for s in current}
+                if stop is not None and turns_back(start):
+                    for state, cost in current.items():
+                        turned = (state[0], -1)
+                        if cost + TURN_BACK < sources.get(turned, math.inf):
+                            sources[turned], origin[turned] = cost + TURN_BACK, state
+                part = geometry.slice_between(guide, cum, start, end)
+                for radius in CORRIDOR:
+                    found, came = self._leg(sources, set(goals), self._corridor(part, radius, (stop is not None, then is not None)))
+                    if found:
+                        break
+            if not found and end - start > SPLIT * 1.25:
+                pieces = math.ceil((end - start) / SPLIT)
+                gates[k + 1:k + 1] = [(start + (end - start) * n / pieces, None) for n in range(1, pieces)]
+                continue
+            if found:
+                least = min(found.values())
+                current = {s: cost - least + goals[s[0]] for s, cost in found.items()}
+                layers.append((came, origin))
+            else:
+                trace()
+                part = geometry.slice_between(guide, cum, start, end)
+                add(part)
+                if gaps and gaps[-1][1] == part[0]:  # pieces of one stretch
+                    gaps[-1][1] = part[-1]
+                else:
+                    gaps.append([part[0], part[-1]])
+                current = {(i, -1): c for i, c in goals.items()}
+            k += 1
+        trace()
+        return out, gaps
 
     def _stretch(self, coords: list, i: int, done: int, cross: bool) -> tuple[int, int]:
         """From which point to which the straight piece coords[i]..coords[i+1] is replaced: out to the last point on the
@@ -341,8 +579,15 @@ def straight_abroad(a: list, b: list) -> bool:
 def load(abroad: bool = True) -> Track:
     """The track from the files: seconds and some 180 MB with the lines abroad (50 MB without), so a caller keeps it
     only while it needs it."""
-    files = (DATA, ABROAD) if abroad else (DATA,)
-    return Track([_decode(t) for path in files for t in json.loads(path.read_text(encoding='utf-8'))['tracks']])
+    tracks, oneway, refs, service = [], [], {}, []
+    for path in (DATA, ABROAD) if abroad else (DATA,):
+        data = json.loads(path.read_text(encoding='utf-8'))
+        n = len(tracks)
+        tracks += [_decode(t) for t in data['tracks']]
+        oneway += data.get('oneway') or [0] * len(data['tracks'])
+        refs.update({n + int(k): str(v) for k, v in (data.get('refs') or {}).items()})
+        service += [n + k for k in data.get('service') or []]
+    return Track(tracks, oneway, refs, service)
 
 
 KEEP = 120.0  # s the track stays loaded after its last use by `along`: only while new shapes are being worked out
@@ -439,6 +684,62 @@ def along(coords: list) -> list:
     found = _on_track(abroad, lambda track: track.follow(coords))
     if found is None:
         return coords
+    _store(key, found)
+    return found
+
+
+_shared: dict = {}  # hash of a line's points -> (that line, its cumulative lengths)
+
+
+def shared(coords: list) -> tuple[list, list[float]]:
+    """(`coords`, its cumulative lengths), the same two lists for every equal line: some 1,700 train patterns run 300
+    distinct lines, so a process holds each once. Never change them."""
+    key = hash(tuple(map(tuple, coords)))
+    found = _shared.get(key)
+    if found is None or found[0] != coords:
+        if len(_shared) > 4000:
+            _shared.clear()
+        found = _shared[key] = (coords, geometry.cumulative(coords))
+    return found
+
+
+_computing: list | None = None  # inside `computing`: the lines it could not put wholly on the track, [(stops, gaps)]
+
+
+@contextmanager
+def computing():
+    """Inside it `matched` works out what is not stored yet: for the shapes pass (manage.py road_shapes), never a
+    request. Yields the list of (stops, stretches without track) of the lines worked out."""
+    global _computing
+    before, _computing = _computing, []
+    try:
+        yield _computing
+    finally:
+        _computing = before
+
+
+def matched(coords: list, stops: list | tuple = (), wanted: dict | None = None) -> list | None:
+    """`coords` (a train's shape) as one way on the track (Track.match of Track.follow), as the shapes pass stored it in
+    the RoadLeg table; None when it has not, unless inside `computing`. Kept by the track file, the shape, the stops'
+    ids and the platform numbers, so every screen that asks for the same train draws the same line."""
+    working = _computing  # read once: the pass may end while a thread of its own is still here
+    try:
+        version = _track_version(_goes_abroad(coords))
+    except OSError as e:
+        logger.warning('Rail track not read: %r', e)
+        return None
+    called = ';'.join(s.get('gtfsId') or f'{s["lon"]:.3f},{s["lat"]:.3f}' for s in stops if s.get('lat') is not None)
+    key = _key(coords, f'match|{version}|{called}|{sorted((wanted or {}).items())}')
+    found = _stored(key)
+    if found is not None or working is None:
+        return found
+    made = _on_track(_goes_abroad(coords), lambda track: track.match(track.follow(coords), stops, wanted))
+    if made is None:
+        return None
+    found, gaps = made
+    if gaps:
+        working.append((list(stops), gaps))
+    found = geometry.simplify(found, len(found), EXACT)
     _store(key, found)
     return found
 

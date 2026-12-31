@@ -216,6 +216,16 @@ class Tracks:
             return found
         return self.terminus(route_name, stop_id, when)
 
+    def usual_along(self, route_name: str, stops: list[dict]) -> dict[int, str]:
+        """Stop index -> the platform number the train usually takes there, else its most common one (see the module
+        doc): the track its line is drawn on. Never today's announcement: the line is worked out ahead."""
+        train = number(route_name)
+        if not train:
+            return {}
+        usual, common = self.usual().get(train) or {}, self.common().get(train) or {}
+        found = ((i, usual.get(s.get('gtfsId')) or common.get(s.get('gtfsId'))) for i, s in enumerate(stops))
+        return {i: str(track).split('-')[0] for i, track in found if track}
+
     def lane(self, route_name: str, stop_id: str, when: Optional[float] = None, last: bool = False) -> Optional[str]:
         """The track to draw the train on at `stop_id` when none can be said: its most common one there (see module doc),
         at its last station that of the train it goes on as. None when unknown; callers use it only without `track`."""

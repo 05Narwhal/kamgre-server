@@ -27,6 +27,7 @@ PARTIAL_TTL = 30
 # A trip from a bus station whose bay the board has not announced yet is rebuilt this often (s), so it
 # moves to its own bay once the board shows it (platforms.learn polls every 3 min, ~50 min ahead).
 BAY_PENDING_TTL = 180
+TRACK_TTL = 600  # s: a train drawn before the shapes pass put it on the track is looked at again
 BAY_HORIZON = 60 * 60
 # How long a request waits for a shape the public router is still matching (s). Past it the trip is served
 # provisional with the feed's shape: the vehicle page refetches every 20 s and the map refetches provisional
@@ -88,14 +89,72 @@ _times = _Store(TIMES_TTL)
 _lines = _Store(LINE_TTL, 500)
 
 
+# The same raw shape runs under many patterns, trips and screens: what is made from one is made once.
+MENDED_MAX = 300  # at the feed's full detail, and requests add to it too: small
+_mended: dict = {}  # (raw shape, stops) -> the shape without spurs and stray legs
+_on_track: dict = {}  # (raw shape, stops, platforms) -> the stored way on the track
+
+
+def _shape_key(raw: list, stops: list[dict]) -> tuple:
+    return (len(raw), hash(tuple(map(tuple, raw))), tuple((s.get('gtfsId'), s.get('lon'), s.get('lat')) for s in stops))
+
+
+def mended(raw: list, stops: list[dict]) -> list:
+    """A train's feed shape without the sideways steps onto a station's point and without legs that go elsewhere."""
+    key = _shape_key(raw, stops)
+    found = _mended.get(key)
+    if found is None:
+        if len(_mended) > MENDED_MAX:
+            _mended.clear()
+        found = _mended[key] = mend(trim_spurs(raw), stops, railtrack.between)
+    return found
+
+
+def forget_mended() -> None:
+    """The cleaned shapes are at the feed's full detail: kept only while every pattern is being read."""
+    _mended.clear()
+
+
+def rail_guide(raw: list, stops: list[dict], shapes: Optional[dict] = None) -> list:
+    """A train's shape before it is put on the track: the feed's, `mended`; for a pattern with no shape, or only its
+    stops joined, other trains' shapes (`shapes`: raillines' while it is still loading them) or the way along the
+    track from stop to stop."""
+    from . import raillines
+    raw = mended(raw, stops)
+    if len(raw) <= raillines.SPARSE * len(stops):
+        raw = raillines.shape_from_others(stops, railtrack.between, shapes) or raw
+    return raw if len(raw) >= 2 else [[s['lon'], s['lat']] for s in stops]
+
+
+def rail_shape(raw: list, stops: list[dict], wanted: Optional[dict] = None, shapes: Optional[dict] = None) -> tuple[Optional[list], bool]:
+    """(a train's way on the track through `stops`, by the platform numbers `wanted` (stop index -> number), as the
+    shapes pass stored it (railtrack.matched), else None; whether it is the one asked for). Without the platforms' own,
+    the pattern's way."""
+    key = (*_shape_key(raw, stops), tuple(sorted((wanted or {}).items())))
+    found = _on_track.get(key)
+    if found is not None:
+        return found, True
+    guide = rail_guide(raw, stops, shapes)
+    if len(guide) < 2:
+        return None, False
+    found = railtrack.matched(guide, stops, wanted)
+    if found is None:
+        return (railtrack.matched(guide, stops), False) if wanted else (None, False)
+    if len(_on_track) > 8000:
+        _on_track.clear()
+    found = _on_track[key] = railtrack.shared(found)[0]
+    return found, True
+
+
 def road_shape(raw: list, stops: list[dict], mode: str, deadline: Optional[float], replacement: bool = False, from_bay: bool = False,
-               own_way: bool = False) -> tuple[list, bool]:
+               own_way: bool = False, wanted: Optional[dict] = None) -> tuple[list, bool]:
     """The shape to draw and move vehicles on: bus shapes are repaired where the feed's is
     missing or wrong (see roads.py); an SŽ replacement bus's is routed on the roads between its
     stops, because the feed gives it the railway's; a bus leaving from a bay (platforms.py) drives
     out of it to its second stop, and one ending in a bay (`parked`) drives into it from the last but one; the line
-    always reaches the bay itself, also where the router stops at the road beside it; a train's follows the railway (railtrack.py), also when the feed gives it no shape
-    at all, stop to stop; (geometry, complete). `own_way`: a boat or a cable (mapping.OWN_WAY) is drawn as its
+    always reaches the bay itself, also where the router stops at the road beside it; a train's is its way on the railway's
+    track (rail_shape, `wanted` its platform numbers), also when the feed gives it no shape at all, stop to stop, and
+    until that is worked out the feed's shape along the railway, not complete; (geometry, complete). `own_way`: a boat or a cable (mapping.OWN_WAY) is drawn as its
     timetable has it, never matched to a road or a railway."""
     complete = True
     if own_way:
@@ -103,14 +162,12 @@ def road_shape(raw: list, stops: list[dict], mode: str, deadline: Optional[float
     if mode == 'bus':
         raw, complete = roads.repair_in_bays(raw, stops, deadline, road_only=replacement, from_bay=from_bay)
     elif mode == 'rail':
-        from . import raillines
-        raw = mend(trim_spurs(raw), stops, railtrack.between)  # no sideways step onto a station's point, no leg elsewhere
-        if len(raw) <= raillines.SPARSE * len(stops):  # no shape, or only its stops joined: station to station
-            raw = raillines.shape_from_others(stops, railtrack.between) or raw
+        found, exact = rail_shape(raw, stops, wanted)
+        if found:
+            return found, exact
+        raw, complete = railtrack.along(rail_guide(raw, stops)), False
     if len(raw) < 2:
         raw = [[s['lon'], s['lat']] for s in stops]
-    if mode == 'rail' and len(raw) >= 2:
-        raw = railtrack.along(raw)
     return simplify(raw, SHAPE_POINTS), complete
 
 
@@ -137,7 +194,12 @@ def _build_static(t: dict, deadline: Optional[float] = None) -> Optional[dict]:
     destination = platforms.origin_area(stops[-1].get('gtfsId') or '') if mode == 'bus' else None
     parks = platforms.destination_bays(stops[-1].get('gtfsId') or '', towards=stops[0].get('name') or '') if destination else []
     raw = t.get('shapeCoordinates') or mapping.decode_polyline((t.get('tripGeometry') or {}).get('points') or '')
-    geometry, complete = road_shape(raw, stops, mode, deadline, replacement, from_bay=bool(bay), own_way=vehicle in mapping.OWN_WAY)
+    wanted = tracks.tracks.usual_along(mapping.route_name(route), stops) if mode == 'rail' else None
+    geometry, complete = road_shape(raw, stops, mode, deadline, replacement, from_bay=bool(bay), own_way=vehicle in mapping.OWN_WAY,
+                                    wanted=wanted)
+    # A train's way on the track comes from the shapes pass, not from anything a client could wait for.
+    awaits_track = mode == 'rail' and not complete
+    complete = complete or awaits_track
     distances = stop_distances(geometry, stops)
     length = cumulative(geometry)[-1] if len(geometry) > 1 else 0.0
     return {
@@ -153,7 +215,7 @@ def _build_static(t: dict, deadline: Optional[float] = None) -> Optional[dict]:
                    'distance': d, 'position': st['stopPosition'], **({'platform': s['bay'], 'platformUsual': s['bayUsual']} if s.get('bay') else {}),
                    **({'approximate': True} if s.get('approximate') else {})}
                   for s, d, st in zip(stops, distances, stoptimes)],
-        'complete': complete, 'replacement': replacement,
+        'complete': complete, 'replacement': replacement, **({'awaitsTrack': True} if awaits_track else {}),
         # Where a bus waits before it leaves and parks after it arrives (a bus station's ground), and
         # whether its bay is still to be announced.
         **({'originArea': origin} if origin else {}),
@@ -174,6 +236,8 @@ def _build_static(t: dict, deadline: Optional[float] = None) -> Optional[dict]:
 def _static_ttl(static: dict) -> Optional[float]:
     """How long a built trip is kept: shorter while its shape is still being routed or its bay not announced."""
     ttl = None if static['complete'] else PARTIAL_TTL
+    if static.get('awaitsTrack'):
+        ttl = TRACK_TTL
     if _awaits_bay(static):
         ttl = min(ttl or BAY_PENDING_TTL, BAY_PENDING_TTL)
     return ttl
@@ -465,11 +529,12 @@ def leg_ids(ids: list[str], day: date) -> dict[str, str]:
     return {t: abroad.sz_trip(t, day) or t for t in ids}
 
 
-def whole_trip(trip: dict, route_name: Optional[str] = None, deadline: Optional[float] = None) -> dict:
+def whole_trip(trip: dict, route_name: Optional[str] = None, deadline: Optional[float] = None, line: Optional[list] = None) -> dict:
     """An international train's trip (build_trip) as its whole run: the other legs' stops, abroad ones too, are stops
     of the trip and the route is drawn along all of them (abroad.segments). `route_name`: the number the legs are
     looked up by, when not the trip's own (through coaches). Its sections and observed delays are worked out on the
-    trip's own leg before this, which moves the sections along. A trip with no other leg comes back as it is."""
+    trip's own leg before this, which moves the sections along. A trip with no other leg comes back as it is.
+    `line`: the own leg's geometry, of a trip built without it, so its stops' distances are the drawn line's."""
     before, after = trip.pop('stopsBefore', []), trip.pop('stopsAfter', [])
     if not before and not after:
         return trip
@@ -502,12 +567,45 @@ def whole_trip(trip: dict, route_name: Optional[str] = None, deadline: Optional[
     changes = abroad.number_changes(run, legs)
     stops = [{**s, 'numberChange': changes[s['stopId']]} if s['stopId'] in changes else s for s in stops]
     out = {**trip, 'stops': stops, 'length': round(end + (tail_at[-1] if tail_at else 0.0), 1), **({'realtime': True} if live else {})}
-    if trip['geometry']:
-        out['geometry'] = _chain([head_line, trip['geometry'], tail_line])
+    if own_line := trip['geometry'] or line:
+        out['geometry'] = _chain([head_line, own_line, tail_line])
+        once = _one_run([*head, (run, 0, len(run['stops'])), *tail]) if head or tail else None
+        if once:
+            placed = [{'lat': s['latitude'], 'lon': s['longitude']} for s in stops]
+            out.update(geometry=once, length=round(cumulative(once)[-1], 1),
+                       stops=[{**s, 'distance': d} for s, d in zip(stops, stop_distances(once, placed))])
+        if not trip['geometry']:
+            out['geometry'] = []
     for key in ('replacedSections', 'connectingBuses'):
         if trip.get(key):
             out[key] = [{**s, **{k: s[k] + len(before) for k in ('fromIndex', 'toIndex') if s.get(k) is not None}} for s in trip[key]]
     return out
+
+
+def _one_run(parts: list[tuple]) -> Optional[list]:
+    """A run over several legs (abroad.segments, its own leg among them) as one way on the track: each leg put on it on
+    its own may meet a station on another track than the next. Made of the feed's legs alone, so the run's trip and line
+    draw the same; None until the shapes pass has worked it out."""
+    from . import scheduled
+    snap = scheduled.shapes.peek()
+    if not snap:
+        return None
+    calls: list[dict] = []
+    guide: list = []
+    for trip, a, b in parts:
+        stops = _corrected(trip['stops'][a:b])
+        shape = snap.value.get(trip.get('pattern'))
+        piece = [[s['lon'], s['lat']] for s in stops]
+        if shape and len(stops) >= 2:
+            coords = shape.get('raw', shape['coords'])
+            coords = mapping.decode_polyline(coords) if isinstance(coords, str) else coords
+            at = stop_distances(coords, stops) if len(coords) >= 2 else []
+            cut = slice_between(coords, cumulative(coords), at[0], at[-1]) if at else []
+            piece = cut if len(cut) >= 2 else piece
+        calls += stops[1:] if calls else stops
+        guide = _chain([guide, piece])
+    name = mapping.route_name(parts[0][0]['route'])
+    return rail_shape(guide, calls, tracks.tracks.usual_along(name, calls))[0]
 
 
 def _chain(lines: list[list]) -> list:
@@ -533,7 +631,10 @@ def _drawn(parts: list[tuple], deadline: float) -> tuple[list, list[float]]:
         if shape:
             at = stop_distances(shape['coords'], stops)
             raw = slice_between(shape['coords'], shape['cum'], at[0], at[-1])
-        piece, _ = road_shape(raw, stops, 'rail', deadline)
+        if shape and shape.get('matched') and len(raw) >= 2:  # cut from a line already on the track
+            piece = raw
+        else:
+            piece, _ = road_shape(raw, stops, 'rail', deadline)
         start = cumulative(line)[-1] if len(line) > 1 else 0.0
         found = [round(start + d, 1) for d in stop_distances(piece, stops)]
         distances.extend(found[1:] if distances else found)
@@ -708,6 +809,9 @@ def _whole_pattern(line: dict, pattern: dict, day: date) -> Optional[tuple[dict,
         if not (_calls_at(stops, [listed_now[0], listed_now[-1]]) if mapped and trip_id in own_ids else len(stops) > len(listed_now) and _calls_at(stops, listed_now)):
             continue
         shape, distances = _drawn(parts, time.monotonic() + ROAD_WAIT)
+        once = _one_run(parts)
+        if once:
+            shape, distances = once, stop_distances(once, [stop for stop, _ in stops])
         own = {s['stopId']: s for s in pattern['stops']}
         changes = abroad.number_changes(run, legs)
         listed = []
@@ -793,7 +897,7 @@ def build_line(route: dict, day: date, deadline: Optional[float] = None) -> tupl
             stops, bay = platforms.place(stops, min(times, default=None), stops[-1].get('name') or p.get('headsign') or '')
         geometry, done = road_shape(raw, stops, mapping.mode_of(route.get('mode')), deadline, replacement, from_bay=bool(bay),
                                     own_way=mapping.vehicle_of(route) in mapping.OWN_WAY)
-        complete = complete and done
+        complete = complete and (done or rail)  # a train's track is not waited for (see _build_static)
         distances = stop_distances(geometry, stops)
         patterns.append({
             'id': p['code'], 'directionId': mapping.direction_key(p.get('directionId')),

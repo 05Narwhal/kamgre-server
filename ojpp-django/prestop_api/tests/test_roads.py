@@ -1,3 +1,4 @@
+import math
 from unittest import mock
 
 from django.test import SimpleTestCase, TestCase, override_settings
@@ -324,3 +325,42 @@ class LoopTests(SimpleTestCase):
         [d] = roads.detours(detour, [self.A, self.B])
         self.assertEqual((d['segment'], d['loop']), (0, None))
         self.assertEqual(roads.detours(ROAD, STOPS), [])
+
+
+class StubTests(SimpleTestCase):
+    """A bus does not turn round on its way (geometry.cut_stubs)."""
+
+    KX = 111_320 * math.cos(math.radians(46.0))
+
+    def at(self, x: float, y: float = 0) -> list:
+        return [14.5 + x / self.KX, 46.0 + y / geometry.KY]
+
+    def stop(self, x: float, y: float = 0) -> dict:
+        lon, lat = self.at(x, y)
+        return {'lon': lon, 'lat': lat}
+
+    def spur(self, length: float) -> list:
+        """East 600 m with a way `length` m north and back at 300 m."""
+        return [self.at(0), self.at(300), self.at(300, length), self.at(300), self.at(600)]
+
+    def test_a_short_way_out_and_straight_back_past_a_stop_is_cut(self):
+        line = geometry.cut_stubs(self.spur(12), [self.stop(0), self.stop(300, 8), self.stop(600)])
+        self.assertAlmostEqual(geometry.cumulative(line)[-1], 600, delta=5)
+
+    def test_a_way_to_a_stop_of_its_own_and_a_long_one_stay(self):
+        stops = [self.stop(0), self.stop(300, 36), self.stop(600)]
+        self.assertEqual(geometry.cut_stubs(self.spur(36), stops), self.spur(36))
+        self.assertEqual(geometry.cut_stubs(self.spur(90), [self.stop(0), self.stop(600)]), self.spur(90))
+
+    def test_a_stretch_driven_three_times_over_is_driven_once(self):
+        line = [self.at(0), self.at(300), self.at(210), self.at(600)]
+        cut = geometry.cut_stubs(line, [self.stop(0), self.stop(300), self.stop(600)])
+        self.assertAlmostEqual(geometry.cumulative(cut)[-1], 600, delta=5)
+
+    def test_backing_out_of_a_bay_at_the_start_stays(self):
+        line = [self.at(30), self.at(0), self.at(30), self.at(600)]
+        self.assertEqual(geometry.cut_stubs(line, [self.stop(30), self.stop(600)]), line)
+
+    def test_an_empty_or_two_point_line_is_as_it_is(self):
+        self.assertEqual(geometry.cut_stubs([], []), [])
+        self.assertEqual(geometry.cut_stubs([self.at(0), self.at(5)], []), [self.at(0), self.at(5)])

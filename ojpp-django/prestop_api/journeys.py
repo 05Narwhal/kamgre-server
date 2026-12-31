@@ -1336,9 +1336,13 @@ def build_journeys(data: dict, req: dict, alerts: list[dict], plan_for=None) -> 
                 replacement = mapping.is_replacement(route)
                 placed, bay = (stops, None) if replacement else _leg_in_bays(l, stops)
                 geometry, _ = roads.repair_in_bays(geometry, placed, deadline, road_only=replacement, from_bay=bool(bay))
+            on_track = None
             if transit and not own_way and _leg_mode(l) == 'rail':
-                geometry = geometry_lib.trim_spurs(geometry)
-            geometry = mapping.thin(geometry)
+                from . import scheduled
+                calls = [s for s in [l['from'], *(l.get('intermediatePlaces') or []), l['to']] if s.get('lat') is not None]
+                on_track = scheduled.track_slice((l.get('trip') or {}).get('gtfsId'), calls)
+                geometry = on_track or geometry_lib.trim_spurs(geometry)
+            geometry = on_track or mapping.thin(geometry)
             if len(geometry) < 2:
                 geometry = [[l['from']['lon'], l['from']['lat']], [l['to']['lon'], l['to']['lat']]]
             legs.append({

@@ -988,7 +988,8 @@ def trip_list(request):
     _with_observed(data, found)
     _with_replaced(data)
     drawn = time.monotonic() + trips.ROAD_WAIT
-    data = _dense([trips.whole_trip(t, deadline=drawn) for t in data])
+    lines = {} if geometry else {t: found[t]['static'].get('geometry') for t in found}  # for the distances, not sent
+    data = _dense([trips.whole_trip(t, deadline=drawn, line=lines.get(t['id'])) for t in data])
     data = [{**t, 'id': trip_id} for t in data for trip_id in asked[t['id']]]
     status = 'live' if any(t['realtime'] for t in data) else 'scheduled'
     return envelope(data, status, used=['otp:timetables', 'gtfs-rt:trip-updates'], source_updated=mapping.iso(time.time()))

@@ -203,6 +203,19 @@ class WholeRunTests(SimpleTestCase):
         self.assertEqual((jesenice['scheduledArrival'], jesenice['scheduledDeparture']), (_utc('15:30'), _utc('15:35')))
         self.assertEqual((dobova['scheduledArrival'], dobova['scheduledDeparture']), (_utc('18:43'), _utc('18:50')))
 
+    def test_a_trip_sent_without_its_line_has_the_distances_of_the_line_it_is_drawn_on(self):
+        legs = self._ec115()
+        track = [[11.5, 48.1], [13.0, 47.0], [14.06, 46.4], [15.3, 46.0], [15.66, 45.9], [15.98, 45.8]]
+        with mock.patch.dict(abroad._feed_ends, {'115': ('München', 'Zagreb')}), \
+                mock.patch.object(trips, '_one_run', return_value=track):
+            drawn = self._whole(self._page(legs[1], legs), {29: legs})
+            page = self._page(legs[1], legs)
+            line, page['geometry'] = page['geometry'], []
+            bare = self._whole(page, {29: legs}, line=line)
+        self.assertEqual(bare['geometry'], [])
+        self.assertEqual([s['distance'] for s in bare['stops']], [s['distance'] for s in drawn['stops']])
+        self.assertEqual(bare['length'], drawn['length'])
+
     def test_through_coaches_with_two_days_of_trains_in_memory(self):
         # The carrier found may be yesterday's run of the train: today's run must still get its whole way.
         def day(d):

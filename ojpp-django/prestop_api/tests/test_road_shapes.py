@@ -6,7 +6,7 @@ from unittest import mock
 from django.core.management import CommandError, call_command
 from django.test import SimpleTestCase, override_settings
 
-from prestop_api import closures, geometry, mapping, raillines, roads, scheduled, views
+from prestop_api import closures, geometry, mapping, raillines, railtrack, roads, scheduled, views
 from prestop_api.management.commands import road_shapes
 from prestop_api.management.commands.road_shapes import Command
 from prestop_api.tests.test_roads import ROAD, STOPS
@@ -147,12 +147,17 @@ class RailTests(SimpleTestCase):
     def test_a_train_the_feed_gives_only_stops_for_gets_its_shape_worked_out(self):
         stops = [{**s, 'gtfsId': f'1:{n}', 'name': n} for s, n in zip(STOPS, ('Pragersko', 'Ptuj', 'Ormož'))]
         answer = {'routes': [{'patterns': [{'code': 'p', 'stops': stops, 'patternGeometry': None}]}]}
-        command, out = Command(stdout=StringIO()), []
+        command, stored = Command(stdout=StringIO()), []
         command.dry = False
         with mock.patch.object(road_shapes, 'otp') as otp, mock.patch.object(raillines, 'feed_shapes'), \
+                mock.patch.object(scheduled.shapes, 'get'), mock.patch.object(Command, '_runs', return_value=0), \
                 mock.patch.object(raillines, 'shape_from_others', return_value=None), \
-                mock.patch.object(road_shapes, 'road_shape', lambda *a: out.append(a)):
+                mock.patch.object(railtrack, '_stored', return_value=None), \
+                mock.patch.object(railtrack, '_store', lambda key, coords: stored.append(coords)), \
+                mock.patch.object(railtrack, '_on_track', lambda abroad, work: work(railtrack.Track([]))):
             otp.return_value.query.return_value = answer
             command._rail()
-        self.assertEqual([(a[0], len(a[1]), a[2]) for a in out], [([], 3, 'rail')])
-        self.assertIn('Pragersko – Ormož', command.stdout._out.getvalue())
+        out = command.stdout._out.getvalue()
+        self.assertIn('Pragersko – Ormož', out)  # where the track file has nothing, the stretch is named
+        self.assertIn('1 train patterns', out)
+        self.assertTrue(any(len(line) >= 2 for line in stored))

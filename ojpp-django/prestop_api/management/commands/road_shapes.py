@@ -9,8 +9,8 @@
     manage.py road_shapes --morning               # the daily pass before people travel (prestop-shapes.timer)
 
 `--morning` routes the legs of today's and tomorrow's replacement buses first (the feed's and the ones made up from
-notices and SŽ's timetables), then the bus legs of pass 2, then works out the shape of every train pattern the feed
-gives only its stops for (raillines.shape_from_others, railtrack.along; kept in RoadLeg, no router). It skips pass 1:
+notices and SŽ's timetables), then the bus legs of pass 2, then works out the shape of every train pattern in the
+timetable as one way on the track (trips.rail_shape, railtrack.matched; kept in RoadLeg, no router). It skips pass 1:
 shape_checks.json is read-only on the server and each deploy replaces it.
 
 Two passes, both resumable and rate-limited (one request per `--gap` seconds, 10 locations each):
@@ -35,14 +35,14 @@ import requests
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 
-from prestop_api import closures, geometry, mapping, raillines, railtrack, roads, scheduled, stopfix
-from prestop_api.trips import _corrected, road_shape
+from prestop_api import closures, geometry, mapping, raillines, railtrack, roads, scheduled, stopfix, tracks, trips
+from prestop_api.trips import _corrected, rail_shape
 from prestop_api.upstream import USER_AGENT, otp
 
 ROUTES_Q = '{ routes(transportModes: [BUS, COACH]) { gtfsId } }'
 PATTERNS_Q = '''query($ids: [String]) { routes(ids: $ids) { gtfsId shortName mode agency { gtfsId }
   patterns { code stops { gtfsId name lat lon } patternGeometry { points } } } }'''
-RAIL_Q = '{ routes(transportModes: [RAIL]) { patterns { code stops { gtfsId name lat lon } patternGeometry { points } } } }'
+RAIL_Q = '{ routes(transportModes: [RAIL]) { gtfsId shortName longName mode patterns { code stops { gtfsId name lat lon } patternGeometry { points } } } }'
 CHUNK = 100
 
 
@@ -73,6 +73,7 @@ class Command(BaseCommand):
         checked = roads.checks() if morning else self._check(patterns)
         self._route(patterns, checked)
         if morning:
+            del patterns, checked  # the trains' pass needs the memory (the timer's MemoryMax)
             self._rail()
         self.stdout.write(f'done: {self.requests} Valhalla requests')
         if missing_days:
@@ -122,24 +123,50 @@ class Command(BaseCommand):
         return missing
 
     def _rail(self):
-        """The shape of every train pattern the feed gives only its stops for, or straight pieces abroad, as the trip
-        page works it out."""
-        raillines.feed_shapes.get()  # the other trains' shapes shape_from_others borrows
-        sparse = straight = 0
-        for route in otp().query(RAIL_Q, timeout=(5, 90))['routes']:
-            for p in route.get('patterns') or []:
-                stops = [s for s in _corrected(p.get('stops') or []) if s.get('lat') is not None]
-                coords = mapping.decode_polyline((p.get('patternGeometry') or {}).get('points') or '')
-                bare = len(geometry.trim_spurs(coords)) <= raillines.SPARSE * len(stops)
-                if len(stops) < 2 or not (bare or any(railtrack.straight_abroad(a, b) for a, b in zip(coords, coords[1:]))):
-                    continue
-                sparse += 1
-                if bare and not raillines.shape_from_others(stops, None if self.dry else railtrack.between):
-                    straight += 1
-                    self.stdout.write(f'rail: no train has a shape and no way along the track for {p["code"]} {stops[0].get("name")} – {stops[-1].get("name")}')
-                if not self.dry:
-                    road_shape(coords, stops, 'rail', None)
-        self.stdout.write(f'rail: {sparse} patterns without a whole feed shape, {straight} with stops joined straight')
+        """Every train's line on the track, as its trip and line screens, the moving trains and the map of lines ask for
+        it (the pattern's, and by the platforms its train usually takes): worked out here, so no request waits for it."""
+        if self.dry:
+            self.stdout.write('rail: dry run, no train shapes worked out')
+            return
+        with railtrack.computing() as lacking:
+            raillines.feed_shapes.get()  # the map's, and what shape_from_others borrows
+            patterns = 0
+            for route in otp().query(RAIL_Q, timeout=(5, 90))['routes']:
+                for p in route.get('patterns') or []:
+                    stops = [s for s in _corrected(p.get('stops') or []) if s.get('lat') is not None]
+                    if len(stops) < 2:
+                        continue
+                    coords = mapping.decode_polyline((p.get('patternGeometry') or {}).get('points') or '')
+                    wanted = tracks.tracks.usual_along(mapping.route_name(route), stops)
+                    for platforms in [None, wanted] if wanted else [None]:
+                        rail_shape(coords, stops, platforms)
+                    patterns += 1
+            scheduled.shapes.get()  # the runs beyond the feed's end and the trains the feed lacks
+            runs = self._runs()
+        named = {}
+        for stops, gaps in lacking:
+            for a, b in gaps:
+                named[tuple(a), tuple(b)] = f'{stops[0].get("name")} – {stops[-1].get("name")}' if stops else ''
+        for (a, b), train in sorted(named.items()):
+            self.stdout.write(f'rail: no track {a[1]:.4f},{a[0]:.4f} to {b[1]:.4f},{b[0]:.4f} ({train})')
+        self.stdout.write(f'rail: {patterns} train patterns and {runs} trains of today and tomorrow on the track, '
+                          f'{len(named)} stretches without it')
+
+    def _runs(self) -> int:
+        """Today's and tomorrow's trains as their trip screen draws them: one that crosses a border is one way over the
+        legs the feeds file it in (trips.whole_trip), which no pattern holds."""
+        today, done = scheduled.service_day(), 0
+        for day in (today, today + timedelta(days=1)):
+            try:
+                timetable = (scheduled.timetable if day == today else scheduled.day_timetable(day)).get().value
+                ids = sorted({t['id'] for t in timetable
+                              if mapping.mode_of(t['route'].get('mode')) == 'rail' and not mapping.is_replacement(t['route'])})
+                for entry in trips.load_trips(ids, day).values():
+                    trips.whole_trip(trips.build_trip(entry, {}))
+                    done += 1
+            except Exception as e:  # noqa: BLE001 - the patterns are done; a train not worked out is drawn leg by leg
+                self.stderr.write(f'rail: trains of {day.isoformat()} not worked out: {e!r}')
+        return done
 
     def _spend(self) -> bool:
         """Whether another request may be sent (and wait the gap before it)."""

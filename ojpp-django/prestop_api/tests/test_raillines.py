@@ -197,6 +197,16 @@ class UnshapedTests(SimpleTestCase):
             line = raillines.shape_from_others(three, lambda a, b: ways[0] if a == [14.5, 46.0] else ways[1])
         self.assertEqual(line, ways[0] + ways[1])
 
+    def test_a_train_with_only_its_stops_borrows_from_shapes_still_being_loaded(self):
+        a, b = stops([14.5, 46.0], [14.52, 46.0])
+        a, b = {**a, 'name': 'A'}, {**b, 'name': 'B'}
+        coords = [[14.5, 46.0], [14.505, 46.004], [14.51, 46.004], [14.515, 46.004], [14.52, 46.0]]
+        shapes = {'x': {'coords': coords, 'cum': geometry.cumulative(coords), 'distances': geometry.stop_distances(coords, [a, b]),
+                        'stops': [raillines.sz.station_key('A'), raillines.sz.station_key('B')]}}
+        with mock.patch.object(raillines.feed_shapes, 'peek', return_value=None):
+            line = raillines.shape_from_others([a, b], None, shapes)
+        self.assertEqual(len(line), len(coords))
+
     def test_operators_keep_their_own_stretches(self):
         routes = [route(pattern('p')), route(pattern('q'), agency='IJPP:INTL-HZPP')]
         found = raillines.stretches(routes, {'p': shape(detailed(46.0)), 'q': shape(detailed(46.0))})

@@ -21,12 +21,11 @@ def _local(coords: list, lat0: float) -> list[tuple[float, float]]:
     return [(c[0] * kx, c[1] * KY) for c in coords]
 
 
-def simplify(coords: list, limit: int = MAX_POINTS) -> list:
-    """Douglas–Peucker in metres; the tolerance grows until at most `limit` points remain."""
+def simplify(coords: list, limit: int = MAX_POINTS, tolerance: float = 3.0) -> list:
+    """Douglas–Peucker in metres; the `tolerance` grows until at most `limit` points remain."""
     if len(coords) <= 2:
         return coords
     pts = _local(coords, coords[0][1])
-    tolerance = 3.0
     while True:
         keep = [False] * len(pts)
         keep[0] = keep[-1] = True
@@ -309,6 +308,60 @@ def point_at(coords: list, cum: list[float], d: float) -> list:
     span = cum[hi] - cum[lo]
     t = (d - cum[lo]) / span if span else 0.0
     return [coords[lo][0] + (coords[hi][0] - coords[lo][0]) * t, coords[lo][1] + (coords[hi][1] - coords[lo][1]) * t]
+
+
+STUB = 40.0        # m: a longer way out and back is somewhere the bus goes
+REPEAT = 200.0     # m: the longest stretch looked for driven three times over
+STUB_STOP = 25.0   # m: cutting a stub must leave every stop this near the line that was
+STUB_ENDS = 100.0  # m from either end: a bus backing out of its bay or into it really does
+
+
+def cut_stubs(coords: list, stops: list[dict]) -> list:
+    """A bus's line without what the router drives that no bus does, where it reached a stop's point the wrong way
+    round: a stretch driven three times over (on, back, on again), and a short stub out and straight back. A stub a stop
+    stands at the end of, further than STUB_STOP from the rest, stays."""
+    def off(line: list, stop: dict) -> float:
+        return project_stops(line, [stop])[0][1]
+
+    def turns(i: int) -> bool:  # by 150 degrees or more
+        (ax, ay), (bx, by), (cx, cy) = _local([coords[i - 1], coords[i], coords[i + 1]], coords[i][1])
+        ux, uy, vx, vy = bx - ax, by - ay, cx - bx, cy - by
+        return ux * vx + uy * vy < -0.866 * math.hypot(ux, uy) * math.hypot(vx, vy)
+
+    def mirrors(at: float, reach: float, apart: float = 4.0) -> bool:  # the way out of `at` retraces the way into it
+        return distance(point_at(coords, cum, at - reach), point_at(coords, cum, at + reach)) < apart
+
+    done = 0.0
+    while len(coords) > 2:
+        cum = cumulative(coords)
+        for i in range(1, len(coords) - 1):
+            tip = cum[i]
+            if tip <= done or not turns(i):
+                continue
+            # Driven three times over: cutting two of them loses no stretch of road.
+            again = next((cum[j] - tip for j in range(i + 1, len(coords) - 1) if 2 < cum[j] - tip <= REPEAT and turns(j)
+                          and all(mirrors(at, d, 8.0) for at in (tip, cum[j]) for d in range(2, int(cum[j] - tip) + 1, 4))), None)
+            if again:
+                cut = slice_between(coords, cum, 0, tip) + slice_between(coords, cum, tip + 2 * again, cum[-1])
+                done = tip - 1
+            else:
+                if tip < STUB_ENDS or cum[-1] - tip < STUB_ENDS:
+                    continue
+                back = 0.0
+                while back <= STUB and mirrors(tip, back + 2):
+                    back += 2
+                if not 2 < back <= STUB:
+                    continue
+                cut = slice_between(coords, cum, 0, tip - back) + slice_between(coords, cum, tip + back, cum[-1])
+                near = [s for s in stops if distance([s['lon'], s['lat']], coords[i]) <= STUB + STUB_STOP]
+                if any(off(cut, s) > max(STUB_STOP, off(coords, s) + 1) for s in near):
+                    continue
+                done = tip - back - 1
+            coords = [p for k, p in enumerate(cut) if not k or p != cut[k - 1]]
+            break
+        else:
+            break
+    return coords
 
 
 def loop(coords: list, length: float = 300, gap: float = 30) -> Optional[tuple[float, list, float, float]]:

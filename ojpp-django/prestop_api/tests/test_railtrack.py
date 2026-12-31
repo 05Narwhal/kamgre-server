@@ -4,7 +4,7 @@ from unittest import mock
 
 from django.test import SimpleTestCase
 
-from prestop_api import border, geometry, railtrack
+from prestop_api import border, geometry, railtrack, scheduled
 
 from .shared_track import shared_track
 
@@ -209,6 +209,103 @@ class CheckTests(SimpleTestCase):
         line = [at(0, 0), at(2000, 0), at(2200, 160), at(2400, 0), at(6000, 0)]
         self.assertEqual(track.chords(line), [])
         self.assertEqual(len(track.strays(line)), 1)
+
+
+def stop(x: float, y: float = 0, ref: str = '') -> dict:
+    lon, lat = at(x, y)
+    return {'gtfsId': f'T:{x:.0f},{y:.0f}{ref}', 'lon': lon, 'lat': lat}
+
+
+class MatchTests(SimpleTestCase):
+    """One way on the track from a train's first station to its last (Track.match)."""
+
+    def double(self) -> railtrack.Track:
+        """A double line 3 km east, its tracks 4.5 m apart, trains keeping left: eastbound on the northern one."""
+        return railtrack.Track([[at(0, 4.5), at(3000, 4.5)], [at(0, 0), at(3000, 0)]], oneway=[1, -1])
+
+    def offsets(self, line: list) -> set:
+        """How far north each stored point lies, in half metres."""
+        return {round((p[1] - 46.0) * geometry.KY * 2) / 2 for p in line}
+
+    def test_each_direction_takes_the_left_track_wherever_the_feed_drew_the_shape(self):
+        east = [at(0, -20), at(3000, -20)]  # 20 m south of both tracks, as the feed's shapes lie beside them
+        line, gaps = self.double().match(east, [stop(0), stop(1500), stop(3000)])
+        self.assertEqual((self.offsets(line), gaps), ({4.5}, []))
+        back = [at(3000, 30), at(0, 30)]  # and 25 m north of them
+        line, gaps = self.double().match(back, [stop(3000), stop(1500), stop(0)])
+        self.assertEqual((self.offsets(line), gaps), ({0.0}, []))
+
+    def station(self) -> railtrack.Track:
+        """A single line with a three track station between two switches: track 1 straight through, 2 and 3 north."""
+        def loop(y: float) -> list:
+            return [at(1000, 0), at(1100, y), at(1900, y), at(2000, 0)]
+        return railtrack.Track([[at(0, 0), at(1000, 0)], [at(1000, 0), at(2000, 0)], [at(2000, 0), at(3000, 0)], loop(8), loop(16)],
+                               refs={1: '1', 3: '2', 4: '3'}, service=[3, 4])
+
+    def test_a_train_calls_on_its_platform_and_otherwise_stays_on_the_straight_track(self):
+        stops = [stop(0), stop(1500, 8), stop(3000)]
+        guide = [at(0, 9), at(3000, 9)]  # the feed's shape lies beside track 2
+        line, _ = self.station().match(guide, stops, {1: '3'})
+        self.assertEqual(max(self.offsets(line)), 16.0)  # by its usual track, through the switches
+        line, _ = self.station().match(guide, stops)
+        self.assertEqual(self.offsets(line), {0.0})
+
+    def test_a_branch_off_the_other_track_is_reached_by_the_crossover_not_by_running_wrong_side_all_the_way(self):
+        # Eastbound on the northern track to the crossover at 1000, onto the southern one, where the branch leaves it.
+        north = [[at(0, 4.5), at(1000, 4.5)], [at(1000, 4.5), at(3000, 4.5)]]
+        south = [[at(0, 0), at(1060, 0)], [at(1060, 0), at(1500, 0)], [at(1500, 0), at(3000, 0)]]
+        cross = [at(1000, 4.5), at(1060, 0)]
+        branch = [at(1500, 0), at(1800, -20), at(2500, -200)]
+        track = railtrack.Track([*north, *south, cross, branch], oneway=[1, 1, -1, -1, -1, 0, 0], service=[5])
+        line, gaps = track.match([at(0, 0), at(1500, 0), at(1800, -20), at(2500, -200)], [stop(0), stop(2500, -200)])
+        self.assertEqual(gaps, [])
+        first = [p for p in line if (p[0] - 14.5) * KX < 900]
+        self.assertEqual(self.offsets(first), {4.5})
+
+    def test_a_train_that_turns_back_at_a_station_does_so_and_nowhere_else(self):
+        # A - switch - B at the line's end, then back over the switch to C on the branch.
+        track = railtrack.Track([[at(0, 0), at(1000, 0)], [at(1000, 0), at(2000, 0)], [at(1000, 0), at(700, 30), at(0, 400)]])
+        guide = [at(0, 0), at(2000, 0), at(1000, 0), at(700, 30), at(0, 400)]
+        line, gaps = track.match(guide, [stop(0), stop(2000), stop(0, 400)])
+        self.assertEqual(gaps, [])
+        self.assertAlmostEqual(geometry.cumulative(line)[-1], 2000 + 1000 + 1093, delta=30)
+        # Passing the switch without a call at B, there is no way onto the branch from A: the stretch keeps the shape.
+        line, gaps = track.match([at(0, 0), at(950, 0), at(700, 30), at(0, 400)], [stop(0), stop(0, 400)])
+        self.assertLess(geometry.cumulative(line)[-1], 2200)
+
+    def test_where_the_track_is_missing_only_that_piece_keeps_the_shape_and_is_listed(self):
+        track = railtrack.Track([[at(0, 0), at(4000, 0)], [at(5000, 0), at(12_000, 0)]])
+        line, gaps = track.match([at(0, 10), at(12_000, 10)], [stop(0), stop(12_000)])
+        self.assertEqual(len(gaps), 1)
+        west, east = gaps[0]
+        self.assertGreater((west[0] - 14.5) * KX, 1900)
+        self.assertLess((east[0] - 14.5) * KX, 7100)
+        self.assertLess(max(track.distance(*railtrack._xy(p), 100) for p in line if (p[0] - 14.5) * KX > 7100), 0.5)
+
+    def test_a_shape_is_put_on_the_track_only_by_the_shapes_pass_and_then_read_by_everyone(self):
+        kept: dict = {}
+        shape, stops = [at(0, 10), at(3000, 10)], [stop(0), stop(3000)]
+        with mock.patch.object(railtrack, '_stored', kept.get), mock.patch.object(railtrack, '_store', kept.__setitem__), \
+                mock.patch.object(railtrack, '_on_track', lambda abroad, work: work(self.double())):
+            self.assertIsNone(railtrack.matched(shape, stops))
+            with railtrack.computing() as lacking:
+                made = railtrack.matched(shape, stops)
+            self.assertEqual((railtrack.matched(shape, stops), lacking), (made, []))
+            self.assertIsNone(railtrack.matched(shape, stops, {1: '2'}))  # another platform is another line
+        self.assertEqual(self.offsets(made), {4.5})
+
+
+class LoaderTests(SimpleTestCase):
+    def test_a_loader_works_out_no_way_the_pass_has_not_stored(self):
+        stops = [{'gtfsId': 'a', 'name': 'A', 'lon': 14.5, 'lat': 46.0}, {'gtfsId': 'b', 'name': 'B', 'lon': 14.52, 'lat': 46.0}]
+        raw = [[14.5, 46.0], [14.505, 46.001], [14.51, 46.001], [14.515, 46.001], [14.52, 46.0]]
+        with mock.patch.object(railtrack, '_stored', return_value=None), \
+                mock.patch.object(railtrack.Track, 'follow', side_effect=AssertionError('follow')), \
+                mock.patch.object(railtrack.Track, 'match', side_effect=AssertionError('match')), \
+                mock.patch.object(railtrack, 'along', side_effect=AssertionError('along')):
+            entry = scheduled._rail_entry(raw, stops)
+        self.assertFalse(entry['matched'])
+        self.assertEqual(entry['coords'], [raw[0], raw[1], raw[3], raw[4]])  # the feed's own, thinned
 
 
 class FileTests(SimpleTestCase):

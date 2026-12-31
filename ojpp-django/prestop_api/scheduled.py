@@ -19,12 +19,12 @@ from typing import Optional
 
 from . import abroad, closures, geometry, mapping, onward, raillayout, railtrack, roads, supplement, sz, sztimetables, tracks, trainholds, trainlive, usual_sets, zamudil
 from . import replacement as replaced_by
-from .trips import service_day
+from .trips import TRACK_TTL, forget_mended, mended, rail_shape, service_day
 from .upstream import Cached, otp
 
 logger = logging.getLogger(__name__)
 
-_PATTERN_SHAPES = 'patterns { code patternGeometry { points } stops { name lat lon } }'
+_PATTERN_SHAPES = 'patterns { code patternGeometry { points } stops { gtfsId name lat lon } }'
 _PATTERN_TIMES = '''gtfsId shortName longName mode agency { gtfsId }
   patterns { code tripsForDate(serviceDate: $date) { gtfsId tripHeadsign
     stoptimesForDate(serviceDate: $date) { scheduledArrival scheduledDeparture realtimeArrival realtimeDeparture realtime
@@ -47,8 +47,24 @@ def _load_replacement_ids() -> list[str]:
 replacement_ids = Cached(_load_replacement_ids, ttl=6 * 3600, max_stale=48 * 3600, revalidate=6 * 3600)
 
 
+def _rail_entry(raw: str | list, stops: list[dict], wanted: Optional[dict] = None) -> Optional[dict]:
+    """A train's shape as its trip and line draw it (trips.rail_shape): on the track, once the shapes pass has been
+    there (`matched`), else the feed's without its stray parts. Nothing is worked out here: every worker reads this
+    for every pattern. `raw`: the feed's shape, encoded or as points (kept as it came, to make it again)."""
+    points = mapping.decode_polyline(raw) if isinstance(raw, str) else raw
+    coords, matched = rail_shape(points, stops, wanted)
+    if not coords:
+        coords = mended(points, stops)
+        coords = geometry.simplify(coords if len(coords) >= 2 else [[s['lon'], s['lat']] for s in stops], geometry.SHAPE_POINTS)
+    if len(coords) < 2:
+        return None
+    coords, cum = railtrack.shared(coords)
+    return {'coords': coords, 'cum': cum, 'distances': geometry.stop_distances(coords, stops), 'stops': stops,
+            'raw': raw, 'matched': matched, 'built': time.time()}
+
+
 def _load_shapes() -> dict[str, dict]:
-    """pattern code -> simplified shape, its cumulative lengths, the stop distances and the stops."""
+    """pattern code -> shape, its cumulative lengths, the stop distances and the stops."""
     out = {}
     routes = otp().query(SHAPES_Q, timeout=(5, 90))['routes']
     rail = len(routes)
@@ -60,15 +76,19 @@ def _load_shapes() -> dict[str, dict]:
             stops = p.get('stops') or []
             coords = mapping.decode_polyline((p.get('patternGeometry') or {}).get('points') or '')
             if n < rail:
-                coords = geometry.mend(geometry.trim_spurs(coords), stops, railtrack.between)
+                if len(stops) >= 2 and (entry := _rail_entry((p.get('patternGeometry') or {}).get('points') or '', stops)):
+                    out[p['code']] = entry
+                continue
             if len(coords) < 2:
                 coords = [[s['lon'], s['lat']] for s in stops]
             if len(coords) < 2:
                 continue
             coords = geometry.simplify(coords)
             out[p['code']] = {'coords': coords, 'cum': geometry.cumulative(coords), 'distances': geometry.stop_distances(coords, stops), 'stops': stops}
-    out.update(onward.shapes())  # the calls beyond the feed's end (onward.py)
-    out.update({p['code']: onward.along_rails(p['stops']) for line in supplement.rail_lines() for p in line['patterns']})
+    # The calls beyond the feed's end (onward.py), and whole trains the feed lacks.
+    others = {**onward.shapes(), **{p['code']: onward.along_rails(p['stops']) for line in supplement.rail_lines() for p in line['patterns']}}
+    out.update({code: _rail_entry(s['coords'], s['stops']) or s for code, s in others.items()})
+    forget_mended()
     return out
 
 
@@ -533,8 +553,49 @@ _entered: dict = {}     # (trip id, service day) -> {block it was drawn into (ne
 _uses: dict = {}        # (trip id, service day, first departure, last arrival) -> (raillayout.occupancy of its timetable, its path)
 
 
+_train_shapes: dict = {}  # (pattern code, its platforms) -> the shape of a train taking those
+
+
+def _by_its_platforms(code: str, base: dict, trip: dict) -> dict:
+    """The pattern's shape `base` as this train runs it: through its usual platforms (tracks.py). One not yet on the
+    track is looked for again after TRACK_TTL."""
+    wanted = tracks.tracks.usual_along(mapping.route_name(trip['route']), base['stops'])
+    if not wanted and base['matched']:
+        return base
+    key = (code, tuple(sorted(wanted.items())))
+    held = _train_shapes.get(key)
+    if held is None or held['base'] is not base or not held['matched'] and time.time() - held['built'] > TRACK_TTL:
+        if len(_train_shapes) > 2000:
+            _train_shapes.clear()
+        held = _train_shapes[key] = {**(_rail_entry(base['raw'], base['stops'], wanted) or base), 'base': base}
+    return held
+
+
+def track_slice(trip_id: str, stops: list[dict]) -> Optional[list]:
+    """A train's line from the first to the last of `stops` ({'lat', 'lon'}), cut from its trip's shape on the track;
+    None when that is not read or not there. Never waits."""
+    snap = shapes.peek()
+    if not snap or len(stops) < 2:
+        return None
+    today = service_day()
+    for day in (today, today + timedelta(days=1)):
+        trip = next((t for t in loaded_trips(day) if t['id'] == trip_id), None)
+        if trip:
+            break
+    else:
+        return None
+    shape = _shape_of(snap.value, trip)
+    if not shape or not shape.get('matched'):
+        return None
+    at = geometry.stop_distances(shape['coords'], stops)
+    part = geometry.slice_between(shape['coords'], shape['cum'], at[0], at[-1])
+    return part if len(part) >= 2 else None
+
+
 def _shape_of(shape_index: dict, trip: dict) -> Optional[dict]:
     shape = shape_index.get(trip['pattern'])
+    if shape and 'raw' in shape:
+        shape = _by_its_platforms(trip['pattern'], shape, trip)
     if trip.get('cut') and shape:  # a foreign copy cut to its part abroad: its own stops along the same line
         shape = {**shape, 'distances': geometry.stop_distances(shape['coords'], trip['stops'])}
     return shape

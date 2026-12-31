@@ -21,7 +21,7 @@ import logging
 import math
 from datetime import timedelta
 
-from . import abroad, geometry, mapping, onward, railtrack, scheduled, supplement, sz
+from . import abroad, geometry, mapping, onward, railtrack, scheduled, supplement, sz, trips
 from .upstream import Cached, otp
 
 log = logging.getLogger(__name__)
@@ -90,7 +90,8 @@ def merge(shapes: list[list], index: dict | None = None, wander=WANDER, min_leng
                 # Where it leaves or rejoins a kept line, it starts from that line, so no gap shows at a junction.
                 before = [_nearest(index, *local[i - 1])] if i > 0 else []
                 after = [_nearest(index, *local[j + 1])] if j + 1 < len(points) else []
-                out.append(geometry.simplify([*before, *run, *after], geometry.SHAPE_POINTS))
+                line = [*before, *run, *after]
+                out.append(geometry.simplify(line, len(line), railtrack.EXACT))
                 kept.append((i, j))
             i = j + 1
         # Added once the shape is done, or each point would count as covered by the one before it.
@@ -110,9 +111,10 @@ def _gap(a: list, b: list) -> float:
 
 
 def _kind(shape: dict, stops: list[dict]) -> str:
-    """How far a pattern's shape can be trusted: 'detailed'; 'thinned' (a long international train's); or 'unshaped',
-    its stops joined by straight lines (LP 4208 through the Bohinj valley has no shape in the feed)."""
-    if shape['cum'][-1] / len(shape['coords']) <= THINNED_SPACING:
+    """How far a pattern's shape can be trusted: 'detailed' (also every one already on the track); 'thinned' (a long
+    international train's); or 'unshaped', its stops joined by straight lines (LP 4208 through the Bohinj valley has
+    no shape in the feed)."""
+    if shape.get('matched') or shape['cum'][-1] / len(shape['coords']) <= THINNED_SPACING:
         return 'detailed'
     return 'unshaped' if len(shape['coords']) <= len(stops) else 'thinned'
 
@@ -179,32 +181,50 @@ def merge_unshaped(parts: list[list[dict]], index: dict, way=lambda a, b: None) 
     return out
 
 
+def _on_track(entry: dict, raw: list, stops: list[dict], shapes: dict) -> dict:
+    """`entry` with the pattern's way on the track, as its trip and line draw it, where the shapes pass has stored it;
+    `feed` keeps what it was made from."""
+    found, _ = trips.rail_shape(raw, stops, shapes=shapes) if len(stops) >= 2 else (None, False)
+    if not found:
+        return entry
+    found, cum = railtrack.shared(found)
+    return {**entry, 'coords': found, 'cum': cum, 'distances': geometry.stop_distances(found, stops), 'feed': entry, 'matched': True}
+
+
 def _load_shapes() -> dict[str, dict]:
-    """pattern code -> the feed's shape (Douglas-Peucker at 3 m, as trip and line shapes), its lengths and the stops'
-    distances along it."""
-    out = {}
+    """pattern code -> the pattern's way on the track, else the feed's shape (Douglas-Peucker at 3 m), its lengths and
+    the stops' distances along it."""
+    out, made = {}, []  # made: (code, the shape as it came, its stops), put on the track once all of them are read
     for route in otp().query(scheduled.SHAPES_Q, timeout=(5, 90))['routes']:
         for p in route.get('patterns') or []:
             stops = p.get('stops') or []
-            coords = geometry.trim_spurs(mapping.decode_polyline((p.get('patternGeometry') or {}).get('points') or ''))
-            coords = geometry.mend(coords, stops, railtrack.between)
+            points = (p.get('patternGeometry') or {}).get('points') or ''
+            coords = trips.mended(mapping.decode_polyline(points), stops)
             if len(coords) < 2:
                 coords = [[s['lon'], s['lat']] for s in stops]
             if len(coords) < 2:
                 continue
-            coords = geometry.simplify(coords, geometry.SHAPE_POINTS)
-            out[p['code']] = {'coords': coords, 'cum': geometry.cumulative(coords), 'distances': geometry.stop_distances(coords, stops),
+            coords, cum = railtrack.shared(geometry.simplify(coords, geometry.SHAPE_POINTS))
+            out[p['code']] = {'coords': coords, 'cum': cum, 'distances': geometry.stop_distances(coords, stops),
                               'ends': [[stops[0]['lon'], stops[0]['lat']], [stops[-1]['lon'], stops[-1]['lat']]] if stops else None,
                               'stops': [sz.station_key(s.get('name') or '') for s in stops]}
+            made.append((p['code'], points, stops))  # encoded: every pattern's points at once would not fit
     for code, shape in onward.shapes().items():
         stops = shape['stops']
         out[code] = {**shape, 'ends': [[stops[0]['lon'], stops[0]['lat']], [stops[-1]['lon'], stops[-1]['lat']]],
                      'stops': [sz.station_key(s['name']) for s in stops], 'onward': True}
+        made.append((code, shape['coords'], stops))
     for line in supplement.rail_lines():  # whole trains the feed lacks (data/gtfs/IJPP)
         for p in line['patterns']:
             stops = p['stops']
-            out[p['code']] = {**onward.along_rails(stops), 'ends': [[stops[0]['lon'], stops[0]['lat']], [stops[-1]['lon'], stops[-1]['lat']]],
+            shape = onward.along_rails(stops)
+            out[p['code']] = {**shape, 'ends': [[stops[0]['lon'], stops[0]['lat']], [stops[-1]['lon'], stops[-1]['lat']]],
                               'stops': [sz.station_key(s['name']) for s in stops]}
+            made.append((p['code'], shape['coords'], stops))
+    # A pattern with no shape borrows from the others: all of them, as they came, so its line is the same whenever asked.
+    for code, raw, stops in made:
+        out[code] = _on_track(out[code], mapping.decode_polyline(raw) if isinstance(raw, str) else raw, stops, out)
+    trips.forget_mended()
     return out
 
 
@@ -220,7 +240,10 @@ def _leg_index(shapes: dict) -> dict:
     that skips a station another calls at). By the station's name: the feed has Solkan under two stop ids."""
     if _legs['shapes'] is not shapes:
         index: dict = {}
-        real = [s for s in shapes.values() if s.get('stops') and all(s['stops']) and len(s['coords']) > SPARSE * len(s['stops'])]
+        # Borrowed as the feed has them, not as the track has them: what is made from them must not depend on whether the
+        # shapes pass has been there (railtrack.matched keys on it).
+        fed = [s.get('feed', s) for s in shapes.values()]
+        real = [s for s in fed if s.get('stops') and all(s['stops']) and len(s['coords']) > SPARSE * len(s['stops'])]
         for turned in (False, True):
             for gap in range(1, LEG_GAP + 1):
                 for shape in real:
@@ -231,16 +254,17 @@ def _leg_index(shapes: dict) -> dict:
     return _legs['index']
 
 
-def shape_from_others(stops: list[dict], way=None) -> list | None:
+def shape_from_others(stops: list[dict], way=None, shapes: dict | None = None) -> list | None:
     """The shape of a pattern the feed gives only its stops for (some runs of LP 4208 and 4292, whose sibling runs have a
     shape), leg by leg from any train with a real shape over the same two stops, either way, else from `way(a, b)` (two
     [lon, lat]: along the track, or None). Stops stay joined straight where neither has one; None when no leg has a
-    shape, or the shapes are not read yet and there is no `way`. The sibling goes first: the track file has gaps (the
+    shape, or the shapes are not read yet and there is no `way`. `shapes`: feed_shapes' while they are being loaded. The sibling goes first: the track file has gaps (the
     Bohinj line), where a real shape lies on it yet no way along it is found."""
-    snap = feed_shapes.peek()
-    if len(stops) < 2 or not (snap or way):
+    if shapes is None and (snap := feed_shapes.peek()):
+        shapes = snap.value
+    if len(stops) < 2 or not (shapes or way):
         return None
-    index = _leg_index(snap.value) if snap else {}
+    index = _leg_index(shapes) if shapes else {}
     out: list = []
     found = False
     for a, b in zip(stops, stops[1:]):
@@ -312,7 +336,7 @@ def _load() -> list[dict]:
             # The operator with the most stretches first: the others add only what it does not run.
             for operator, parts in sorted(group.items(), key=lambda item: (-len(item[1]), item[0])):
                 for part in add(parts, index):
-                    part = geometry.simplify(part, geometry.SHAPE_POINTS)
+                    part = geometry.simplify(part, len(part), railtrack.EXACT)
                     lines.append({'id': f'{operator}#{len(lines)}', 'operatorId': operator, 'geometry': [[round(x, 5), round(y, 5)] for x, y in part]})
         # The track files lack a way there (a new line OpenStreetMap does not have yet, or a train abroad that
         # build-rail-abroad.py has not seen), so it is drawn as the feed has it.

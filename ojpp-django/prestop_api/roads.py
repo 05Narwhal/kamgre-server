@@ -522,7 +522,7 @@ def repair(coords: list, stops: list[dict], deadline: Optional[float] = None, ro
     if len(stops) < 2:
         return coords, not matching
     out, complete = _repair_legs(coords, stops, deadline, matching, on_roads, reroute)
-    return to_station_ends(out, stops), complete
+    return to_station_ends(geometry.cut_stubs(out, stops), stops), complete
 
 
 def repair_in_bays(coords: list, stops: list[dict], deadline: Optional[float] = None, road_only: bool = False, from_bay: bool = False) -> tuple[list, bool]:
