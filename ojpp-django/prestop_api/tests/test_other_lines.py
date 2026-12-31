@@ -5,7 +5,7 @@ from unittest import mock
 
 from django.test import SimpleTestCase
 
-from prestop_api import city_journeys, gps_habit, mapping, stopgroups, stopservice, supplement, trips
+from prestop_api import city_journeys, gps_habit, mapping, pricing, stopgroups, stopservice, supplement, trips
 from prestop_api.roads import repair_in_bays
 
 NAMES = ('Zlatoperka', 'GradVzpenjaca', 'PohorskaVzpenjaca')
@@ -127,3 +127,41 @@ class OtherLines(SimpleTestCase):
         for other in ({**route, 'shortName': 'LP 4203'}, {**route, 'shortName': 'AVTOBUS'}, {**route, 'mode': 'BUS'},
                       {**route, 'agency': {'gtfsId': 'IJPP:1119'}}, {}):
             self.assertIsNone(mapping.vehicle_of(other), other)
+
+
+class Fares(SimpleTestCase):
+    """Each connection against the operator's list (read 2026-12-31), in euro cents."""
+
+    def priced(self, route, origin, destination, mode='bus', name='', language='en', **profile):
+        end = lambda s: {'stopId': s, 'name': s}
+        ride = {'mode': mode, 'tripId': 'x:t', 'routeId': route, 'routeName': name, 'origin': end(origin), 'destination': end(destination),
+                'geometry': [[14.0, 46.0], [14.001, 46.0]], 'effectiveDeparture': '2026-07-06T08:00:00+02:00', 'effectiveArrival': '2026-07-06T09:00:00+02:00'}
+        journey = pricing.price_journey({'legs': [ride]}, profile, language)
+        return ride['price']['amountCents'], journey['legs'][0]['price']['basis']
+
+    def test_the_boat_by_pair_of_piers_either_way_with_every_stop_of_the_timetable_priced(self):
+        listed = {('izola', 'koper'): 800, ('izola', 'piran'): 900, ('izola', 'ankaran'): 900, ('koper', 'piran'): 1200,
+                  ('ankaran', 'koper'): 600, ('ankaran', 'piran'): 1300}
+        for (a, b), cents in listed.items():
+            for origin, destination in ((a, b), (b, a)):
+                self.assertEqual(self.priced('Zlatoperka:boat', f'Zlatoperka:{origin}', f'Zlatoperka:{destination}')[0], cents, (origin, destination))
+        self.assertEqual({p for pair in listed for p in pair}, {s.split(':')[1] for s in FEEDS['Zlatoperka']['stops']})
+        self.assertEqual(self.priced('Zlatoperka:boat', 'Zlatoperka:izola', 'Zlatoperka:piran')[1],
+                         'Zlatoperka 2026, single ticket (return 16 €; under 14 4,50 €); bicycle 2 €, bought on board')
+
+    def test_funicular_and_cable_car_at_full_price_whatever_cards_are_held(self):
+        for name, route, cents in (('GradVzpenjaca', 'funicular', 330), ('PohorskaVzpenjaca', 'cablecar', 1000)):
+            got = self.priced(f'{name}:{route}', f'{name}:spodnja', f'{name}:zgornja', mode='rail', language='sl', cards=['urbana-monthly'])
+            self.assertEqual(got[0], cents, got)
+            self.assertNotIn('Urbana', got[1])
+
+    def test_a_pair_the_list_does_not_name_is_unknown_never_free(self):
+        for origin, destination in (('Zlatoperka:izola', 'Zlatoperka:izola'), ('Zlatoperka:izola', None)):
+            self.assertIsNone(self.priced('Zlatoperka:boat', origin, destination)[0])
+
+    def test_the_car_trains_passenger_pays_the_listed_fare_between_each_pair_of_stations(self):
+        for a, b, cents in (('Most na Soči', 'Bohinjska Bistrica', 360), ('Podbrdo', 'Bohinjska Bistrica', 180), ('Podbrdo', 'Most na Soči', 320),
+                            ('Most na Soči', 'Nova Gorica', 410), ('Podbrdo', 'Nova Gorica', 580), ('Bohinjska Bistrica', 'Nova Gorica', 670)):
+            for origin, destination in ((a, b), (b, a)):
+                # The geometry is 80 m long: the fare comes from the list's distance.
+                self.assertEqual(self.priced('IJPP:1', origin, destination, mode='rail', name='AVT 850')[0], cents, (origin, destination))

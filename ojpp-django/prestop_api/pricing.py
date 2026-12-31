@@ -15,7 +15,7 @@ from datetime import date, datetime
 from functools import lru_cache
 from typing import Optional
 
-from . import abroad, driving, geometry, sharing
+from . import abroad, driving, geometry, mapping, sharing
 from .sz import train_parts
 from .sztimetables import holiday
 
@@ -23,7 +23,8 @@ REGULATED = ('petrol', 'diesel')  # fuels with a government price (gov.si); LPG:
 MONTHS = ('Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec')
 TEXT = {
     'en': {'unknown': 'Price unknown', 'line': '{name}, single ticket (under 6 free, 6 to 15 half price; luggage {luggage} a piece)',
-           'lineUnknown': '{name} publishes fares only to {to}', 'covered': 'Covered by your {card}', 'routeBound': 'Covered by your pass, if it is for this route',
+           'lineUnknown': '{name} publishes fares only to {to}',
+           'pair': '{name}, single ticket (return {back}; {reduced} {cents}); {extra}', 'pairUnknown': '{name}: no published fare for this ride', 'covered': 'Covered by your {card}', 'routeBound': 'Covered by your pass, if it is for this route',
            'ijpp': 'Integrated ticket (IJPP), {km} km', 'sz': 'SŽ train ticket, {km} km', 'szRank': 'SŽ train ticket, {km} km, with the {rank} supplement',
            'supplement': '{rank} supplement', 'sameTicket': 'On the same ticket',
            'tipThrough': 'One ticket for all {rides} rides: {amount} (bought separately {separate})',
@@ -42,7 +43,8 @@ TEXT = {
            'parkingHour': 'parking {name}, first hour', 'parkRide': 'Included in the P+R parking ticket',
            'fuels': {'petrol': 'petrol', 'diesel': 'diesel', 'lpg': 'LPG, price unknown', 'electric': 'public charging, estimate'}},
     'sl': {'unknown': 'Cena ni znana', 'line': '{name}, enkratna vozovnica (do 6 let brezplačno, od 6 do 15 let polovična cena; prtljaga {luggage} na kos)',
-           'lineUnknown': '{name} objavlja cene le za vožnjo do postaje {to}', 'covered': 'Velja tvoja vozovnica: {card}', 'routeBound': 'Velja tvoja vozovnica, če je za to relacijo',
+           'lineUnknown': '{name} objavlja cene le za vožnjo do postaje {to}',
+           'pair': '{name}, enkratna vozovnica (povratna {back}; {reduced} {cents}); {extra}', 'pairUnknown': '{name}: za to vožnjo cena ni objavljena', 'covered': 'Velja tvoja vozovnica: {card}', 'routeBound': 'Velja tvoja vozovnica, če je za to relacijo',
            'ijpp': 'Enotna vozovnica IJPP, {km} km', 'sz': 'Vozovnica SŽ, {km} km', 'szRank': 'Vozovnica SŽ, {km} km, z doplačilom za {rank}',
            'supplement': 'Doplačilo za {rank}', 'sameTicket': 'Na isti vozovnici',
            'tipThrough': 'Ena vozovnica za vseh {rides} voženj: {amount} (posamezne skupaj {separate})',
@@ -86,6 +88,12 @@ def _name(card: dict, language: str) -> str:
 
 
 def _km(leg: dict) -> float:
+    """A ride's length: along its shape; SŽ's car train by its own fare list, which names the distance of each pair."""
+    if leg.get('mode') == 'rail' and mapping.CAR_TRAIN.match(leg.get('routeName') or ''):
+        ends = {(leg.get(e) or {}).get('name') for e in ('origin', 'destination')}
+        listed = next((f['km'] for f in tariffs()['transit']['sz']['carTrain']['fares'] if set(f['between']) == ends), None)
+        if listed:
+            return listed
     return geometry.cumulative(leg['geometry'])[-1] / 1000 if len(leg.get('geometry') or []) > 1 else 0.0
 
 
@@ -297,6 +305,16 @@ def price_journey(journey: dict, profile: Optional[dict], language: str = 'en') 
         if system in (None, 'ijpp'):
             continue
         line = data['transit']['lines'].get(leg.get('routeId'))
+        if line and 'fares' in line:  # a boat or a cable: one fare for each pair of its stops, either way
+            ends = {(leg.get(e) or {}).get('stopId') for e in ('origin', 'destination')}
+            fare = next((f for f in line['fares'] if set(f['between']) == ends), None)
+            tongue = language if language in TEXT else 'en'
+            if fare is None:
+                put(leg, None, text['pairUnknown'].format(name=_name(line, language)), line)
+            else:
+                put(leg, fare['oneWayCents'], text['pair'].format(name=_name(line, language), back=_euro(fare['returnCents']), reduced=line['reduced'][tongue],
+                                                                  cents=_euro(fare['reducedOneWayCents']), extra=line['extra'][tongue]), line)
+            continue
         if line:
             to_end = (leg.get('destination') or {}).get('stopId') == line['to']
             cents = line['fromCents'].get((leg.get('origin') or {}).get('stopId')) if to_end else None

@@ -457,12 +457,139 @@
    ],
    "supplementCents": 200,
    "supplementOnTrainCents": 400,
+   "carTrain": {
+    "about": "SŽ's car train (AVT). A passenger without a car pays by the pair of stations, at the list's distance (the amount is the tariff band's). carCents: one way, vehicle and driver, tariff classes 1 (car up to 5 m), 2 (longer car, motorhome, van) and 3 (truck).",
+    "fares": [
+     {"between": ["Most na Soči", "Bohinjska Bistrica"], "km": 28, "passengerCents": 360, "carCents": [1620, 2390, 3250]},
+     {"between": ["Podbrdo", "Bohinjska Bistrica"], "km": 7, "passengerCents": 180, "carCents": [1060, 1520, 2110]},
+     {"between": ["Podbrdo", "Most na Soči"], "km": 21, "passengerCents": 320, "carCents": [1240, 1890, 2480]},
+     {"between": ["Most na Soči", "Nova Gorica"], "km": 33, "passengerCents": 410, "carCents": [1060, 1520, 2110]},
+     {"between": ["Podbrdo", "Nova Gorica"], "km": 54, "passengerCents": 580, "carCents": [1060, 1060, 1060]},
+     {"between": ["Bohinjska Bistrica", "Nova Gorica"], "km": 61, "passengerCents": 670, "carCents": [1620, 2390, 3250]}
+    ],
+    "source": "SŽ, motorail fare list from 1. 7. 2026",
+    "sourceUrl": "https://potniski.sz.si/en/plan-your-journey/motorail/",
+    "checked": "2026-12-31"
+   },
    "boughtOnTrainCents": 1200,
    "source": "SŽ Potniška tarifa ST 700.04, cenik, valid from 1. 7. 2026",
    "sourceUrl": "https://potniski.sz.si/wp-content/uploads/2026/07/PT-ST-700.04-veljavnost-01.07.2026-popravek-st.-2_.pdf",
    "checked": "2026-10-18"
   },
   "lines": {
+   "Zlatoperka:boat": {
+    "name": "Zlatoperka 2026",
+    "reduced": {
+     "sl": "do 14 let",
+     "en": "under 14"
+    },
+    "extra": {
+     "sl": "kolo 2 €, kupiš na ladji",
+     "en": "bicycle 2 €, bought on board"
+    },
+    "bicycleCents": 200,
+    "fares": [
+     {
+      "between": ["Zlatoperka:izola", "Zlatoperka:koper"],
+      "oneWayCents": 800,
+      "returnCents": 1400,
+      "reducedOneWayCents": 400,
+      "reducedReturnCents": 700
+     },
+     {
+      "between": ["Zlatoperka:izola", "Zlatoperka:piran"],
+      "oneWayCents": 900,
+      "returnCents": 1600,
+      "reducedOneWayCents": 450,
+      "reducedReturnCents": 800
+     },
+     {
+      "between": ["Zlatoperka:izola", "Zlatoperka:ankaran"],
+      "oneWayCents": 900,
+      "returnCents": 1600,
+      "reducedOneWayCents": 450,
+      "reducedReturnCents": 800
+     },
+     {
+      "between": ["Zlatoperka:koper", "Zlatoperka:piran"],
+      "oneWayCents": 1200,
+      "returnCents": 2200,
+      "reducedOneWayCents": 600,
+      "reducedReturnCents": 1100
+     },
+     {
+      "between": ["Zlatoperka:ankaran", "Zlatoperka:koper"],
+      "oneWayCents": 600,
+      "returnCents": 900,
+      "reducedOneWayCents": 300,
+      "reducedReturnCents": 450
+     },
+     {
+      "between": ["Zlatoperka:ankaran", "Zlatoperka:piran"],
+      "oneWayCents": 1300,
+      "returnCents": 2300,
+      "reducedOneWayCents": 650,
+      "reducedReturnCents": 1150
+     }
+    ],
+    "source": "Visit Koper, Zlatoperka coast boat 2026",
+    "sourceUrl": "https://visitkoper.si/z-ladjo-zlatoperka-po-slovenski-obali/",
+    "checked": "2026-12-31"
+   },
+   "GradVzpenjaca:funicular": {
+    "name": {
+     "sl": "Vzpenjača na Ljubljanski grad",
+     "en": "Ljubljana Castle funicular"
+    },
+    "reduced": {
+     "sl": "7–18 let, študenti, upokojenci",
+     "en": "7–18, students, pensioners"
+    },
+    "extra": {
+     "sl": "do 7 let s starši brezplačno",
+     "en": "under 7 with parents free"
+    },
+    "familyCents": [790, 1500],
+    "fares": [
+     {
+      "between": ["GradVzpenjaca:spodnja", "GradVzpenjaca:zgornja"],
+      "oneWayCents": 330,
+      "returnCents": 600,
+      "reducedOneWayCents": 230,
+      "reducedReturnCents": 450
+     }
+    ],
+    "source": "Ljubljana Castle, price list",
+    "sourceUrl": "https://www.ljubljanskigrad.si/en/plan-your-visit/price-list/",
+    "checked": "2026-12-31"
+   },
+   "PohorskaVzpenjaca:cablecar": {
+    "name": {
+     "sl": "Pohorska vzpenjača",
+     "en": "Pohorje cable car"
+    },
+    "reduced": {
+     "sl": "6–14 let, mladi, študenti, 65+, invalidi",
+     "en": "6–14, youth, students, 65+, disabled"
+    },
+    "extra": {
+     "sl": "do 6 let brezplačno; stalni prebivalci Maribora 6 €",
+     "en": "under 6 free; Maribor residents 6 €"
+    },
+    "bicycleCents": 1400,
+    "fares": [
+     {
+      "between": ["PohorskaVzpenjaca:spodnja", "PohorskaVzpenjaca:zgornja"],
+      "oneWayCents": 1000,
+      "returnCents": 1600,
+      "reducedOneWayCents": 700,
+      "reducedReturnCents": 1100
+     }
+    ],
+    "source": "Visit Pohorje, cable car price list valid from 1. 6. 2026",
+    "sourceUrl": "https://www.visitpohorje.si/en/price-lists/cableway/",
+    "checked": "2026-12-31"
+   },
    "ArrivaKoperTrst:A22": {
     "name": "Arriva Koper – Trst",
     "to": "ArrivaKoperTrst:osm36146012",
