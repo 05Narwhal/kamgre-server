@@ -120,3 +120,27 @@ class NewsRules(SimpleTestCase):
                 said.append(news[0])
                 before = journey.told(before, news[2])
         self.assertEqual([b for a, b in zip(said, said[1:]) if a == b], [], said)
+
+
+class VehicleBell(SimpleTestCase):
+    # The bell on a vehicle's page is set for when it gets to a stop, so the push counts to the arrival there; a train
+    # may stand at it. At the first stop it is the departure, and a board's reminder is about the departure everywhere.
+    def test_the_bell_counts_to_the_arrival_and_a_boards_reminder_to_the_departure(self):
+        def at(minutes):
+            return (DEPARTS + timedelta(minutes=minutes)).isoformat()
+
+        def standing(stop, arrives, leaves):
+            return {'stopId': stop, 'name': stop, 'scheduledArrival': at(arrives), 'scheduledDeparture': at(leaves),
+                    'effectiveArrival': at(arrives + 2), 'effectiveDeparture': at(leaves), 'canceled': False}
+
+        trips = {'T': {'stops': [standing('a', -5, 0), standing('b', 30, 50), standing('c', 60, 60)]}}
+
+        def state(client_id, stop):
+            watch = SimpleNamespace(client_id=client_id, trip_ids=['T'], stop_id=stop, scheduled_at=None, notify_at=DEPARTS)
+            return watcher.trip_state(watch, trips)
+
+        self.assertEqual(state('vehicle:T:b@1', 'b')['departs'], DEPARTS + timedelta(minutes=32))  # it stands here 20 min
+        self.assertEqual(state('vehicle:T:b@1', 'b')['delay'], 120)
+        self.assertEqual(state('vehicle:T:c@1', 'c')['departs'], DEPARTS + timedelta(minutes=62))  # no stand
+        self.assertEqual(state('vehicle:T:a@1', 'a')['departs'], DEPARTS)
+        self.assertEqual(state('board:T', 'b')['departs'], DEPARTS + timedelta(minutes=50))

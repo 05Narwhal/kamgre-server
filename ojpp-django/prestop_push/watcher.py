@@ -85,6 +85,9 @@ def trip_state(watch: Watch, trips: dict) -> Optional[dict]:
             return None  # its first stop would be one in another country
         stop = trip['stops'][0]
     scheduled, effective = _parse(stop['scheduledDeparture']), _parse(stop.get('effectiveDeparture'))
+    # The bell on a vehicle's page is for when it gets to a stop, where a train may stand (the app's timedArrival).
+    if watch.client_id.startswith('vehicle:') and stop is not trip['stops'][0]:
+        scheduled, effective = _parse(stop['scheduledArrival']), _parse(stop.get('effectiveArrival'))
     return {
         'delay': round((effective - scheduled).total_seconds()) if effective and scheduled else None,
         'status': 'canceled' if stop.get('canceled') else 'ok',
