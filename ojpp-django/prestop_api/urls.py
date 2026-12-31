@@ -35,6 +35,7 @@ urlpatterns = [
     path('stations/<path:stop_id>/statistics', views.station_statistics),
     path('rail/works', views.rail_works),
     path('rail/lines', views.rail_lines),
+    path('other-lines', views.other_lines_view),
     path('trains/<str:number>/history', views.train_history),
     path('trains/<str:number>', views.train_detail),
 ]

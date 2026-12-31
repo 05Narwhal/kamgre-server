@@ -6,7 +6,7 @@ from unittest import mock
 
 from django.test import SimpleTestCase, TestCase, override_settings
 
-from prestop_api import city_journeys, gps_habit, journeys, lift_journeys, mapping, pricing, stopgroups, stopservice, supplement, trainlive, trips
+from prestop_api import city_journeys, gps_habit, journeys, lift_journeys, mapping, other_lines, pricing, stopgroups, stopservice, supplement, trainlive, trips
 from prestop_api.roads import repair_in_bays
 
 NAMES = ('Zlatoperka', 'GradVzpenjaca', 'PohorskaVzpenjaca')
@@ -344,3 +344,68 @@ class Planned(TestCase):
         answer = [self.walk(MARIBOR, ('Pohorska vzpenjača, spodnja postaja', 46.532902, 15.599211), '2026-12-29T09:00:00+01:00', 30)]
         data = self.lifts(asked(MARIBOR, POHORJE, '2026-12-29T09:00:00+01:00'), answer)
         self.assertEqual(ridden(data)[0][0][3:], ('10:00', '10:07'))
+
+
+class OnTheMapAndOutOfSeason(SimpleTestCase):
+    """What the map draws, what search and the line page say when a season is over (other_lines.py, KG5 M4)."""
+
+    def setUp(self):
+        for patcher in (mock.patch.object(supplement, '_feeds', return_value=FEEDS),
+                        mock.patch.object(other_lines.companies, 'table', return_value={'canonical': set()}),
+                        mock.patch.object(other_lines.companies, 'canonical', side_effect=lambda agency, _: agency)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_a_line_and_its_piers_are_on_the_map_only_while_it_runs(self):
+        drawn = lambda day: [l['vehicle'] for l in other_lines.map_lines(day)]
+        self.assertEqual(sorted(drawn(MONDAY)), ['carTrain', 'ferry'])  # the cables' calendars start in December 2026
+        self.assertEqual(sorted(drawn(date(2026, 12, 31))), ['cableCar', 'carTrain', 'funicular'])
+        self.assertEqual(sorted(drawn(date(2027, 1, 4))), ['carTrain', 'funicular'])
+
+    def test_a_stretch_the_boat_sails_twice_is_drawn_once(self):
+        boat = next(l for l in other_lines.map_lines(MONDAY) if l['vehicle'] == 'ferry')
+        edges = [frozenset((tuple(a), tuple(b))) for part in boat['geometry'] for a, b in zip(part, part[1:])]
+        self.assertEqual(len(edges), len(set(edges)))
+        self.assertGreater(len(edges), 20)
+        self.assertEqual({s['name']: s.get('approximate') for s in boat['stops']},
+                         {'Ankaran Valdoltra pomol': True, 'Izola pomol': None, 'Koper pomol': True, 'Piran pomol': None})
+
+    def test_out_of_season_says_when_it_ran_and_never_a_new_date(self):
+        routes, stops = other_lines.idle(date(2027, 1, 4))
+        self.assertEqual(routes, {'Zlatoperka:boat': {'from': '2026-07-06', 'to': '2026-08-27'},
+                                  'PohorskaVzpenjaca:cablecar': {'from': '2026-01-01', 'to': '2026-12-31'}})
+        self.assertEqual(stops['Zlatoperka:ankaran'], {'from': '2026-07-06', 'to': '2026-08-27'})
+        self.assertNotIn('GradVzpenjaca:spodnja', stops)
+
+    def test_the_boats_line_page_has_its_timetable_by_days_and_its_fares(self):
+        extra = other_lines.line_extra({'id': 'Zlatoperka:boat', 'vehicle': 'ferry'}, date(2026, 12, 7))
+        self.assertEqual([(g['days'], len(g['runs']), [s['name'].split()[0] for s in g['stops']]) for g in extra['timetable']], [
+            ([1, 2, 3, 4], 3, ['Izola', 'Koper', 'Izola', 'Piran', 'Izola']),
+            ([7], 2, ['Izola', 'Ankaran', 'Koper', 'Izola', 'Piran', 'Izola'])])
+        self.assertEqual(extra['timetable'][0]['runs'][0][1], {'arrival': '08:30', 'departure': '08:35'})
+        self.assertEqual(extra['outOfSeason'], {'from': '2026-07-06', 'to': '2026-08-27'})
+        self.assertEqual(extra['operatorUrl'], 'https://www.zlatoperka.com/')
+        self.assertIn(('Izola pomol', 'Piran pomol', 900), [(r['from'], r['to'], r['oneWayCents']) for r in extra['fares']['rows']])
+        self.assertNotIn('timetable', other_lines.line_extra({'id': 'GradVzpenjaca:funicular', 'vehicle': 'funicular'}, MONDAY))
+
+    def test_the_car_trains_fares_are_those_of_the_stations_on_its_line(self):
+        line = {'id': 'IJPP:1', 'vehicle': 'carTrain', 'patterns': [{'stops': [{'name': 'Bohinjska Bistrica'}, {'name': 'Podbrdo'}]}]}
+        rows = other_lines.line_extra(line, MONDAY)['fares']['rows']
+        self.assertEqual(rows, [{'from': 'Podbrdo', 'to': 'Bohinjska Bistrica', 'oneWayCents': 180, 'carCents': [1060, 1520, 2110]}])
+        self.assertEqual(other_lines.line_extra({'id': 'IJPP:2', 'mode': 'rail'}, MONDAY), {})
+
+    def test_search_finds_a_pier_out_of_season_and_the_map_does_not(self):
+        markers = mapping.build_stops(supplement.stops())
+        gone = frozenset(m['id'] for m in markers if m['id'].startswith('Zlatoperka:')) | {'IJPP:empty'}
+        markers = markers + [{'id': 'IJPP:empty', 'name': 'Prazno', 'modes': ['bus']}]
+        snapshot = mock.Mock(value={'list': markers})
+        with mock.patch.object(stopservice.sources.stops, 'get', return_value=snapshot), mock.patch.object(stopservice, 'hidden', return_value=gone), \
+                mock.patch.object(other_lines, 'idle', return_value=({}, {'Zlatoperka:izola': {'from': '2026-07-06', 'to': '2026-08-27'}})):
+            found = {m['id']: m.get('outOfSeason') for m in stopservice.searchable()}
+            self.assertNotIn('Zlatoperka:izola', {m['id'] for m in stopservice.markers()})
+            self.assertEqual(stopservice.markers('Zlatoperka:izola')[0]['outOfSeason'], {'from': '2026-07-06', 'to': '2026-08-27'})
+        self.assertEqual(found['Zlatoperka:izola'], {'from': '2026-07-06', 'to': '2026-08-27'})
+        # A pier hidden for having nothing to show is still found (with a date only once its season is known); an
+        # empty bus stop stays out.
+        self.assertIsNone(found['Zlatoperka:piran'])
+        self.assertNotIn('IJPP:empty', found)

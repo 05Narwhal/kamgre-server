@@ -1079,7 +1079,7 @@ def ranked_stations(q: str, limit: int) -> list[tuple[int, dict]]:
     if not names.fold(q.strip()):
         return []
     from . import stopservice
-    markers = stopservice.markers()  # without stops that have no trip in the next days
+    markers = stopservice.searchable()  # without stops that have no trip in the next days, piers out of season apart
     value = stops.get().value  # the snapshot markers() read
     site_of, site_names = value.get('siteOf') or {}, value.get('siteNames') or {}
     beyond = value.get('abroad') or {}
@@ -1131,6 +1131,7 @@ def ranked_stations(q: str, limit: int) -> list[tuple[int, dict]]:
         places.append({
             'id': head['id'], 'name': name, 'kind': 'station', 'stopId': head['id'],
             'modes': sorted({m for s in c for m in s.get('modes', [])}), **({'vehicle': head['vehicle']} if head.get('vehicle') else {}),
+            **({'outOfSeason': head['outOfSeason']} if head.get('outOfSeason') else {}),
             'latitude': round(sum(s['latitude'] for s in c) / len(c), 6),
             'longitude': round(sum(s['longitude'] for s in c) / len(c), 6),
             '_rank': (match, needle not in folded, not asked, not any(n.startswith(needle) for n in folded), not rail, -len(c), len(name)),

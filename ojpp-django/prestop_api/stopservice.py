@@ -14,7 +14,7 @@ stop_overrides.csv never are. Abroad, railway stations are hidden too, and the l
 """
 import json
 import time
-from datetime import timedelta
+from datetime import date, timedelta
 from typing import Optional
 
 from . import abroad, onward, sources, stopfix, supplement, trips
@@ -143,10 +143,28 @@ def hidden() -> frozenset:
     return _memo['ids']
 
 
+def _noted(listed: list[dict]) -> list[dict]:
+    """A pier or cable station out of season says so (`outOfSeason`, other_lines.py)."""
+    if not any(m.get('vehicle') for m in listed):
+        return listed
+    from . import other_lines
+    idle = other_lines.idle(date.today())[1]
+    return [{**m, 'outOfSeason': idle[m['id']]} if m.get('vehicle') and m['id'] in idle else m for m in listed]
+
+
+def searchable() -> list[dict]:
+    """What search looks through: the map's markers, and the piers and cable stations that are off the map because
+    their season is over, which say so (whether or not the check for empty stops has run yet)."""
+    gone, shown = hidden(), markers()
+    if gone:
+        shown = shown + [m for m in sources.stops.get().value['list'] if m['id'] in gone and m.get('vehicle')]
+    return _noted(shown)
+
+
 def markers(held: Optional[str] = None) -> list[dict]:
     """The map's stop markers without the empty ones; with `held`, only the marker holding that stop, empty or not."""
     listed = sources.stops.get().value['list']
     if held:
-        return [m for m in listed if held in members(m)]
+        return _noted([m for m in listed if held in members(m)])
     gone = hidden()
     return [m for m in listed if m['id'] not in gone] if gone else listed

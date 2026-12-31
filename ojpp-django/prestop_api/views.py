@@ -24,7 +24,7 @@ from django.views.decorators.http import require_GET, require_POST
 from . import journeys as planner
 from . import places as place_search
 from .citytt import watch
-from . import citynet, citytt, city_feeds, coverage, geometry, gps_habit, mapping, maplinks, names, operator_notices, platforms, searchindex, sources, stopservice, supplement, sz_list, trips, turnaround, variants, warm
+from . import citynet, citytt, city_feeds, coverage, geometry, gps_habit, mapping, maplinks, names, operator_notices, other_lines, platforms, searchindex, sources, stopservice, supplement, sz_list, trips, turnaround, variants, warm
 from . import operators as companies
 from . import traffic
 from .upstream import Cached, UpstreamError, otp, otp_outage
@@ -822,6 +822,7 @@ def statistics_routes(request):
     since = date.today() - timedelta(days=30)
     measured = set(TripDelay.objects.filter(service_date__gte=since).values_list('route_id', flat=True).distinct())
     items = []
+    idle = other_lines.idle(date.today())[0]
     groups = variants.table()  # contract 4: groupId and via
     trains, listed = variants.runs(), sources.routes.get().value
     # A foreign feed's leg of a train is not a line of its own here (statistics are Slovenia's): it is named on the
@@ -845,6 +846,7 @@ def statistics_routes(request):
                 'mode': mapping.mode_of(r.get('mode')), 'origin': origin, 'destination': destination,
                 'directions': mapping.route_directions(r), 'qualities': ['observed'], **mapping.city_of(r), **mapping.vehicle_field(r),
                 **({'season': r['season']} if r.get('season') else {}),
+                **({'outOfSeason': idle[r['gtfsId']]} if r['gtfsId'] in idle else {}),
                 **({'legIds': sorted(legs[r['gtfsId']])} if r['gtfsId'] in legs else {}),
                 **groups.get(r['gtfsId'], variants.of(r['gtfsId']))}
         # A train is also found by the name a foreign feed gives its stretch abroad ("IR 39" is MV 39).
@@ -1107,6 +1109,7 @@ def line_detail(request, route_id):
         runs = _replaced_runs(patterns, date.fromisoformat(line['serviceDate']))
         if runs is not None:
             extra['replacedRuns'] = runs
+    extra.update(other_lines.line_extra(line, date.today()))
     return envelope({**line, **grouped, 'patterns': patterns, **extra}, 'scheduled', used=['otp:timetables'])
 
 
@@ -1300,6 +1303,15 @@ def _day_param_named(request, name: str):
         return date.fromisoformat(raw)
     except ValueError:
         raise ApiError(422, 'INVALID_DATE', f'{name} must be YYYY-MM-DD')
+
+
+@require_GET
+@api
+def other_lines_view(request):
+    """The coast boat, the funicular, the cable car and the car train, for the map (other_lines.py)."""
+    response = envelope(other_lines.map_lines(date.today()), 'scheduled', used=['otp:timetables'])
+    response['Cache-Control'] = 'public, max-age=1800'
+    return response
 
 
 @require_GET
