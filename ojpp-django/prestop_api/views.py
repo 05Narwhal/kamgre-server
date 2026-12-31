@@ -667,7 +667,8 @@ def weather(request):
     status = 'live' if items else 'unavailable'
     source = {'id': 'arso:weather', 'name': 'ARSO', 'status': status, 'updatedAt': updated, 'capabilities': ['weather']}
     response = envelope(data, status, source_updated=updated, srcs=[source])
-    response['Cache-Control'] = 'public, max-age=300'
+    # An empty list is never kept: the first reading of ARSO's file may be under way right now.
+    response['Cache-Control'] = 'public, max-age=300' if items else 'no-store'
     return response
 
 

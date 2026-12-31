@@ -113,3 +113,8 @@ class StationsTests(SimpleTestCase):
         [only] = body['data']
         self.assertEqual((only['kind'], only['strength'], only['temperature'], only['time']), ('rain', 1, 6.3, '2026-12-31T01:40:00Z'))
         self.assertNotIn('at', only)
+
+    def test_an_empty_list_is_never_kept_by_a_browser_or_the_edge(self):
+        with mock.patch.object(weather, 'stations', return_value=[]):
+            response = self.client.get('/api/v1/weather')
+        self.assertEqual((response.json()['data'], response['Cache-Control']), ([], 'no-store'))
