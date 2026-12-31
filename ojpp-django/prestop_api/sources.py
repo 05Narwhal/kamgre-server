@@ -1092,7 +1092,9 @@ def ranked_stations(q: str, limit: int) -> list[tuple[int, dict]]:
     quality: dict[str, int] = {}        # railway stations' matches
     for s in markers:
         # A stop abroad is also found by the Slovenian name of its place ("Beljak" for Villach, abroad.PLACES).
-        matches = [query.match(n, rail='rail' in s['modes']) for n in (s['name'], abroad.place(s['name']) if s['id'] in beyond else None) if n]
+        # A lift's station is found by its former name and its line's too (supplement.other_names).
+        also = supplement.other_names(s['id']) if s.get('vehicle') else []
+        matches = [query.match(n, rail='rail' in s['modes']) for n in (s['name'], abroad.place(s['name']) if s['id'] in beyond else None, *also) if n]
         best = min((m for m in matches if m is not None), default=None)
         name = query.known.get(s['name']) or names.fold(s['name'])
         if 'rail' in s['modes'] and not s.get('vehicle'):
@@ -1125,6 +1127,8 @@ def ranked_stations(q: str, limit: int) -> list[tuple[int, dict]]:
         folded = [names.fold(n) for n in (name, *(s['name'] for s in c))]
         if head['id'] in beyond:
             folded.append(names.fold(abroad.place(head['name'])))
+        if head.get('vehicle'):
+            folded += [names.fold(n) for s in c for n in supplement.other_names(s['id'])]
         rail = 'rail' in head['modes'] and not head.get('vehicle')
         asked = (query.kind == 'rail' and rail) or \
             (query.kind == 'bus' and any(stopgroups.BUS_STATION_WORDS.search(n) for n in folded))

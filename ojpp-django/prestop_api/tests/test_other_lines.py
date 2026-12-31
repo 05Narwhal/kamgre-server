@@ -6,7 +6,7 @@ from unittest import mock
 
 from django.test import SimpleTestCase, TestCase, override_settings
 
-from prestop_api import city_journeys, gps_habit, journeys, lift_journeys, mapping, other_lines, pricing, stopgroups, stopservice, supplement, trainlive, trips
+from prestop_api import city_journeys, gps_habit, journeys, lift_journeys, mapping, other_lines, names, pricing, sources, stopgroups, stopservice, supplement, trainlive, trips
 from prestop_api.roads import repair_in_bays
 
 NAMES = ('Zlatoperka', 'GradVzpenjaca', 'PohorskaVzpenjaca')
@@ -58,23 +58,57 @@ class OtherLines(SimpleTestCase):
         # Its stops are served (they stay on the map and in search), though no trip calls there.
         self.assertLessEqual({'GradVzpenjaca:spodnja', 'GradVzpenjaca:zgornja'}, supplement.running_stops([date(2027, 2, 1)]))
 
-    def test_the_cable_car_on_the_hour_not_mondays_at_eight_or_six_later_on_thursdays(self):
+    def test_the_cable_car_on_the_hour_not_mondays_at_eight_or_six(self):
         hours = lambda day: [clock(r) for r in board('PohorskaVzpenjaca:spodnja', day, 3)]
         monday = hours(date(2026, 12, 28))
         self.assertEqual((monday[0], monday[-1], len(monday), {'08:00', '18:00'} & set(monday)), ('07:00', '21:00', 13, set()))
-        self.assertLessEqual({'08:00', '18:00'}, set(hours(date(2026, 12, 29))))
-        thursday = hours(date(2026, 12, 31))
-        self.assertEqual((thursday[-3:], len(thursday)), (['00:00', '01:00', '02:00'], 20))
-        # The operator's calendar ends with 2026: no hour of 2027 is made up.
-        self.assertEqual(hours(date(2027, 1, 4)), [])
-        self.assertEqual(supplement.routes()['PohorskaVzpenjaca:cablecar']['season'], {'from': '2026-01-01', 'to': '2026-12-31'})
+        self.assertEqual((len(hours(date(2026, 12, 29))), hours(date(2026, 12, 29))[-1]), (15, '21:00'))
+        # No later rides on an ordinary Thursday: the page's "Thu 07:00-02:00" was the night into 2027 alone.
+        self.assertEqual((hours(date(2026, 12, 24))[-1], hours(date(2027, 1, 7))[-1]), ('21:00', '21:00'))
+
+    def test_the_night_into_2027_runs_up_to_midnight_and_down_to_two(self):
+        day = date(2026, 12, 31)
+        self.assertEqual([clock(r) for r in board('PohorskaVzpenjaca:spodnja', day, 21)], ['21:00', '22:00', '23:00', '00:00'])
+        self.assertEqual([clock(r) for r in board('PohorskaVzpenjaca:zgornja', day, 21)], ['21:00', '22:00', '23:00', '00:00', '01:00', '02:00'])
+
+    def test_2027_has_the_regular_hours_and_says_so_and_health_asks_for_the_calendar_after_january(self):
+        self.assertEqual(len(board('PohorskaVzpenjaca:spodnja', date(2027, 7, 6), 3)), 15)
+        self.assertEqual(board('PohorskaVzpenjaca:spodnja', date(2028, 1, 4), 3), [])
+        stations = ['PohorskaVzpenjaca:spodnja']
+        self.assertEqual([supplement.regular_stop(stations, d) for d in (date(2026, 12, 31), date(2027, 1, 1), date(2027, 12, 31), date(2028, 1, 1))],
+                         [None, 2027, 2027, None])
+        self.assertIsNone(supplement.regular_stop(['GradVzpenjaca:spodnja', 'IJPP:1'], date(2027, 1, 1)))
+        extra = lambda day: other_lines.line_extra({'id': 'PohorskaVzpenjaca:cablecar', 'vehicle': 'cableCar'}, date(2027, 1, 1), day)
+        self.assertEqual((extra(date(2027, 1, 2)).get('regularHours'), extra(date(2026, 12, 31)).get('regularHours')), (2027, None))
+        health = lambda day: [(h['id'], h['status']) for h in other_lines.health(day)]
+        self.assertEqual(health(date(2027, 1, 31)), [('city-timetables:PohorskaVzpenjaca', 'live')])
+        self.assertEqual(health(date(2027, 2, 1)), [('city-timetables:PohorskaVzpenjaca', 'stale')])
+
+    def test_a_lifts_station_is_found_by_its_former_name_and_its_lines(self):
+        self.assertEqual(supplement.other_names('GradVzpenjaca:spodnja'), ['Vzpenjača Krekov trg', 'Vzpenjača na Ljubljanski grad'])
+        self.assertEqual(supplement.other_names('PohorskaVzpenjaca:zgornja'), ['Pohorska vzpenjača, zgornja postaja', 'Pohorska vzpenjača'])
+        self.assertEqual(supplement.other_names('IJPP:1'), [])
+        self.assertEqual({(r['shortName'], r['longName']) for rid, r in supplement.routes().items() if 'Vzpenjaca' in rid},
+                         {('GRAD', 'Vzpenjača na Ljubljanski grad'), ('POH', 'Pohorska vzpenjača')})
+
+    def test_the_search_finds_both_lifts_by_old_and_new_names(self):
+        markers = mapping.build_stops(supplement.stops())
+        with mock.patch.object(stopservice, 'searchable', return_value=markers), mock.patch.object(sources.stops, 'get', return_value=mock.Mock(value={})), \
+                mock.patch.object(sources, 'vocabulary', return_value=names.Vocabulary([m['name'] for m in markers])):
+            found = lambda q: {s['id'] for _, s in sources.ranked_stations(q, 10)}
+            funicular = {'GradVzpenjaca:spodnja', 'GradVzpenjaca:zgornja'}
+            self.assertEqual(found('vzpenjača krekov trg'), {'GradVzpenjaca:spodnja'})
+            self.assertEqual(found('ljubljanski grad'), funicular)
+            self.assertEqual(found('pohorska vzpenjača'), {'PohorskaVzpenjaca:spodnja', 'PohorskaVzpenjaca:zgornja'})
+            self.assertLessEqual(funicular, found('vzpenjača'))
+            self.assertEqual(len(found('spodnja postaja')), 2)
 
     def test_after_the_season_its_stops_leave_the_map_but_a_railway_station_stays(self):
         stops = mapping.build_stops(supplement.stops() + [{'gtfsId': 'IJPP:3', 'name': 'Podbrdo', 'lat': 46.2, 'lon': 13.97, 'routes': [{'gtfsId': 'IJPP:r', 'mode': 'RAIL'}]}])
         ids = {s['id'] for s in stops}
-        unserved = ids - supplement.running_stops([date(2027, 1, 4)])
+        unserved = ids - supplement.running_stops([date(2028, 1, 4)])
         self.assertEqual(stopservice.empty_markers(stops, unserved, set()),
-                         {i for i in ids if i.startswith(('Zlatoperka:', 'PohorskaVzpenjaca:'))})
+                         {i for i in ids if i.startswith(('Zlatoperka:', 'PohorskaVzpenjaca:', 'GradVzpenjaca:'))})
 
     def test_a_boat_arriving_at_the_loops_own_pier_names_where_it_came_from(self):
         arrivals = [(clock(r), r['destination']) for r in board('Zlatoperka:izola', MONDAY, kind='arrival')]
@@ -84,7 +118,7 @@ class OtherLines(SimpleTestCase):
     def test_a_boat_and_a_cable_are_drawn_as_their_own_shapes_never_matched(self):
         with mock.patch('prestop_api.roads.repair_in_bays', wraps=repair_in_bays) as roads, \
                 mock.patch('prestop_api.railtrack.along') as rails:
-            for name, route, day in (('Zlatoperka', 'boat', MONDAY), ('PohorskaVzpenjaca', 'cablecar', date(2026, 12, 28)),
+            for name, route, day in (('Zlatoperka', 'boat', MONDAY), ('PohorskaVzpenjaca', 'cablecar', date(2027, 1, 4)),
                                      ('GradVzpenjaca', 'funicular', date(2027, 1, 4))):
                 line, complete = trips.build_line(supplement.otp_route(f'{name}:{route}', day), day)
                 self.assertTrue(complete)
@@ -308,9 +342,9 @@ class Planned(TestCase):
         self.assertGreater(len(leg['geometry']), 2)
 
     def test_from_far_away_the_funicular_is_added_to_otps_way_to_krekov_trg(self):
-        answer = [self.walk(BEZIGRAD, ('Vzpenjača Krekov trg', 46.050136, 14.509685), '2027-07-05T12:00:00+02:00', 15)]
+        answer = [self.walk(BEZIGRAD, ('Spodnja postaja', 46.050136, 14.509685), '2027-07-05T12:00:00+02:00', 15)]
         data = self.lifts(asked(BEZIGRAD, CASTLE, '2027-07-05T12:00:00+02:00'), answer)
-        self.assertEqual(ridden(data), [[('funicular', 'Vzpenjača Krekov trg', 'Vzpenjača Ljubljanski grad', '12:19', '12:20')]])
+        self.assertEqual(ridden(data), [[('funicular', 'Spodnja postaja', 'Zgornja postaja', '12:19', '12:20')]])
         self.assertEqual((len(self.queries), self.queries[0]['destination']['location']['coordinate']),
                          (1, {'latitude': 46.050136, 'longitude': 14.509685}))
         legs = data['planConnection']['edges'][0]['node']['legs']
@@ -331,7 +365,7 @@ class Planned(TestCase):
 
     def test_down_from_the_castle_and_arriving_by_a_time(self):
         down = self.lifts(asked(CASTLE, ('Vodnikov trg', 46.0509, 14.5085), '2027-07-05T12:00:00+02:00'))
-        self.assertEqual(ridden(down)[0][0][:3], ('funicular', 'Vzpenjača Ljubljanski grad', 'Vzpenjača Krekov trg'))
+        self.assertEqual(ridden(down)[0][0][:3], ('funicular', 'Zgornja postaja', 'Spodnja postaja'))
         by = self.lifts(asked(('Vodnikov trg', 46.0509, 14.5085), CASTLE, '2027-07-05T12:00:00+02:00', 'arriveBy'))
         legs = by['planConnection']['edges'][0]['node']['legs']
         self.assertLessEqual(stamp(legs[-1]['end']['scheduledTime']), stamp('2027-07-05T12:00:00+02:00'))
@@ -349,8 +383,8 @@ class Planned(TestCase):
         below = ('Radvanje', 46.5343, 15.6003)
         for when, leaves in (('2026-12-28T07:30:00+01:00', '09:00'), ('2026-12-29T07:30:00+01:00', '08:00')):  # no Monday 8:00
             self.assertEqual(ridden(self.lifts(asked(below, POHORJE, when)))[0][0][3], leaves)
-        self.assertEqual(ridden(self.lifts(asked(below, POHORJE, '2027-01-04T07:30:00+01:00'))), [])
-        answer = [self.walk(MARIBOR, ('Pohorska vzpenjača, spodnja postaja', 46.532902, 15.599211), '2026-12-29T09:00:00+01:00', 30)]
+        self.assertEqual(ridden(self.lifts(asked(below, POHORJE, '2028-01-03T07:30:00+01:00'))), [])
+        answer = [self.walk(MARIBOR, ('Spodnja postaja', 46.532902, 15.599211), '2026-12-29T09:00:00+01:00', 30)]
         data = self.lifts(asked(MARIBOR, POHORJE, '2026-12-29T09:00:00+01:00'), answer)
         self.assertEqual(ridden(data)[0][0][3:], ('10:00', '10:07'))
 
@@ -369,7 +403,7 @@ class OnTheMapAndOutOfSeason(SimpleTestCase):
         drawn = lambda day: [l['vehicle'] for l in other_lines.map_lines(day)]
         self.assertEqual(sorted(drawn(MONDAY)), ['carTrain', 'ferry'])  # the cables' calendars start in December 2026
         self.assertEqual(sorted(drawn(date(2026, 12, 31))), ['cableCar', 'carTrain', 'funicular'])
-        self.assertEqual(sorted(drawn(date(2027, 1, 4))), ['carTrain', 'funicular'])
+        self.assertEqual(sorted(drawn(date(2028, 1, 4))), ['carTrain'])
 
     def test_a_stretch_the_boat_sails_twice_is_drawn_once(self):
         boat = next(l for l in other_lines.map_lines(MONDAY) if l['vehicle'] == 'ferry')
@@ -381,8 +415,7 @@ class OnTheMapAndOutOfSeason(SimpleTestCase):
 
     def test_out_of_season_says_when_it_ran_and_never_a_new_date(self):
         routes, stops = other_lines.idle(date(2027, 1, 4))
-        self.assertEqual(routes, {'Zlatoperka:boat': {'from': '2026-07-06', 'to': '2026-08-27'},
-                                  'PohorskaVzpenjaca:cablecar': {'from': '2026-01-01', 'to': '2026-12-31'}})
+        self.assertEqual(routes, {'Zlatoperka:boat': {'from': '2026-07-06', 'to': '2026-08-27'}})
         self.assertEqual(stops['Zlatoperka:ankaran'], {'from': '2026-07-06', 'to': '2026-08-27'})
         self.assertNotIn('GradVzpenjaca:spodnja', stops)
 

@@ -157,6 +157,12 @@ The car train is not here: the national feed has it as its `AVT` trains (`mappin
 Columns and files GTFS lacks: `approximate` in `stops.txt` (the exact berth is not confirmed), `season.txt`
 (route_id, start_date, end_date) for a line that does not run all year, `stop_headsign` for where a boat goes from
 each call. `frequencies.txt` marks a line run on demand: its trips are opening hours, shown as such, never departures.
+`former_name` in `stops.txt` is what a station was called before: the search still finds it by that. `regular.txt`
+(route_id, start_date, end_date, remind_after) marks days that only have the line's regular hours, because their
+calendar is not published: the app says so, and /health `city-timetables:<feed>` turns stale after `remind_after`.
+
+The two lifts' short names are `GRAD` and `POH`, their stations "Spodnja postaja" and "Zgornja postaja" (the app
+says which lift under the name, by the stop's id, and says them in English itself: `src/lib/lift-stations.ts`).
 
 ### Zlatoperka (coast boat)
 
@@ -185,12 +191,16 @@ each call. `frequencies.txt` marks a line run on demand: its trips are opening h
 - Source, read 2026-12-31: the operator's calendar for 1. 1. to 31. 12. 2026
   (<https://www.visitpohorje.si/wp-content/uploads/2026/03/Koledar-delovanja-KKZ-2026_web-2.pdf>) and its pages
   <https://www.visitpohorje.si/obratovalni-casi/> and <https://www.visitpohorje.si/en/cable-car/operating-cable-car/>.
-- Every full hour 7:00–21:00, Thursdays to 2:00. No ride at 8:00 on Mondays, nor at 18:00 while the ski resort runs
-  (each web page names only one of the two; the calendar's note has both).
-- **The calendar ends on 31. 12. 2026 and 2027 is not published: nothing runs until it is typed in** (`calendar.txt`,
-  `season.txt`). Marprom dated 2026's on 31. 12. 2025, so read the pages again early in January.
-- Only December 2026 is in `calendar.txt` (the earlier months are past and had inspection stops of their own). The new
-  year's `calendar_dates.txt` needs its inspection days. Non-stop running for skiers and bikers is not modelled.
+- Every full hour 7:00–21:00. No ride at 8:00 on Mondays, nor at 18:00 while the ski resort runs (each web page names
+  only one of the two; the calendar's note has both).
+- The night into 2027 (the pages' note, read again 2026-12-31): non-stop to 1:00 and one more ride at 2:00, uphill only
+  until midnight (`calendar_dates.txt`, services `nye` and `nyedown`). The English page's "Thu: 07:00 – 02:00" in its
+  weekly table was that Thursday, not a weekly rule: there are no later Thursdays.
+- **No 2027 calendar was published on 31. 12. 2026**, so the regular hours above are carried through 2027 (`calendar.txt`,
+  `season.txt`), both Monday rides left out all year, and marked by `regular.txt` (/health stale from 1. 2. 2027).
+  Marprom dated 2026's on 31. 12. 2025: read the pages again early in January. With a calendar: type it in, with its
+  inspection days in `calendar_dates.txt`, and delete `regular.txt`. Non-stop running for skiers and bikers is not
+  modelled.
 - The ride takes 7 minutes and the way are OpenStreetMap way 45955187 (`aerialway:duration`).
 
 ### IJPP: EN 1276, 1277 and IC 371 (ÖBB), beside HŽPP's trains

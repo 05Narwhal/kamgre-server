@@ -159,6 +159,11 @@ def parse(feed: str, data: bytes) -> dict:
         except (KeyError, ValueError):
             continue
     seasons = {q(r['route_id']): {'from': _iso(r['start_date']), 'to': _iso(r['end_date'])} for r in _rows(z, 'season.txt') if r.get('route_id')}
+    # Columns and files GTFS lacks: what a stop was called before (the search still finds it), and the days whose times
+    # are the line's regular hours, carried on while the operator has published no calendar for them.
+    former = {q(s['stop_id']): s['former_name'].strip() for s in _rows(z, 'stops.txt') if (s.get('former_name') or '').strip()}
+    regular = {q(r['route_id']): {'from': _iso(r['start_date']), 'to': _iso(r['end_date']), 'remindAfter': _iso(r['remind_after'])}
+               for r in _rows(z, 'regular.txt') if r.get('route_id')}
     routes = {}
     for r in _rows(z, 'routes.txt'):
         name = short_name(r.get('route_short_name') or '', r.get('route_long_name') or '')
@@ -219,7 +224,7 @@ def parse(feed: str, data: bytes) -> dict:
     replaces = {q(r['route_id']): (r.get('mode') or 'replace').strip() for r in _rows(z, 'replaces.txt') if r.get('route_id')}
     fills = {q(r['route_id']) for r in _rows(z, 'fills.txt') if r.get('route_id')}
     return {'feed': feed, 'routes': routes, 'trips': trips, 'frequent': frequent, 'stops': stops, 'shapes': shapes, 'calendar': calendar,
-            'exceptions': exceptions, **_index(trips, frequent), 'replaces': replaces, 'fills': fills}
+            'exceptions': exceptions, 'formerNames': former, 'regular': regular, **_index(trips, frequent), 'replaces': replaces, 'fills': fills}
 
 
 def _iso(day: str) -> str:
@@ -445,6 +450,35 @@ def runs(feed: dict, service_id: str, day: date) -> bool:
         return feed['exceptions'][(service_id, key)]
     cal = feed['calendar'].get(service_id)
     return bool(cal) and cal[0] <= key <= cal[1] and cal[2][day.weekday()]
+
+
+# ---------------------------------------------------------------- what GTFS cannot say
+
+def other_names(stop_id: str) -> list[str]:
+    """What else a boat's, funicular's or cable car's station is found by: its former name and its lines' names, for
+    "Spodnja postaja" says neither which lift it is. Empty for every other stop."""
+    for feed in _feeds().values():
+        rids = feed['stopRoutes'].get(stop_id)
+        if rids and any(feed['routes'][r].get('vehicle') for r in rids):
+            former = feed['formerNames'].get(stop_id)
+            return ([former] if former else []) + [feed['routes'][r]['longName'] for r in sorted(rids)]
+    return []
+
+
+def regular_hours(route_ids: Iterable[str], day: date) -> Optional[int]:
+    """The year of `day` when one of these lines only has its regular hours for it (no calendar published), else None."""
+    wanted, key = set(route_ids), day.isoformat()
+    for feed in _feeds().values():
+        for rid, span in feed['regular'].items():
+            if rid in wanted and span['from'] <= key <= span['to']:
+                return day.year
+    return None
+
+
+def regular_stop(stop_ids: Iterable[str], day: date) -> Optional[int]:
+    """regular_hours of the lines at these stops."""
+    ids = set(stop_ids)
+    return regular_hours({r for feed in _feeds().values() for s, rids in feed['stopRoutes'].items() if s in ids for r in rids}, day)
 
 
 # ---------------------------------------------------------------- OTP-shaped records

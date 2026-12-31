@@ -151,7 +151,14 @@ def _car_train_fares(stations: set[str]) -> dict:
     return {'rows': rows, 'sourceUrl': listed['sourceUrl'], 'checked': listed['checked']}
 
 
-def line_extra(line: dict, today: date) -> dict:
+def health(today: date) -> list[dict]:
+    """A /health source per line running on its regular hours: stale once its calendar is overdue, so it is read again."""
+    return [{'id': f'city-timetables:{feed["feed"]}', 'name': f'{route["longName"]} (regular hours, calendar not published)',
+             'status': 'live' if today.isoformat() <= span['remindAfter'] else 'stale', 'updatedAt': None, 'capabilities': ['boards']}
+            for feed, rid, route in _own() if (span := feed['regular'].get(rid))]
+
+
+def line_extra(line: dict, today: date, day: date | None = None) -> dict:
     """What a boat's, funicular's, cable car's or car train's line page adds to trips.load_line's answer, else {}."""
     if line.get('vehicle') == 'carTrain':
         fares = _car_train_fares({s['name'] for p in line.get('patterns') or [] for s in p.get('stops') or []})
@@ -167,6 +174,8 @@ def line_extra(line: dict, today: date) -> dict:
         extra['operatorUrl'] = route['agency']['url']
     if route['vehicle'] == 'ferry':
         extra['timetable'] = _timetable(feed, line['id'])
+    if year := supplement.regular_hours([line['id']], day or today):
+        extra['regularHours'] = year
     if span := idle(today)[0].get(line['id']):
         extra['outOfSeason'] = span
     return extra

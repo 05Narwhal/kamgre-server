@@ -144,6 +144,7 @@ def all_sources():
         *_gbfs_sources(),
         # City bus timetables built from the operators' pages on a PC (citytt): a failed build or one near its end.
         *citytt.health(datetime.now(supplement.LOCAL).date()),
+        *other_lines.health(datetime.now(supplement.LOCAL).date()),
     ]
 
 
@@ -533,10 +534,13 @@ def board(request, stop_id):
     status = 'live' if any(i['quality'] for i in items) else 'scheduled'
     # What leaves on demand (the funicular) is said as that day's opening hours, never as departures.
     frequent = []
+    poles = sources.board_poles(stop_id, request.GET.get('place') == '1')
+    day = at.astimezone(supplement.LOCAL).date()
     if kind == 'departure':
-        poles = sources.board_poles(stop_id, request.GET.get('place') == '1')
-        frequent = supplement.frequent(poles, at.astimezone(supplement.LOCAL).date())
+        frequent = supplement.frequent(poles, day)
     extra = {'frequent': [{**f, 'mode': mapping.mode_of(f['mode'])} for f in frequent]} if frequent else {}
+    if supplement.regular_stop(poles, day):
+        extra['regularHours'] = True  # the app takes the year from the day it asked for
     return envelope({'items': items, 'cursor': None, **extra}, status, used=['otp:timetables', 'gtfs-rt:trip-updates'], source_updated=mapping.iso(time.time()))
 
 
@@ -1113,7 +1117,7 @@ def line_detail(request, route_id):
             extra['replacedRuns'] = runs
         if not line.get('replacement'):  # to the train's real first and last station, as its trip page (K1)
             line, patterns = trips.whole_line(line, patterns, date.fromisoformat(line['serviceDate']))
-    extra.update(other_lines.line_extra(line, date.today()))
+    extra.update(other_lines.line_extra(line, date.today(), date.fromisoformat(line['serviceDate'])))
     return envelope({**line, **grouped, 'patterns': _dense(patterns), **extra}, 'scheduled', used=['otp:timetables'])
 
 

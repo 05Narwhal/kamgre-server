@@ -1,3 +1,3 @@
-stop_id,stop_name,stop_lat,stop_lon
-spodnja,Vzpenjača Krekov trg,46.050136,14.509685
-zgornja,Vzpenjača Ljubljanski grad,46.049272,14.509016
+stop_id,stop_name,stop_lat,stop_lon,former_name
+spodnja,Spodnja postaja,46.050136,14.509685,Vzpenjača Krekov trg
+zgornja,Zgornja postaja,46.049272,14.509016,Vzpenjača Ljubljanski grad

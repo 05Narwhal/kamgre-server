@@ -1,2 +1,2 @@
 route_id,agency_id,route_short_name,route_long_name,route_type,route_color
-cablecar,marprom,Pohorska vzpenjača,Maribor – Pohorje,6,9A5B1E
+cablecar,marprom,POH,Pohorska vzpenjača,6,9A5B1E
