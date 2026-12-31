@@ -681,7 +681,8 @@ def number_change(trip_id: Optional[str], service_day: int, stop_id: Optional[st
 
 def number_changes(run: dict, legs: Sequence[dict]) -> dict[str, dict]:
     """{stop id: {'from', 'to'}}: where `run`'s train goes on under another number (EN 415 after Dobova is EN 40237 and
-    EN 40465), or a part of it does (EN 414's coaches to Zürich leave Jesenice as EN 40414). `legs`: the train's other
+    EN 40465), or a part of it does (EN 414's coaches to Zürich leave Jesenice as EN 40414; then 'part' is true, as the
+    train also goes on under its own number). `legs`: the train's other
     legs (legs_of). Another category with the same number (S 4099, MV 4099) is no change."""
     head, tail = segments(run, legs)
     parts = [(t, a, b) for t, a, b in [*head, (run, 0, len(run['stops'])), *tail] if b - a > 0]
@@ -693,7 +694,8 @@ def number_changes(run: dict, legs: Sequence[dict]) -> dict[str, dict]:
         leaving = [after, *(t for t in legs if t['stops'][0]['gtfsId'] == stop and 0 <= t['scheduledDepartures'][0] - at <= MAX_GAP)]
         other = {_number(n): n for t in leaving if _number(n := _route_name(t['route'])) != number}
         if other:
-            out[stop] = {'from': name, 'to': ' / '.join(other[key] for key in sorted(other))}
+            part = any(_number(_route_name(t['route'])) == number for t in leaving)
+            out[stop] = {'from': name, 'to': ' / '.join(other[key] for key in sorted(other)), **({'part': True} if part else {})}
     return out
 
 

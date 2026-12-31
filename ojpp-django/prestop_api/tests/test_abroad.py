@@ -736,7 +736,8 @@ class BoardEndTests(SimpleTestCase):
         abroad.learn([*en415, *coaches, *en414])
         self.assertEqual(abroad.number_changes(en415[1], abroad.legs_of('EN 415', [*en415, *coaches])),
                          {'IJPP:1122782': {'from': 'EN 415', 'to': 'EN 40237 / EN 40465'}})
-        self.assertEqual(abroad.number_changes(en414[1], abroad.legs_of('EN 414', en414)), {'IJPP:1122836': {'from': 'EN 414', 'to': 'EN 40414'}})
+        # EN 414 itself goes on from Jesenice too, so only a part of it leaves as EN 40414.
+        self.assertEqual(abroad.number_changes(en414[1], abroad.legs_of('EN 414', en414)), {'IJPP:1122836': {'from': 'EN 414', 'to': 'EN 40414', 'part': True}})
         self.assertEqual(self.row(en415[1], 'Jesenice').get('numberChange'), None)
         self.assertEqual(self.row(en415[1], 'Dobova', 'arrival')['numberChange'], {'from': 'EN 415', 'to': 'EN 40237 / EN 40465'})
         self.assertEqual(self.row(coaches[0], 'Dobova')['numberChange'], {'from': 'EN 415', 'to': 'EN 40465'})
