@@ -42,9 +42,13 @@ class CountTests(SimpleTestCase):
         found = self.count(rows, {'t': ('bus', stops(NOON, NOON)), 'n': ('bus', stops(NOON)), 'u': ('bus', stops(None))})
         self.assertEqual(found, {'trains': {}, 'buses': {}})
 
-    def test_after_midnight_is_the_clocks_hour(self):
-        found = self.count([('t', 'LPP:lpp', {'1': 0})], {'t': ('bus', stops(24 * 3600 + 600))})
-        self.assertEqual(list(found['buses']), [0])
+    def test_a_call_after_midnight_is_not_counted_as_this_days(self):
+        found = self.count([('t', 'LPP:lpp', {'1': 0, '2': 0})], {'t': ('bus', stops(23 * 3600 + 600, 24 * 3600 + 600))})
+        self.assertEqual(list(found['buses']), [23])
+
+    def test_yesterday_is_counted_only_once_the_night_is_over(self):
+        self.assertEqual(usual.complete_from(datetime(2026, 3, 18, 0, 1, tzinfo=usual.LOCAL)), date(2026, 3, 17))
+        self.assertEqual(usual.complete_from(datetime(2026, 3, 18, 4, 0, tzinfo=usual.LOCAL)), date(2026, 3, 18))
 
 
 @override_settings(CACHES=LOCMEM)

@@ -1,11 +1,11 @@
 """A usual day's delays by the hour, for Reliability's dashed curve (GET /statistics/overview `usual`, KG5 R1).
 
-For every past day: how many trains and buses were how late in each hour of the clock, from TripDelay (the delay
+For every past day: how many trains and buses were how late in each hour of that day, from TripDelay (the delay
 reported at each stop) and TripStops (that stop's scheduled time). A vehicle counts once an hour, with its delay at the
 last stop it was scheduled at in that hour. A past day no longer changes, so its counts are reckoned once and kept in
 the cache, which the server's processes share: by the warmer (warm.tick), never by a request."""
 import time
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Optional
 from zoneinfo import ZoneInfo
 
@@ -54,9 +54,10 @@ def count_day(rows, stops_of: dict) -> dict:
         at_hour: dict[int, tuple[int, int]] = {}
         for position, stop_id, name, at in stops:
             delay = (delays or {}).get(str(position))
-            if at is None or not isinstance(delay, int) or abroad.is_abroad_stop(name, stop_id):
+            # A call after midnight is on the next weekday's clock: left out rather than counted as this day's.
+            if at is None or at >= 86400 or not isinstance(delay, int) or abroad.is_abroad_stop(name, stop_id):
                 continue
-            hour = at // 3600 % 24
+            hour = at // 3600
             if hour not in at_hour or at >= at_hour[hour][0]:
                 at_hour[hour] = (at, delay)
         for hour, (_, delay) in at_hour.items():
@@ -76,7 +77,13 @@ def build(day: date) -> dict:
 
 def _key(day: date) -> str:
     # The database's name: a test run shares the cache with the server beside it.
-    return f"usual:1:{connection.settings_dict['NAME']}:{day.isoformat()}"
+    return f"usual:2:{connection.settings_dict['NAME']}:{day.isoformat()}"
+
+
+def complete_from(now: datetime) -> date:
+    """The day `warm` counts back from at `now` (Ljubljana). Yesterday's last trips are on the way until the night is
+    over, and a day is counted once: before 04:00 yesterday is not yet asked."""
+    return (now - timedelta(hours=4)).date()
 
 
 def _past(today: date) -> list[date]:

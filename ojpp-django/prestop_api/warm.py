@@ -77,7 +77,7 @@ def tick(now: float):
         trains.warm_trends(scheduled.service_day(), now)
         buses.warm_trends(scheduled.service_day())
         from prestop_statistics import usual
-        usual.warm(scheduled.service_day())  # the database only, a few days a round, each once
+        usual.warm(usual.complete_from(datetime.now(usual.LOCAL)))  # the database only, a few days a round, each once
     except Exception as e:  # noqa: BLE001 - the database away: the caches below still get their turn
         logger.info('Train trends not warmed: %r', e)
     finally:
