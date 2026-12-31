@@ -1099,7 +1099,7 @@ def line_detail(request, route_id):
     line = without_ghosts(_with_final_delays(line))
     # Contract 4: the line's group, what sets it apart, and the other variants of the group.
     grouped = {**variants.of(line['id']), 'variants': variants.siblings(line['id'])}
-    patterns = _dense(line['patterns'])
+    patterns = line['patterns']
     extra = {}
     if line.get('mode') == 'rail' and line.get('vehicle') not in mapping.OWN_WAY:
         patterns = _one_way(line['id'], patterns)
@@ -1110,8 +1110,10 @@ def line_detail(request, route_id):
         runs = _replaced_runs(patterns, date.fromisoformat(line['serviceDate']))
         if runs is not None:
             extra['replacedRuns'] = runs
+        if not line.get('replacement'):  # to the train's real first and last station, as its trip page (K1)
+            line, patterns = trips.whole_line(line, patterns, date.fromisoformat(line['serviceDate']))
     extra.update(other_lines.line_extra(line, date.today()))
-    return envelope({**line, **grouped, 'patterns': patterns, **extra}, 'scheduled', used=['otp:timetables'])
+    return envelope({**line, **grouped, 'patterns': _dense(patterns), **extra}, 'scheduled', used=['otp:timetables'])
 
 
 def _is_ghost(trip: dict) -> bool:

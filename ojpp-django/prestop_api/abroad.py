@@ -239,6 +239,8 @@ def main_run(runs: Sequence[dict]) -> Optional[dict]:
 # Ljubljana, 27 Dec 2026). SŽ's is the train in Slovenia: the copy keeps only what SŽ's trips do not reach.
 
 SZ_AGENCY = 'IJPP:1161'
+# The rail companies of a run across a border, as riders know them (a number change names the new one's).
+OPERATORS = {SZ_AGENCY: 'SŽ', 'IJPP:INTL-OBB': 'ÖBB', 'IJPP:INTL-OEBB': 'ÖBB', 'IJPP:INTL-HZPP': 'HŽ', 'IJPP:INTL-MAV': 'MÁV', 'IJPP:INTL-DB': 'DB', 'IJPP:INTL-TRENITALIA': 'Trenitalia'}
 COPY_TIME = 30 * 60  # s: the furthest the copy's time at a station is from SŽ's (the foreign feeds are up to 15 min off)
 COPY_STATIONS = 2    # stations at SŽ's times that make a run a copy; a run that only goes on shares the border station
 EARLY = 3 * 3600     # SŽ files a train's minutes after midnight under the next day (see _running_through)
@@ -681,23 +683,38 @@ def number_change(trip_id: Optional[str], service_day: int, stop_id: Optional[st
     return found[2].get(stop_id) if found else None
 
 
+def operator_of(trip: dict) -> Optional[str]:
+    """The company of a timetable trip by the short name it goes under; None for one not listed (OPERATORS)."""
+    return OPERATORS.get(((trip.get('route') or {}).get('agency') or {}).get('gtfsId'))
+
+
+def _same_name(a: str, b: str) -> bool:
+    """One name for a train: the same number, and the same letters where both have them ('674' is 'RG 674')."""
+    (one, first), (other, second) = train_parts(a), train_parts(b)
+    return _number(a) == _number(b) and (not one or not other or one == other)
+
+
 def number_changes(run: dict, legs: Sequence[dict]) -> dict[str, dict]:
     """{stop id: {'from', 'to'}}: where `run`'s train goes on under another number (EN 415 after Dobova is EN 40237 and
-    EN 40465), or a part of it does (EN 414's coaches to Zürich leave Jesenice as EN 40414; then 'part' is true, as the
-    train also goes on under its own number). `legs`: the train's other
-    legs (legs_of). Another category with the same number (S 4099, MV 4099) is no change."""
+    EN 40465) or other letters (S 4099 after Šentilj is MV 4099), or a part of it does (EN 414's coaches to Zürich
+    leave Jesenice as EN 40414; then 'part' is true, as the train also goes on under its own number). 'operator': whose
+    the new one is, where that is one other company. `legs`: the train's other legs (legs_of)."""
     head, tail = segments(run, legs)
     parts = [(t, a, b) for t, a, b in [*head, (run, 0, len(run['stops'])), *tail] if b - a > 0]
     out: dict[str, dict] = {}
     for (before, _, end), (after, start, _) in zip(parts, parts[1:]):
         stop, at = after['stops'][start]['gtfsId'], before['scheduledArrivals'][end - 1]
         name = _route_name(before['route'])
-        number = _number(name)
         leaving = [after, *(t for t in legs if t['stops'][0]['gtfsId'] == stop and 0 <= t['scheduledDepartures'][0] - at <= MAX_GAP)]
-        other = {_number(n): n for t in leaving if _number(n := _route_name(t['route'])) != number}
+        other = {_number(n) or n: (n, t) for t in leaving if not _same_name(n := _route_name(t['route']), name)}
         if other:
-            part = any(_number(_route_name(t['route'])) == number for t in leaving)
-            out[stop] = {'from': name, 'to': ' / '.join(other[key] for key in sorted(other)), **({'part': True} if part else {})}
+            part = any(_same_name(_route_name(t['route']), name) for t in leaving)
+            new = [other[key] for key in sorted(other)]
+            companies = {operator_of(t) for _, t in new}
+            operator = companies.pop() if len(companies) == 1 else None  # named only when one company runs them all
+            out[stop] = {'from': name, 'to': ' / '.join(n for n, _ in new),
+                         **({'operator': operator} if operator and operator != operator_of(before) else {}),
+                         **({'part': True} if part else {})}
     return out
 
 

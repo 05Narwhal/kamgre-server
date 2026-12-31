@@ -425,6 +425,84 @@ class LineTests(SimpleTestCase):
         self.assertEqual([s['name'] for s in pattern['stops']], ['Jesenice', 'Dobova'])
 
 
+class WholeLineTests(SimpleTestCase):
+    """The line page of a train cut at the border (K1): the whole run, as its trip page."""
+
+    def setUp(self):
+        day = date(2027, 1, 4)
+        self.day = day
+        for table in (abroad._feed_ends, abroad._carriers, trips._whole._data):
+            patcher = mock.patch.dict(table, clear=True)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        for target, value in (("prestop_api.scheduled.service_day", day), ("prestop_api.scheduled._service_date", day)):
+            patcher = mock.patch(target, return_value=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def leg(self, trip_id, name, agency, *calls):
+        leg = _leg(trip_id, name, *calls)
+        leg["route"]["agency"] = {"gtfsId": agency}
+        return leg
+
+    def whole(self, legs, leg):
+        abroad.learn(legs)
+        stops = [{"stopId": s["gtfsId"], "name": s["name"], "latitude": s["lat"], "longitude": s["lon"], "distance": 0.0} for s in leg["stops"]]
+        line = {"id": leg["route"]["gtfsId"], "name": leg["route"]["shortName"], "operatorName": "ÖBB", "origin": "from", "destination": "to", "longName": "from – to"}
+        pattern = {"id": "p", "stops": stops, "geometry": [], "goesTo": "Šentilj", "headsign": "Šentilj", "departures": [{"tripId": leg["id"], "departure": "x"}]}
+        before = json.dumps([line, pattern], default=str)
+        with mock.patch("prestop_api.scheduled.loaded_trips", return_value=legs):
+            out = trips.whole_line(line, [pattern], self.day)
+        self.assertEqual(json.dumps([line, pattern], default=str), before)  # the cached line is not written into
+        return line, pattern, out
+
+    def test_a_leg_cut_at_the_border_runs_to_the_real_last_station(self):
+        graz = self.leg("IJPP:INTL-9", "S 4099", "IJPP:INTL-OBB", ("Graz Hauptbahnhof", 5), ("Šentilj", 60))
+        home = self.leg("IJPP:497158", "MV 4099", abroad.SZ_AGENCY, ("Šentilj", 61), ("Maribor", 71))
+        for leg in (graz, home):
+            _, _, (line, [pattern]) = self.whole([graz, home], leg)
+            self.assertEqual([s["name"] for s in pattern["stops"]], ["Graz Hauptbahnhof", "Šentilj", "Maribor"])
+            graz_stop, border, maribor = pattern["stops"]
+            self.assertEqual((graz_stop["abroad"], graz_stop["country"], "abroad" in maribor), (True, "AT", False))
+            self.assertEqual(border["numberChange"], {"from": "S 4099", "to": "MV 4099", "operator": "SŽ"})
+            self.assertEqual((pattern["headsign"], "goesTo" in pattern), ("Maribor", False))
+            self.assertEqual((line["origin"], line["destination"], line["longName"], line["operatorName"]),
+                             ("Gradec / Graz", "Maribor", "Gradec / Graz – Maribor", "ÖBB · SŽ"))
+            trips._whole._data.clear()
+
+    def test_a_train_that_ends_at_the_border_keeps_its_line(self):
+        short = self.leg("IJPP:INTL-7", "R 7352", "IJPP:INTL-HZPP", ("Zaprešić", 900), ("Ilirska Bistrica", 933))
+        line, pattern, (out, [listed]) = self.whole([short], short)
+        self.assertEqual((out, [t["name"] for t in listed["stops"]], listed["goesTo"]), (line, ["Zaprešić", "Ilirska Bistrica"], pattern["goesTo"]))
+        self.assertEqual([t.get("country") for t in listed["stops"]], ["HR", None])  # a stop abroad says so either way
+
+    def test_a_read_of_the_kept_run_does_not_keep_it_longer(self):
+        graz = self.leg("IJPP:INTL-9", "S 4099", "IJPP:INTL-OBB", ("Graz Hauptbahnhof", 5), ("Šentilj", 60))
+        home = self.leg("IJPP:497158", "MV 4099", abroad.SZ_AGENCY, ("Šentilj", 61), ("Maribor", 71))
+        with mock.patch("prestop_api.trips.time.time", return_value=1000.0):
+            self.whole([graz, home], graz)
+        kept = dict(trips._whole._data)
+        with mock.patch("prestop_api.trips.time.time", return_value=1100.0):
+            self.whole([graz, home], graz)
+        self.assertEqual({k: v[0] for k, v in trips._whole._data.items()}, {k: v[0] for k, v in kept.items()})
+
+    def test_the_new_company_is_named_only_when_one_runs_every_part(self):
+        def change(first, second):
+            run = self.leg("IJPP:1", "EN 415", abroad.SZ_AGENCY, ("Jesenice", 413), ("Dobova", 603))
+            parts = [self.leg("IJPP:INTL-y", "EN 40237", first, ("Dobova", 605), ("Zagreb Glavni kolodvor", 630)),
+                     self.leg("IJPP:INTL-z", "EN 40465", second, ("Dobova", 605), ("Zagreb Glavni kolodvor", 630))]
+            with mock.patch.dict(abroad._carriers, {"40237": "415", "40465": "415"}):
+                return abroad.number_changes(run, [run, *parts])[S["Dobova"]["gtfsId"]].get("operator")
+        self.assertEqual(change("IJPP:INTL-HZPP", "IJPP:INTL-HZPP"), "HŽ")
+        self.assertIsNone(change("IJPP:INTL-HZPP", "IJPP:INTL-OBB"))
+        self.assertEqual(change("IJPP:INTL-OEBB", "IJPP:INTL-OBB"), "ÖBB")  # our own added trains (data/gtfs/IJPP)
+
+    def test_a_category_the_feed_leaves_out_is_no_change(self):
+        run = _leg("IJPP:INTL-1", "480", ("Vinkovci", 900), ("Ilirska Bistrica", 1218))
+        home = _leg("IJPP:2", "MV 480", ("Ilirska Bistrica", 1220), ("Ljubljana", 1324))
+        self.assertEqual(abroad.number_changes(run, [run, home]), {})
+
+
 class OnTheMapTests(SimpleTestCase):
     """The map by the timetable: an international train is one vehicle; abroad it is drawn "scheduled" (KG2)."""
 
@@ -660,12 +738,13 @@ class BoardEndTests(SimpleTestCase):
         return row
 
     def test_graz_reads_maribor_and_maribor_reads_graz(self):
-        # S 4099: ÖBB's leg ends at Šentilj, SŽ's goes on as MV 4099. Another category, the same number.
+        # S 4099: ÖBB's leg ends at Šentilj, SŽ's goes on as MV 4099. Other letters are a change too (Julian).
         graz = _leg('IJPP:INTL-9', 'S 4099', ('Graz Hauptbahnhof', 5), ('Šentilj', 60))
         home = _leg('IJPP:497158', 'MV 4099', ('Šentilj', 61), ('Maribor', 71))
         abroad.learn([graz, home])
         row = self.row(graz, 'Graz Hauptbahnhof')
         self.assertEqual((row['destination'], row.get('destinationCountry'), row.get('numberChange')), ('Maribor', None, None))
+        self.assertEqual(self.row(graz, 'Šentilj', 'arrival')['numberChange'], {'from': 'S 4099', 'to': 'MV 4099'})
         back = self.row(home, 'Maribor', 'arrival')
         self.assertEqual((back['destination'], back['destinationCountry']), ('Gradec / Graz', 'AT'))
         static = {'routeName': 'S 4099', 'id': graz['id'], 'destination': 'Šentilj'}

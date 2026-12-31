@@ -616,6 +616,93 @@ def _named(row: dict) -> str:
 
 # ---------------------------------------------------------------- lines
 
+_whole = _Store(120, 500)
+
+
+def whole_line(line: dict, patterns: list[dict], day: date) -> tuple[dict, list[dict]]:
+    """A train's line over its whole run, as its trips are shown (whole_trip): a pattern the feed cuts at a border gets
+    the other legs' stops, with `numberChange`, drawn along them; the line's ends, name and companies follow. Every stop
+    abroad says so (`abroad`, `country`). A train that stays as listed, or whose run is not loaded, keeps its stops.
+    Neither argument is changed; the departures stay those of the line's own stretch. Reads the timetables in memory
+    only (the line view has just waited for the day's, for its replaced runs)."""
+    patterns = [{**p, 'stops': [{**s, **_marks(s.get('name'), s.get('stopId'))} for s in p['stops']]} for p in patterns]
+    if not abroad.crosses(line.get('name')):
+        return line, patterns
+    out, companies, first = [], [], None
+    for pattern in patterns:
+        key = (line['id'], day, pattern['id'], tuple(s['stopId'] for s in pattern['stops']))
+        found = _whole.get(key)
+        if not found and (found := _whole_pattern(line, pattern, day)):
+            _whole.put(key, found)  # only what was just joined: a hit must not renew it
+        if not found:  # never kept: right after a restart it would hold the border station
+            out.append(pattern)
+            continue
+        whole, names = found
+        out.append({**{k: v for k, v in pattern.items() if k != 'goesTo'}, **whole})
+        if first is None:
+            first, companies = whole, names
+    if first is None:
+        return line, patterns
+    origin, destination = (abroad.end_text(s['name'], s['stopId']) or s['name'] for s in (first['stops'][0], first['stops'][-1]))
+    return {**line, 'origin': origin, 'destination': destination, 'longName': f'{origin} – {destination}',
+            **({'operatorName': ' · '.join(companies)} if len(companies) > 1 else {})}, out
+
+
+def _whole_pattern(line: dict, pattern: dict, day: date) -> Optional[tuple[dict, list[str]]]:
+    """(the fields of `pattern` that the whole run changes, its companies in running order), by one of its trips of
+    `day`, or another of the route's that runs that day; None when none goes further than the pattern does (a train
+    that does not run on `day` keeps its stops: none are guessed)."""
+    from . import scheduled
+    ids = [d['tripId'] for d in pattern.get('departures') or [] if d.get('routeId', line['id']) == line['id']]
+    ids += [t['id'] for t in scheduled.loaded_trips(day) if t['route'].get('gtfsId') == line['id']]
+    for trip_id in dict.fromkeys(ids):
+        legs, run = _run_of(line['name'], abroad.sz_trip(trip_id, day) or trip_id, day)
+        head, tail = abroad.segments(run, legs) if run else ([], [])
+        if not head and not tail:
+            continue
+        parts = [*head, (run, 0, len(run['stops'])), *tail]
+        stops: list[tuple[dict, list[str]]] = []  # (stop, its ids: two legs may know a shared station by two)
+        for trip, a, b in parts:
+            for i, stop in enumerate(trip['stops'][a:b]):
+                if stops and not i:
+                    stops[-1][1].append(stop['gtfsId'])
+                else:
+                    stops.append((stop, [stop['gtfsId']]))
+        if len(stops) <= len(pattern['stops']) or not _calls_at(stops, pattern['stops']):
+            continue
+        shape, distances = _drawn(parts, time.monotonic() + ROAD_WAIT)
+        own = {s['stopId']: s for s in pattern['stops']}
+        changes = abroad.number_changes(run, legs)
+        listed = []
+        for (stop, names), distance in zip(stops, distances):
+            entry = next((own[i] for i in names if i in own), None)
+            if entry is None:
+                [placed] = _corrected([stop])
+                entry = {'stopId': stop['gtfsId'], 'name': stopfix.renamed(stop['gtfsId'], stop.get('name') or stop['gtfsId']),
+                         'latitude': round(placed['lat'], 6), 'longitude': round(placed['lon'], 6)}
+            change = next((changes[i] for i in names if i in changes), None)
+            listed.append({**entry, 'distance': distance, **_marks(stop.get('name'), stop['gtfsId']), **({'numberChange': change} if change else {})})
+        goes = abroad.end_text(listed[-1]['name'], listed[-1]['stopId'])
+        companies = list(dict.fromkeys(abroad.operator_of(trip) for trip, _, _ in parts))
+        return ({'stops': listed, 'geometry': shape, 'length': round(cumulative(shape)[-1], 1) if len(shape) > 1 else 0.0,
+                 'headsign': goes or listed[-1]['name'], **({'goesTo': goes} if goes else {})},
+                [c for c in companies if c] if all(companies) else [])
+    return None
+
+
+def _marks(name: Optional[str], stop_id: Optional[str]) -> dict:
+    """What a line's stop abroad says about itself; {} for one in Slovenia."""
+    if not abroad.is_abroad_stop(name, stop_id):
+        return {}
+    country = abroad.country_of(name, stop_id)
+    return {'abroad': True, **({'country': country} if country else {})}
+
+
+def _calls_at(stops: list[tuple[dict, list[str]]], listed: list[dict]) -> bool:
+    """Whether the run calling at `stops` calls at every station of `listed`, in that order."""
+    rest = iter(stops)
+    return all(any(s['stopId'] in ids or abroad._station(stop) == abroad._station(s) for stop, ids in rest) for s in listed)
+
 def load_line(route_id: str, day: Optional[date] = None) -> Optional[dict]:
     day = day or service_day()
     if closures.is_synthetic_line(route_id):  # buses SŽ announced but no feed carries (closures.py)
