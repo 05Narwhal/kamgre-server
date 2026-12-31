@@ -1,5 +1,6 @@
 """The checked-in track (data/slovenia_rail.json and rail_abroad.json) has no hole: every station leg of the trains that
 call in Slovenia has a way along it. scripts/scan-rail-lines.py scans the drawn lines against OpenStreetMap itself."""
+import csv
 import json
 import math
 
@@ -140,6 +141,29 @@ class RailDataTests(SimpleTestCase):
         for leg in (('Obrež', 'Središče'), ('Udine', 'Gorizia Centrale'), ('Treviso Centrale', 'Conegliano'), ('Pordenone', 'Udine')):
             with self.subTest(leg):
                 self.assertTrue(leg in legs or leg[::-1] in legs)
+
+    # R 7350 Varaždin - Čakovec was drawn straight: no feed pattern has the trains KamGre adds itself.
+    def test_the_trains_kamgre_adds_have_a_way_for_every_leg(self):
+        folder = railtrack.ABROAD.parent / 'gtfs' / 'IJPP'
+
+        def table(name):
+            with (folder / name).open(encoding='utf-8-sig', newline='') as file:
+                return list(csv.DictReader(file))
+
+        stops = {s['stop_id']: (s['stop_name'], (float(s['stop_lon']), float(s['stop_lat']))) for s in table('stops.txt')}
+        runs = {}
+        for row in table('stop_times.txt'):
+            runs.setdefault(row['trip_id'], []).append((int(row['stop_sequence']), row['stop_id']))
+        ends = [((ax, ay), (bx, by)) for _, ax, ay, _, bx, by, _ in self.data['legs']]
+        ends += [(b, a) for a, b in ends]
+        missing = []
+        for run in runs.values():
+            calls = [stops[i] for _, i in sorted(run)]
+            for (name_a, a), (name_b, b) in zip(calls, calls[1:]):
+                if not any(geometry.distance(a, x) < 150 and geometry.distance(b, y) < 150 for x, y in ends):
+                    missing.append(f'{name_a} - {name_b}')
+        self.assertTrue(runs)
+        self.assertEqual(missing, [])
 
     def test_the_file_abroad_is_small_and_credits_openstreetmap(self):
         self.assertLess(railtrack.ABROAD.stat().st_size, 200 * 1024)
