@@ -51,6 +51,70 @@ def turns(way: list) -> list:
     return out
 
 
+class SloveniaFileTests(SimpleTestCase):
+    """What the track file holds: both tracks of a double line with the side trains run on, and the platform tracks."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        data = json.loads(railtrack.DATA.read_text(encoding='utf-8'))
+        cls.tracks = [railtrack._decode(flat) for flat in data['tracks']]
+        cls.oneway, cls.refs = data['oneway'], data['refs']
+
+    def points(self, step: float):
+        """(x, y, unit x, unit y, track) every `step` metres of every track, the units as its points run."""
+        for n, line in enumerate(self.tracks):
+            xy = [railtrack._xy(p) for p in geometry.densify(line, step)]
+            for i, (x, y) in enumerate(xy):
+                (ax, ay), (bx, by) = xy[max(0, i - 1)], xy[min(len(xy) - 1, i + 1)]
+                length = math.hypot(bx - ax, by - ay) or 1.0
+                yield x, y, (bx - ax) / length, (by - ay) / length, n
+
+    def test_a_double_line_has_both_its_tracks_and_trains_keep_left(self):
+        grid: dict = {}
+        for x, y, ux, uy, n in self.points(5):
+            if self.oneway[n]:
+                grid.setdefault((int(x // 20), int(y // 20)), []).append((x, y, ux * self.oneway[n], uy * self.oneway[n], n))
+        left = other = 0
+        for cell in grid.values():
+            x, y, ux, uy, n = cell[0]
+            found = [(abs(across), across, ux * vx + uy * vy)
+                     for i in (-1, 0, 1) for j in (-1, 0, 1)
+                     for px, py, vx, vy, m in grid.get((int(x // 20) + i, int(y // 20) + j), ())
+                     for across in [ux * (py - y) - uy * (px - x)]
+                     if m != n and abs((px - x) * ux + (py - y) * uy) < 3 and 2.5 < abs(across) < 6 and abs(ux * vx + uy * vy) > 0.99]
+            if found:
+                _, across, same = min(found)
+                if across < 0 and same < 0:  # the other track on the right, running the other way
+                    left += 1
+                else:
+                    other += 1
+        self.assertGreater(left * 20, 250_000)  # well over 250 km of double line with both tracks
+        self.assertLess(other, left / 200)  # only where two lines lie side by side in a big station
+
+    def test_every_numbered_platform_track_is_in_the_file_with_its_number(self):
+        grid: dict = {}
+        for x, y, _, _, n in self.points(3):
+            grid.setdefault((int(x // 10), int(y // 10)), []).append((x, y, self.refs.get(str(n))))
+        path = railtrack.DATA.parents[4] / 'src' / 'features' / 'map' / 'station-tracks.json'
+        if not path.exists():
+            self.skipTest('the web app is not beside the backend')
+        missing, total = [], 0
+        for station in json.loads(path.read_text(encoding='utf-8'))['stations'].values():
+            for number, platform in station['tracks'].items():
+                line = platform['line']
+                middle = max(1, len(line) // 2)
+                x, y = railtrack._xy([(line[middle - 1][k] + line[middle][k]) / 2 for k in (0, 1)])
+                found = [ref for i in (-1, 0, 1) for j in (-1, 0, 1)
+                         for px, py, ref in grid.get((int(x // 10) + i, int(y // 10) + j), ()) if math.hypot(px - x, py - y) <= 3]
+                total += 1
+                # A platform found by its edge has no number in OpenStreetMap: there the track alone.
+                if not found or platform['from'] == 'track_ref' and not {number, number.split('-')[0]} & set(found):
+                    missing.append((station['name'], number))
+        self.assertGreater(total, 100)
+        self.assertEqual(missing, [])
+
+
 class RailDataTests(SimpleTestCase):
     @classmethod
     def setUpClass(cls):
@@ -162,9 +226,9 @@ class RailDataTests(SimpleTestCase):
         self.assertTrue(legs)
         # EN 1276 and 1277 only: Westbahnhof is a dead end, and no track is kept beyond Wien.
         self.assertEqual(straight, {frozenset(pair) for pair in (
-            ('Wiener Neustadt Hbf', 'Wien Westbahnhof'), ('Wien Westbahnhof', 'Wien Meidling Bahnhof'), ('Wien Hbf', 'Bohumín'),
+            ('Wien Westbahnhof', 'Wien Meidling Bahnhof'), ('Wien Hbf', 'Bohumín'),
             ('Bohumín', 'Katowice'), ('Katowice', 'Warszawa Wschodnia'))})
 
     def test_the_file_abroad_is_small_and_credits_openstreetmap(self):
-        self.assertLess(railtrack.ABROAD.stat().st_size, 200 * 1024)
+        self.assertLess(railtrack.ABROAD.stat().st_size, 800 * 1024)
         self.assertIn('OpenStreetMap contributors', self.data['source'])

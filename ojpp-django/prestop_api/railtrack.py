@@ -1,6 +1,8 @@
 """The railway track the trains run on, for train lines that must follow it: Slovenia's (data/slovenia_rail.json,
 scripts/build-slovenia-rail.py) and, of the lines abroad, the ways of the trains that call in Slovenia
-(data/rail_abroad.json, scripts/build-rail-abroad.py), both from OpenStreetMap.
+(data/rail_abroad.json, scripts/build-rail-abroad.py), both from OpenStreetMap: every track, both of a double line.
+Two tracks are joined only where one ends on the other (a switch, as mapped), and a way along them never reverses at
+such a joint.
 
 The feed's shapes mostly lie on the track, but not everywhere: north of Maribor most of them still run through the old
 Pekel tunnel, abandoned for the new line; near Semič and Pavlovci they cut across where the line was rebuilt; a
@@ -23,11 +25,13 @@ logger = logging.getLogger(__name__)
 
 DATA = Path(__file__).resolve().parent / 'data' / 'slovenia_rail.json'
 ABROAD = DATA.with_name('rail_abroad.json')
-RULES = 2       # in the stored keys of lines: raise it when they are worked out differently
+RULES = 3       # in the stored keys of lines: raise it when they are worked out differently
+SCALE = 1_000_000  # the files' coordinates are whole 1 / SCALE degrees
 STRAIGHT = 300.0  # m: abroad, a segment this long that leaves the track is a straight piece of the feed
 ASIDE = 3000.0    # m: how far either side of a straight piece the shape may be off the track and still be replaced with it
 STEP = 25.0     # m between the track's points
-LINK = 20.0     # m: track points this close are joined (a switch, a crossover, the second track the file leaves out)
+TURN = 100.0    # degrees: a way turning more than this from one stretch of track to the next would have to reverse
+BESIDE = STEP   # m: a way may set off from a track point this much further off than the nearest (the other track)
 OFF = 35.0      # m: a shape further than this from any track has left it
 CLOSE = 12.0    # m: a shape this close to the track is back on it
 END = 150.0     # m: a shape starting or ending this close to the track (a station beside it) starts or ends on it
@@ -37,7 +41,7 @@ STRAY = 50.0    # m: a line further than this from the track does not follow it 
 REACH = 2000.0  # m: `strays` reports how far a stretch strays up to this
 CHORD = 1000.0  # m: a straight segment this long is a chord unless the track runs straight there too
 CELL = 50.0
-FINE = 10.0     # m between the track's points when telling whether a shape lies on it
+AROUND = ((0, 0), (-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (-1, 1), (1, -1), (1, 1))  # the nearest cells first
 _KX = 111_320 * math.cos(math.radians(46.1))
 
 
@@ -49,32 +53,28 @@ class Track:
     def __init__(self, tracks: list[list]):
         self.points: list[list] = []
         self.xy: list[tuple[float, float]] = []
-        self.next: list[int] = []  # the following point of the same track, or -1
         self.links: list[list[tuple[int, float]]] = []
         self.left: list[list] = []  # stretches `follow` found off the track but had no way along it for: [from, to]
         self.grid: dict[tuple[int, int], list[int]] = {}
+        joints: dict[tuple[int, int], int] = {}  # where tracks end -> the one point they share there
         for coords in tracks:
             dense = geometry.densify(coords, STEP)
-            start = len(self.points)
+            previous = -1
             for k, p in enumerate(dense):
-                i = start + k
-                self.points.append(p)
-                self.xy.append(_xy(p))
-                self.next.append(i + 1 if k + 1 < len(dense) else -1)
-                self.links.append([])
-                self.grid.setdefault(self._cell(*self.xy[i]), []).append(i)
-                if k:
-                    self._join(i - 1, i)
-        for i, (x, y) in enumerate(self.xy):
-            for j in self._around(x, y, LINK):
-                if j > i and self.next[i] != j and self.next[j] != i:
-                    self._join(i, j)
-        # For `on`: the track every FINE metres, in cells OFF wide, so a point looks at its own cell and the 8 around it.
-        self.fine: dict[tuple[int, int], list[tuple[float, float]]] = {}
-        for coords in tracks:
-            for p in geometry.densify(coords, FINE):
-                x, y = _xy(p)
-                self.fine.setdefault((int(x // OFF), int(y // OFF)), []).append((x, y))
+                end = k in (0, len(dense) - 1)
+                at = (round(p[0] * SCALE), round(p[1] * SCALE)) if end else None
+                i = joints.get(at) if end else None
+                if i is None:
+                    i = len(self.points)
+                    self.points.append(p)
+                    self.xy.append(_xy(p))
+                    self.links.append([])
+                    self.grid.setdefault(self._cell(*self.xy[i]), []).append(i)
+                    if end:
+                        joints[at] = i
+                if previous >= 0 and previous != i and all(j != previous for j, _ in self.links[i]):
+                    self._join(previous, i)
+                previous = i
 
     @staticmethod
     def _cell(x: float, y: float) -> tuple[int, int]:
@@ -95,10 +95,22 @@ class Track:
                         yield i
 
     def on(self, x: float, y: float) -> bool:
-        """Within OFF of the track (to FINE / 2)."""
-        cx, cy = int(x // OFF), int(y // OFF)
-        return any((px - x) ** 2 + (py - y) ** 2 <= OFF * OFF
-                   for a in (cx - 1, cx, cx + 1) for b in (cy - 1, cy, cy + 1) for px, py in self.fine.get((a, b), ()))
+        """Within OFF of the track."""
+        # A segment that close has an end within OFF + STEP / 2 of the point, less than a cell: its own and the 8 around.
+        cx, cy = self._cell(x, y)
+        xy, links, reach = self.xy, self.links, OFF * OFF
+        for a, b in AROUND:
+            for i in self.grid.get((cx + a, cy + b), ()):
+                ax, ay = xy[i]
+                px, py = x - ax, y - ay
+                if px * px + py * py <= reach:
+                    return True
+                for j, d in links[i]:
+                    dx, dy = xy[j][0] - ax, xy[j][1] - ay
+                    s = px * dx + py * dy
+                    if 0 < s < d * d and (px * dy - py * dx) ** 2 <= reach * d * d:
+                        return True
+        return False
 
     def distance(self, x: float, y: float, radius: float = OFF) -> float:
         """Metres from the nearest track, or `radius` when none is closer."""
@@ -106,49 +118,57 @@ class Track:
         # A segment within `radius` has a point within radius + STEP: each point stands for the segment it starts.
         for i in self._around(x, y, radius + STEP):
             ax, ay = self.xy[i]
-            b = self.next[i]
-            if b < 0:
-                best = min(best, math.hypot(x - ax, y - ay))
-                continue
-            dx, dy = self.xy[b][0] - ax, self.xy[b][1] - ay
-            t = max(0.0, min(1.0, ((x - ax) * dx + (y - ay) * dy) / ((dx * dx + dy * dy) or 1e-9)))
-            best = min(best, math.hypot(x - ax - t * dx, y - ay - t * dy))
+            for b, _ in self.links[i]:
+                dx, dy = self.xy[b][0] - ax, self.xy[b][1] - ay
+                t = max(0.0, min(1.0, ((x - ax) * dx + (y - ay) * dy) / ((dx * dx + dy * dy) or 1e-9)))
+                best = min(best, math.hypot(x - ax - t * dx, y - ay - t * dy))
         return best
 
-    def nearest(self, x: float, y: float, radius: float) -> int | None:
-        return min(self._around(x, y, radius), key=lambda i: (self.xy[i][0] - x) ** 2 + (self.xy[i][1] - y) ** 2, default=None)
+    def _by(self, p: list) -> dict[int, float]:
+        """The track points a way at `p` may set off from or arrive at -> what choosing each costs: the nearest within
+        END and any barely further off, as the other track of a double line is."""
+        q = _xy(p)
+        near = [(math.dist(self.xy[i], q), i) for i in self._around(*q, END)]
+        least = min(near, default=(0.0, 0))[0]
+        return {i: 2 * d for d, i in near if d <= least + BESIDE}
 
-    def way(self, a: int, b: int, limit: float) -> list[int] | None:
-        """The track points from `a` to `b` along the track (A*), or None when that is longer than `limit` metres."""
-        return self._search({a: 0.0}, {b: 0.0}, self.xy[b], limit)
+    def _reverses(self, before: int, at: int, after: int) -> bool:
+        """Going `before` - `at` - `after` turns more than TURN: at a switch, from one branch straight back into the other."""
+        (ax, ay), (bx, by), (cx, cy) = self.xy[before], self.xy[at], self.xy[after]
+        ux, uy, vx, vy = bx - ax, by - ay, cx - bx, cy - by
+        return ux * vx + uy * vy < math.cos(math.radians(TURN)) * math.hypot(ux, uy) * math.hypot(vx, vy)
 
     def _search(self, starts: dict, goals: dict, to: tuple, limit: float) -> list[int] | None:
-        """A* from any of `starts` to any of `goals` (point -> what choosing it costs) towards `to`."""
+        """A* from any of `starts` to any of `goals` (point -> what choosing it costs) towards `to`, never reversing;
+        None when that is longer than `limit` metres. A state is a point and the one the way came from."""
         h = lambda i: math.dist(self.xy[i], to)  # noqa: E731
-        best = dict(starts)
-        came: dict[int, int] = {}
-        queue = [(cost + h(i), cost, i) for i, cost in starts.items()]
+        best = {(i, -1): cost for i, cost in starts.items()}
+        came: dict[tuple[int, int], tuple[int, int]] = {}
+        queue = [(cost + h(i), cost, i, -1) for i, cost in starts.items()]
         heapq.heapify(queue)
-        found = None  # (cost with the goal's, goal)
+        found = None  # (cost with the goal's, state)
         while queue:
-            guess, cost, i = heapq.heappop(queue)
+            guess, cost, i, before = heapq.heappop(queue)
             if found and guess >= found[0]:
                 break
-            if cost > best.get(i, math.inf):
+            if cost > best.get((i, before), math.inf):
                 continue
             if i in goals and (not found or cost + goals[i] < found[0]):
-                found = (cost + goals[i], i)
+                found = (cost + goals[i], (i, before))
             for j, d in self.links[i]:
                 c = cost + d
-                if c < best.get(j, math.inf) and c + h(j) <= limit:
-                    best[j] = c
-                    came[j] = i
-                    heapq.heappush(queue, (c + h(j), c, j))
+                if j != before and c < best.get((j, i), math.inf) and c + h(j) <= limit \
+                        and (before < 0 or not self._reverses(before, i, j)):
+                    best[j, i] = c
+                    came[j, i] = (i, before)
+                    heapq.heappush(queue, (c + h(j), c, j, i))
         if not found:
             return None
-        path = [found[1]]
-        while path[-1] in came:
-            path.append(came[path[-1]])
+        state = found[1]
+        path = [state[0]]
+        while state in came:
+            state = came[state]
+            path.append(state[0])
         return path[::-1]
 
     def lies(self, coords: list) -> bool:
@@ -159,7 +179,7 @@ class Track:
         """The way along the track from the station at `a` to the one at `b`; None when either has no track within END
         or the way is longer than DETOUR allows (of `length`, the straight line when not given)."""
         # Any track of the station, the nearer the better: its one nearest point may be a siding's end, or the track
-        # the way would have to turn back from.
+        # the way would have to reverse from.
         starts, goals = ({i: 2 * math.dist(self.xy[i], q) for i in self._around(*q, END)} for q in (_xy(a), _xy(b)))
         if not starts or not goals:
             return None
@@ -298,19 +318,19 @@ class Track:
         stop = j + 1 if j + 1 < n else (j if self.distance(*xy[j], END) < END else None)
         if start is None or stop is None:
             return None
-        a, b = self.nearest(*xy[start], END), self.nearest(*xy[stop], END)
-        if a is None or b is None:
+        starts, goals = self._by(points[start]), self._by(points[stop])
+        if not starts or not goals:
             return None
-        path = self.way(a, b, DETOUR * geometry.cumulative(points[start:stop + 1])[-1] + SLACK)
+        path = self._search(starts, goals, xy[stop], DETOUR * geometry.cumulative(points[start:stop + 1])[-1] + SLACK)
         return None if path is None else [self.points[k] for k in path]
 
 
 def _decode(flat: list[int]) -> list[list[float]]:
     x, y = flat[0], flat[1]
-    out = [[x / 1e5, y / 1e5]]
+    out = [[x / SCALE, y / SCALE]]
     for k in range(2, len(flat), 2):
         x, y = x + flat[k], y + flat[k + 1]
-        out.append([x / 1e5, y / 1e5])
+        out.append([x / SCALE, y / SCALE])
     return out
 
 
@@ -319,7 +339,7 @@ def straight_abroad(a: list, b: list) -> bool:
 
 
 def load(abroad: bool = True) -> Track:
-    """The track from the files: seconds and some 200 MB with the lines abroad (75 MB without), so a caller keeps it
+    """The track from the files: seconds and some 180 MB with the lines abroad (50 MB without), so a caller keeps it
     only while it needs it."""
     files = (DATA, ABROAD) if abroad else (DATA,)
     return Track([_decode(t) for path in files for t in json.loads(path.read_text(encoding='utf-8'))['tracks']])

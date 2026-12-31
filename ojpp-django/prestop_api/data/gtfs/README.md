@@ -210,6 +210,7 @@ each call. `frequencies.txt` marks a line run on demand: its trips are opening h
 - **IC 370 is left out:** from 3. 10. 2027 the file starts it for passengers at Spielfeld-Straß (07:53) and gives no
   departure from Maribor (until then IC 351, 07:25, is in the feed). The feed of 29. 12. had 370 Ljubljana - Maribor;
   today's has no 370.
-- Wien Westbahnhof is a dead end and there is no track in `rail_abroad.json` beyond Wien: the map draws those legs
-  straight.
+- Wien Westbahnhof is a dead end and there is no track in `rail_abroad.json` beyond Wien: the map draws the legs
+  Westbahnhof - Meidling and Hbf - Bohumín - Katowice - Warszawa straight. Wiener Neustadt - Westbahnhof goes the way a
+  train could without reversing, round through the Lainz tunnel.
 - The other trains over Šentilj of the file are in the national feed (compared on 12 dates, 31. 12. 2026).

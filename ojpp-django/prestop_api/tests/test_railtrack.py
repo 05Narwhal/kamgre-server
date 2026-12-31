@@ -171,6 +171,24 @@ class KeyTests(SimpleTestCase):
             self.assertNotEqual(railtrack.store_key(inland), before)
 
 
+class JoinTests(SimpleTestCase):
+    """Tracks are joined only where one ends on the other, and a way never reverses at such a joint."""
+
+    def test_two_tracks_side_by_side_without_a_switch_are_not_joined(self):
+        # A double line: 4 m apart is no way from one track to the other.
+        track = railtrack.Track([[at(0, 0), at(1500, 0)], [at(1400, 4), at(3000, 4)]])
+        self.assertIsNone(track.between(at(0, 0), at(3000, 4)))
+
+    def test_a_way_goes_through_a_switch_but_never_back_from_it(self):
+        stem = [at(0, 0), at(1000, 0)]
+        straight_on = [at(1000, 0), at(2000, 0)]
+        aside = [at(1000, 0), at(1300, 30), at(2000, 400)]
+        track = railtrack.Track([stem, straight_on, aside])
+        self.assertIsNotNone(track.between(at(0, 0), at(2000, 400)))
+        # From one branch into the other the train would have to reverse at the switch.
+        self.assertIsNone(track.between(at(2000, 0), at(2000, 400), 5000))
+
+
 class CheckTests(SimpleTestCase):
     def test_a_long_chord_where_the_track_curves_is_reported(self):
         track = railtrack.Track([arch()])
@@ -195,7 +213,7 @@ class CheckTests(SimpleTestCase):
 
 class FileTests(SimpleTestCase):
     def test_the_track_file_is_small_credits_openstreetmap_and_stays_in_slovenia(self):
-        self.assertLess(railtrack.DATA.stat().st_size, 200 * 1024)
+        self.assertLess(railtrack.DATA.stat().st_size, 400 * 1024)
         data = json.loads(railtrack.DATA.read_text(encoding='utf-8'))
         self.assertIn('OpenStreetMap contributors', data['source'])
         points = [p for flat in data['tracks'] for p in railtrack._decode(flat)]
