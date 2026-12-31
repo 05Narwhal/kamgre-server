@@ -373,7 +373,9 @@ def _load_own(ids: list[str], day: date, deadline: float, now: float) -> dict[st
     """load_trips for trips of a supplementary feed, with the realtime feed's delays."""
     from . import sources
     updates = sources.trip_updates.get().value if sources._safe(sources.trip_updates) else {}
-    overnight = _after_midnight(day, now)
+    # Not OVERNIGHT, as for the feed's trips: a night train here is on the road well into the morning, and
+    # _still_running says when it no longer is.
+    today = datetime.fromtimestamp(now, LJUBLJANA).date() == day
     out = {}
     for trip_id in ids:
         runs = [(c, t) for c in (day, day - timedelta(days=1)) if (t := supplement.otp_trip(trip_id, c, updates.get(trip_id)))]
@@ -381,7 +383,7 @@ def _load_own(ids: list[str], day: date, deadline: float, now: float) -> dict[st
             continue
         # Last night's run wins while still on the road (see load_trips).
         last = runs[-1]
-        candidate, t = last if overnight and last[0] != day and _still_running(last[1]['stoptimesForDate'], now) else runs[0]
+        candidate, t = last if today and last[0] != day and _still_running(last[1]['stoptimesForDate'], now) else runs[0]
         static = _static.get(trip_id)
         if not static:
             static = _build_static(t, deadline)

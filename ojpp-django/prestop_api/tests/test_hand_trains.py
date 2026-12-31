@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 
 from django.test import SimpleTestCase
 
-from prestop_api import abroad, city_journeys, mapping, supplement
+from prestop_api import abroad, city_journeys, mapping, supplement, trips
 
 LOCAL = ZoneInfo('Europe/Ljubljana')
 MONDAY = date(2027, 1, 4)
@@ -60,6 +60,18 @@ class HandKeptTrains(SimpleTestCase):
         for run in runs.values():
             self.assertEqual(run['departures'], sorted(run['departures']))
         self.assertEqual(supplement.rail_runs(MONDAY)[0]['route']['shortName'], 'R 7350')  # summer only
+
+    def test_the_night_train_opens_last_nights_run_until_it_is_in(self):
+        [trip_id] = [i for i, t in self.feeds['IJPP']['trips'].items() if self.feeds['IJPP']['routes'][t['routeId']]['shortName'] == 'EN 1277']
+
+        def day_at(hour, minute):
+            now = datetime(2027, 7, 5, hour, minute, tzinfo=LOCAL).timestamp()
+            with mock.patch('prestop_api.sources._safe', return_value=False), mock.patch.object(trips, '_static') as static:
+                static.get.return_value = {'mode': 'rail'}
+                return trips._load_own([trip_id], date(2027, 7, 5), now + 1, now)[trip_id]['serviceDate']
+
+        self.assertEqual(day_at(9, 0), date(2027, 7, 4))  # long past the night, still on the way to Rijeka
+        self.assertEqual(day_at(10, 20), date(2027, 7, 5))
 
     def test_a_board_shows_the_night_train_after_midnight_and_where_it_ends(self):
         start = int(datetime(2027, 7, 5, 1, tzinfo=LOCAL).timestamp())
