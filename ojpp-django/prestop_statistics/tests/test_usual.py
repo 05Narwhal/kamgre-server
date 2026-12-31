@@ -92,6 +92,29 @@ class UsualTests(TestCase):
         self.warm()
         self.assertIsNone(usual.usual(TODAY, 12))
 
+    def test_the_week_has_each_weekdays_share_on_time_and_nothing_where_little_is_known(self):
+        for weeks in (1, 2, 3):
+            self.day(TODAY - timedelta(weeks=weeks), [0] * 8 + [400] * 2)          # Wednesdays
+            self.day(TODAY - timedelta(weeks=weeks, days=1), [0] * 6)              # Tuesdays: 18 vehicles, too few
+        for weeks in (1, 2):
+            self.day(TODAY - timedelta(weeks=weeks, days=2), [0] * 10)             # Mondays: two days, too few
+        self.assertIsNone(usual.week(TODAY))  # nothing is reckoned by a request
+        self.warm()
+        usual._memo.clear()
+        found = usual.week(TODAY)
+        self.assertEqual([len(found['trains']), {len(row) for row in found['trains']}], [7, {24}])
+        self.assertEqual(found['trains'][2][12], 0.8)
+        self.assertEqual([found['trains'][0][12], found['trains'][1][12], found['trains'][2][3]], [None, None, None])
+        self.assertNotIn('buses', found)
+
+    def test_a_holiday_on_a_working_day_says_nothing_about_that_weekday(self):
+        today = date(2026, 5, 13)  # 27 April, a Monday, is a holiday
+        for monday in (date(2026, 4, 27), date(2026, 4, 20), date(2026, 4, 13)):
+            self.day(monday, [900] * 10 if monday == date(2026, 4, 27) else [0] * 10)
+        while usual.warm(today, budget=30):
+            pass
+        self.assertIsNone(usual.week(today))  # without the holiday only two Mondays are left
+
     def test_a_request_reckons_nothing_and_each_day_is_reckoned_once(self):
         for weeks in (1, 2, 3, 4):
             self.day(TODAY - timedelta(weeks=weeks), [0] * 10)

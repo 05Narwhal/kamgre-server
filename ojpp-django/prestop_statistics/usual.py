@@ -27,6 +27,9 @@ KEEP = (WEEKS * 7 + 14) * 86400
 BUDGET = 4.0         # s of one warmer round spent on days not reckoned yet
 MODES = ('trains', 'buses')
 CHUNK = 2000         # trips asked of TripStops at once
+ON_TIME_BINS = 4     # early, and 0, 1 or 2 minutes late: under 3 min
+CELL_DAYS = 3        # a weekday's hour needs this many days, and this many vehicles over them
+CELL_VEHICLES = 20
 
 _memo: dict[tuple, tuple[float, Optional[dict]]] = {}
 
@@ -94,6 +97,34 @@ def warm(today: date, budget: float = BUDGET) -> int:
         if time.monotonic() >= until:
             break
     return done
+
+
+def week(today: date) -> Optional[dict]:
+    """{'trains'?: [7 weekdays, Monday first][24 hours] of the share on time or None, 'buses'?: …} over the last WEEKS,
+    for Reliability's "when to expect delays". A holiday on another day is left out: it runs like a Sunday. None where
+    nothing is counted yet. Kept like usual()."""
+    memo_key = (connection.settings_dict['NAME'], today, 'week')
+    hit = _memo.get(memo_key)
+    if hit and time.time() < hit[0]:
+        return hit[1]
+    days = [d for d in _past(today) if day_kind(d) == {5: 'saturday', 6: 'sunday'}.get(d.weekday(), 'workday')]
+    found = cache.get_many([_key(d) for d in days])
+    out: dict = {}
+    for mode in MODES:
+        cells = [[[0, 0, 0] for _ in range(24)] for _ in range(7)]  # on time, vehicles, days
+        for day in days:
+            for hour, row in found.get(_key(day), {}).get(mode, {}).items():
+                cell = cells[day.weekday()][hour]
+                cell[0] += sum(row[:ON_TIME_BINS])
+                cell[1] += sum(row)
+                cell[2] += 1
+        shares = [[round(on_time / all_, 3) if seen >= CELL_DAYS and all_ >= CELL_VEHICLES else None
+                   for on_time, all_, seen in row] for row in cells]
+        if any(share is not None for row in shares for share in row):
+            out[mode] = shares
+    value = out or None
+    _memo[memo_key] = (time.time() + (3600 if len(found) == len(days) else 60), value)
+    return value
 
 
 def usual(today: date, hour: int) -> Optional[dict]:

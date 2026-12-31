@@ -1323,6 +1323,9 @@ def statistics_overview(request):
         found = usual.usual(scheduled.service_day(), datetime.now(usual.LOCAL).hour)
         if found:
             data['usual'] = found
+        week = usual.week(scheduled.service_day())
+        if week:
+            data['week'] = week
     except Exception as e:  # noqa: BLE001 - the cache or the database away
         logger.warning('No usual day for the overview: %r', e)
     return envelope(data, snapshot_status(sources.positions, 60), used=['gtfs-rt:trip-updates', 'sz:live', 'sz:delays'], source_updated=mapping.iso(time.time()))
