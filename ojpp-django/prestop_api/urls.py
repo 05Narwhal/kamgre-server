@@ -20,6 +20,7 @@ urlpatterns = [
     path('lines/<path:route_id>', views.line_detail),
     path('statistics/reliability', views.statistics_reliability),
     path('journeys', views.journeys),
+    path('journeys/chain', views.journey_chain),
     path('pricing/catalog', views.pricing_catalog),
     path('weather', views.weather),
     path('alerts', views.alerts),

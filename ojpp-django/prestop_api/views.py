@@ -41,6 +41,10 @@ PLAN_SLOTS = 2
 PLAN_WAIT = 5.0
 _plan_slots = threading.BoundedSemaphore(PLAN_SLOTS)
 _expand_slots = threading.BoundedSemaphore(1)
+# Saved trips have one slot of their own and wait little for it: with two plans running, a thread is still free for
+# boards and /health (a worker has four). The app asks for its cards one after another.
+CHAIN_WAIT = 1.0
+_chain_slots = threading.BoundedSemaphore(1)
 SLOVENIA = (13.3, 45.38, 16.65, 46.9)
 
 
@@ -54,12 +58,12 @@ def error_response(status, code, message, retryable=False):
     return JsonResponse({'error': {'code': code, 'message': message, 'retryable': retryable}, 'requestId': uuid.uuid4().hex[:12]}, status=status)
 
 
-def bounded(slots: threading.BoundedSemaphore):
-    """Runs the view only when one of `slots` is free within PLAN_WAIT s; else a retryable 503."""
+def bounded(slots: threading.BoundedSemaphore, wait: Optional[float] = None):
+    """Runs the view only when one of `slots` is free within `wait` s (PLAN_WAIT); else a retryable 503."""
     def wrap(view):
         @wraps(view)
         def inner(request, *args, **kwargs):
-            if not slots.acquire(timeout=max(0.0, PLAN_WAIT - traffic.waited(request))):
+            if not slots.acquire(timeout=max(0.0, (PLAN_WAIT if wait is None else wait) - traffic.waited(request))):
                 raise ApiError(503, 'BUSY', 'Many trips are being planned right now. Please try again in a moment.', True)
             try:
                 return view(request, *args, **kwargs)
@@ -629,6 +633,23 @@ def journeys(request):
     # `wider`: nothing within the usual limits, so these were found as Insane mode would search (journeys.plan).
     return envelope(result, status, used=['otp:timetables', 'gtfs-rt:trip-updates'], source_updated=mapping.iso(time.time()),
                     extra={'page': page, **({'wider': True} if data.get('wider') and result else {})})
+
+
+@csrf_exempt
+@require_POST
+@api
+def journey_chain(request):
+    """A saved trip's next times (chains.py). Its stops come in the body, never in the address the access log keeps."""
+    try:
+        body = json.loads(request.body or b'{}')
+    except (ValueError, RecursionError):
+        raise ApiError(422, 'INVALID_REQUEST', 'Expected a JSON body')
+    from . import chains
+    req, lang = chains.parse_request(body, time.time()), language(request)
+    found = chains.cached(req, lang) or bounded(_chain_slots, CHAIN_WAIT)(lambda _: chains.answer(req, lang))(request)
+    status = 'live' if any(j['freshness'] == 'live' for j in found['data']) else 'scheduled'
+    return envelope(found['data'], status, used=['otp:timetables', 'gtfs-rt:trip-updates'], source_updated=mapping.iso(time.time()),
+                    extra={'nextDay': found['nextDay']} if found.get('nextDay') else None)
 
 
 @require_GET

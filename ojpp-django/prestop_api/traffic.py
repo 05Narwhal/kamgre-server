@@ -48,6 +48,7 @@ OVERLOAD_RETRY = 30
 # more of, but a script could use to tie up the planner, flood the geocoders we borrow or fill a table. Several
 # people behind one mobile carrier's address share them, hence the headroom.
 ROUTE_LIMITS = (
+    ('/api/v1/journeys/chain', 'chain', 60, 60),  # saved trips on screen, asked again every 30 s: boards, no plan
     ('/api/v1/journeys', 'plan', 60, 60),        # each is an OTP plan (seconds of upstream time)
     ('/api/v1/places', 'search', 240, 60),       # Photon (fair use) and Pelias
     ('/api/v1/statistics/', 'stats', 300, 60),   # database scans; daily counts ask OTP per route
