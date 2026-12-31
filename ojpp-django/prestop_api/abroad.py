@@ -578,6 +578,16 @@ def _row(trip: dict, i: int, kept: Optional[dict] = None) -> dict:
     }
 
 
+def _take(row: dict, other: dict, side: str) -> None:
+    """Gives `row` the arrival or departure of `other`, the leg that does it: its live time or none, never this leg's
+    beside the other's timetable. No live time out, and in after it should have gone: not gone before it came."""
+    row.pop(f'effective{side}', None)
+    row.update({key: other[key] for key in (f'scheduled{side}', f'effective{side}') if key in other})
+    came = row.get('effectiveArrival')
+    if came and 'effectiveDeparture' not in row and datetime.fromisoformat(came) > datetime.fromisoformat(row['scheduledDeparture']):
+        row['effectiveDeparture'] = came
+
+
 def _end(stop: dict) -> Optional[str]:
     return place(stop.get('name')) if is_abroad_stop(stop.get('name'), stop.get('gtfsId')) else None
 
@@ -614,9 +624,25 @@ def whole_run(run: dict, legs: Sequence[dict], kept: Optional[dict] = None) -> d
     side of it (its own, abroad or not, are the trip's stops), and {'comes', 'goes'}, the places abroad it really
     starts and ends at (None in Slovenia). `kept`: the delays kept for the legs' stops (kept_delays)."""
     head, tail = segments(run, legs)
+    before, after = [], []
+    # Where two legs meet, out past `run`'s own: in by the one, out by the other (run's own ends: trips.whole_trip).
+    for n, (t, a, b) in enumerate(head):
+        for i in range(a, b - 1):
+            row = _row(t, i, kept)
+            if i == a and n:
+                came, _, end = head[n - 1]
+                _take(row, _row(came, end - 1, kept), 'Arrival')
+            before.append(row)
+    for n, (t, a, b) in enumerate(tail):
+        for i in range(a + 1, b):
+            row = _row(t, i, kept)
+            if i == b - 1 and n + 1 < len(tail):
+                goes, start, _ = tail[n + 1]
+                _take(row, _row(goes, start, kept), 'Departure')
+            after.append(row)
     return {
-        'before': [_row(t, i, kept) for t, a, b in head for i in range(a, b - 1)],
-        'after': [_row(t, i, kept) for t, a, b in tail for i in range(a + 1, b)],
+        'before': before,
+        'after': after,
         'comes': _end(head[0][0]['stops'][head[0][1]] if head else run['stops'][0]),
         'goes': _end(tail[-1][0]['stops'][tail[-1][2] - 1] if tail else run['stops'][-1]),
     }
@@ -747,15 +773,18 @@ def _learn_runs(known: dict[int, dict[str, list[dict]]], days: dict[tuple, list[
     for (day, number), own in days.items():
         ride = rides.get((day, number))
         others = [*own, *carried.get((day, number), [])]
-        beside, guessed = [], []
+        beside, guessed, carrying = [], [], []
         for side, shift in ((-1, _a_day_earlier), (1, _a_day_later)):
             near = next((key for hours in (24, 23, 25) if (key := day + side * hours * 3600) in known), None)
             if near is None:
                 guessed.append(shift)
             else:
                 beside += known[near].get(number, [])
-        alone = len(others) + len(beside) + bool(ride) < 2
-        pool = [] if alone else [*others, *([ride] if ride else []), *beside, *(shift(t) for shift in guessed for t in others)]
+                # Coaches in from abroad in the morning were filed the day before their carrier leaves (EN 40465), and
+                # this evening's ride in tomorrow's, which may be in memory only (`around`).
+                carrying += [t for t in known[near].get(_carriers.get(number), []) if _inside(t) > 1]
+        alone = len(others) + len(beside) + len(carrying) + bool(ride) < 2
+        pool = [] if alone else [*others, *([ride] if ride else []), *carrying, *beside, *(shift(t) for shift in guessed for t in [*others, *([ride] if ride else [])])]
         for leg in own:
             key = (leg['id'], leg['serviceDay'])
             # Two pieces of one trip share its id (a cut copy, the calls beyond Gorizia): each knows the far side.
@@ -885,6 +914,12 @@ def carried_by(route_name: Optional[str], others: Sequence[Optional[str]]) -> Op
     legs); None when `route_name` is no through coach, or its carrier is not one of them."""
     carrier_number = _carriers.get(_number(route_name))
     return next((name for name in others if carrier_number and _number(name) == carrier_number), None)
+
+
+def has_through_coaches(route_name: Optional[str]) -> bool:
+    """A train that carries another number's coaches, or is those coaches (learn)."""
+    number = _number(route_name)
+    return number in _carriers or number in _carriers.values()
 
 
 def crosses(route_name: Optional[str]) -> bool:

@@ -571,11 +571,13 @@ def _run_of(route_name: str, trip_id: str, day: date) -> tuple[list[dict], Optio
 
 def night_before(run: Optional[dict], day: date, wait: float = 0) -> None:
     """A train starting in the small hours may have come from abroad on the timetable of the day before (MV 873 from
-    Graz): loads that one, waiting up to `wait` s for it. Today's and yesterday's are in today's, always in memory."""
+    Graz), as the through coaches of a night train did in the evening (EN 40465 from Zürich): loads that one, waiting
+    up to `wait` s for it. Today's and yesterday's are in today's, always in memory."""
     from . import scheduled
     departures = run and (run.get('scheduledDepartures') or run.get('departures'))
     before, today = day - timedelta(days=1), scheduled.service_day()
-    if departures and departures[0] < abroad.service_day_of(day) + abroad.EARLY and before not in (today, today - timedelta(days=1)):
+    early = departures and departures[0] < abroad.service_day_of(day) + abroad.EARLY
+    if departures and (early or abroad.has_through_coaches(mapping.route_name(run.get('route') or {}))) and before not in (today, today - timedelta(days=1)):
         scheduled.day_timetable(before).wait(wait)
 
 
@@ -617,6 +619,33 @@ def _named(row: dict) -> str:
 # ---------------------------------------------------------------- lines
 
 _whole = _Store(120, 500)
+_run_days = _Store(3600, 500)
+RUN_DAYS_Q = 'query($id: String!) { route(id: $id) { trips { activeDates } } }'
+NEXT_RUN = 14  # days: how far ahead a line's stops abroad are read from, on a day without its train
+
+
+def _next_run(route_id: str, day: date) -> Optional[date]:
+    """The first day after `day` the route's train runs, its timetable waited for briefly; None when not within
+    NEXT_RUN, or the timetable server does not say."""
+    from . import scheduled
+    found = _run_days.get((route_id, day))
+    if found is None:
+        try:
+            route = otp().query(RUN_DAYS_Q, {'id': route_id}, timeout=(3, 5)).get('route') or {}
+        except UpstreamError:
+            route = {}
+        dates = [d for t in route.get('trips') or [] for d in t.get('activeDates') or []]
+        first, last = _yyyymmdd(day), _yyyymmdd(day + timedelta(days=NEXT_RUN))
+        found = min((d for d in dates if first < d <= last), default='')
+        # No dates at all is "not said" (abroad.check_dates), not "never": asked again soon.
+        _run_days.put((route_id, day), found, None if dates else PARTIAL_TTL)
+    if not found:
+        return None
+    then = date(int(found[:4]), int(found[4:6]), int(found[6:]))
+    today = scheduled.service_day()
+    recent = then in (today, today - timedelta(days=1))  # in today's timetable (loaded_trips reads no other)
+    (scheduled.timetable if recent else scheduled.day_timetable(then)).wait(COPY_WAIT)
+    return then
 
 
 def whole_line(line: dict, patterns: list[dict], day: date) -> tuple[dict, list[dict]]:
@@ -624,11 +653,15 @@ def whole_line(line: dict, patterns: list[dict], day: date) -> tuple[dict, list[
     the other legs' stops, with `numberChange`, drawn along them; the line's ends, name and companies follow. Every stop
     abroad says so (`abroad`, `country`). A train that stays as listed, or whose run is not loaded, keeps its stops.
     Neither argument is changed; the departures stay those of the line's own stretch. Reads the timetables in memory
-    only (the line view has just waited for the day's, for its replaced runs)."""
+    (the line view has just waited for the day's, for its replaced runs); on a day without the train, the next day's
+    that has it (_next_run), whose stops these then are."""
     patterns = [{**p, 'stops': [{**s, **_marks(s.get('name'), s.get('stopId'))} for s in p['stops']]} for p in patterns]
     if not abroad.crosses(line.get('name')):
         return line, patterns
     out, companies, first = [], [], None
+    # its own departures: a sibling train's (views._with_sibling_trains) say nothing about this line's
+    if not any(d.get('routeId', line['id']) == line['id'] for p in patterns for d in p.get('departures') or []):
+        day = _next_run(line['id'], day) or day
     for pattern in patterns:
         key = (line['id'], day, pattern['id'], tuple(s['stopId'] for s in pattern['stops']))
         found = _whole.get(key)
@@ -654,9 +687,11 @@ def _whole_pattern(line: dict, pattern: dict, day: date) -> Optional[tuple[dict,
     that does not run on `day` keeps its stops: none are guessed)."""
     from . import scheduled
     ids = [d['tripId'] for d in pattern.get('departures') or [] if d.get('routeId', line['id']) == line['id']]
+    own_ids = set(ids)  # the variant's own trips; another of the route's may be another variant's
     ids += [t['id'] for t in scheduled.loaded_trips(day) if t['route'].get('gtfsId') == line['id']]
     for trip_id in dict.fromkeys(ids):
-        legs, run = _run_of(line['name'], abroad.sz_trip(trip_id, day) or trip_id, day)
+        mapped = abroad.sz_trip(trip_id, day)  # SŽ's trip, when this variant is a foreign feed's copy of it
+        legs, run = _run_of(line['name'], mapped or trip_id, day)
         head, tail = abroad.segments(run, legs) if run else ([], [])
         if not head and not tail:
             continue
@@ -668,7 +703,9 @@ def _whole_pattern(line: dict, pattern: dict, day: date) -> Optional[tuple[dict,
                     stops[-1][1].append(stop['gtfsId'])
                 else:
                     stops.append((stop, [stop['gtfsId']]))
-        if len(stops) <= len(pattern['stops']) or not _calls_at(stops, pattern['stops']):
+        listed_now = pattern['stops']
+        # A copy lists its own calls, halts SŽ's train passes among them: SŽ's are the train's, between the same ends.
+        if not (_calls_at(stops, [listed_now[0], listed_now[-1]]) if mapped and trip_id in own_ids else len(stops) > len(listed_now) and _calls_at(stops, listed_now)):
             continue
         shape, distances = _drawn(parts, time.monotonic() + ROAD_WAIT)
         own = {s['stopId']: s for s in pattern['stops']}

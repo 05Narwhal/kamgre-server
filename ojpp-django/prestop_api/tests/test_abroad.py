@@ -10,6 +10,7 @@ from django.test import SimpleTestCase, TestCase
 from django.utils import timezone
 
 from prestop_api import abroad, journeys, mapping, predictions, trips
+from prestop_api.management.commands import foreign_trains
 from prestop_statistics.models import TripDelay, TripStops
 
 
@@ -476,6 +477,54 @@ class WholeLineTests(SimpleTestCase):
         self.assertEqual((out, [t["name"] for t in listed["stops"]], listed["goesTo"]), (line, ["Zaprešić", "Ilirska Bistrica"], pattern["goesTo"]))
         self.assertEqual([t.get("country") for t in listed["stops"]], ["HR", None])  # a stop abroad says so either way
 
+    def test_a_copys_variant_shows_the_calls_of_szs_train(self):
+        """MV 246 from Budapest's board: the copy's line lists a halt SŽ's train passes."""
+        piece = self.leg("IJPP:INTL-c", "MV 246", "IJPP:INTL-MAV", ("Budapest-Déli", 540), ("Hodoš", 787))
+        home = self.leg("IJPP:2", "MV 246", abroad.SZ_AGENCY, ("Hodoš", 799), ("Ljubljana", 1004))
+        abroad.learn([piece, home])
+        halt = {"gtfsId": "IJPP:9", "name": "Mačkovci", "lat": 46.7, "lon": 16.2}
+        stops = [{"stopId": s["gtfsId"], "name": s["name"], "latitude": s["lat"], "longitude": s["lon"], "distance": 0.0}
+                 for s in (piece["stops"][0], piece["stops"][1], halt, home["stops"][1])]
+        line = {"id": "r-MV 246", "name": "MV 246"}
+        pattern = {"id": "p", "stops": stops, "departures": [{"tripId": piece["id"], "departure": "x"}]}
+        with mock.patch("prestop_api.scheduled.loaded_trips", return_value=[piece, home]), \
+                mock.patch("prestop_api.abroad.sz_trip", side_effect=lambda trip_id, day: "IJPP:2" if trip_id == piece["id"] else None):
+            _, [shown] = trips.whole_line(line, [pattern], self.day)
+        self.assertEqual([s["name"] for s in shown["stops"]], ["Budapest-Déli", "Hodoš", "Ljubljana"])
+
+    def test_on_a_day_without_the_train_the_next_running_day_gives_the_stops(self):
+        graz = self.leg("IJPP:INTL-9", "S 4099", "IJPP:INTL-OBB", ("Graz Hauptbahnhof", 5), ("Šentilj", 60))
+        home = self.leg("IJPP:497158", "MV 4099", abroad.SZ_AGENCY, ("Šentilj", 61), ("Maribor", 71))
+        abroad.learn([graz, home])
+        stops = [{"stopId": s["gtfsId"], "name": s["name"], "latitude": s["lat"], "longitude": s["lon"], "distance": 0.0} for s in graz["stops"]]
+        line = {"id": "r-S 4099", "name": "S 4099"}
+        pattern = {"id": "p", "stops": stops, "departures": []}
+        route = {"route": {"trips": [{"activeDates": ["20270103", "20270109", "20270106"]}]}}
+        trips._run_days._data.clear()
+        then = date(2027, 1, 6)
+        with mock.patch("prestop_api.trips.otp") as otp, mock.patch("prestop_api.scheduled.day_timetable") as table, \
+                mock.patch("prestop_api.scheduled._service_date", return_value=then), \
+                mock.patch("prestop_api.scheduled.loaded_trips", side_effect=lambda d: [graz, home] if d == then else []):
+            otp.return_value.query.return_value = route
+            _, [shown] = trips.whole_line(line, [pattern], self.day)
+        table.assert_any_call(then)
+        self.assertEqual([s["name"] for s in shown["stops"]], ["Graz Hauptbahnhof", "Šentilj", "Maribor"])
+        self.assertEqual(shown["departures"], [])
+
+    def test_a_variant_takes_no_other_variants_copy(self):
+        piece = self.leg("IJPP:INTL-c", "MV 246", "IJPP:INTL-MAV", ("Budapest-Déli", 540), ("Hodoš", 787))
+        home = self.leg("IJPP:2", "MV 246", abroad.SZ_AGENCY, ("Hodoš", 799), ("Ljubljana", 1004))
+        abroad.learn([piece, home])
+        halt = {"gtfsId": "IJPP:9", "name": "Mačkovci", "lat": 46.7, "lon": 16.2}
+        stops = [{"stopId": s["gtfsId"], "name": s["name"], "latitude": s["lat"], "longitude": s["lon"], "distance": 0.0}
+                 for s in (piece["stops"][0], halt, home["stops"][1])]
+        piece["route"]["gtfsId"] = "r-MV 246"
+        pattern = {"id": "not running", "stops": stops, "departures": []}
+        with mock.patch("prestop_api.scheduled.loaded_trips", return_value=[piece, home]), \
+                mock.patch("prestop_api.abroad.sz_trip", side_effect=lambda trip_id, day: "IJPP:2" if trip_id == piece["id"] else None):
+            _, [shown] = trips.whole_line({"id": "r-MV 246", "name": "MV 246"}, [pattern], self.day)
+        self.assertEqual([s["name"] for s in shown["stops"]], ["Budapest-Déli", "Mačkovci", "Ljubljana"])
+
     def test_a_read_of_the_kept_run_does_not_keep_it_longer(self):
         graz = self.leg("IJPP:INTL-9", "S 4099", "IJPP:INTL-OBB", ("Graz Hauptbahnhof", 5), ("Šentilj", 60))
         home = self.leg("IJPP:497158", "MV 4099", abroad.SZ_AGENCY, ("Šentilj", 61), ("Maribor", 71))
@@ -501,6 +550,70 @@ class WholeLineTests(SimpleTestCase):
         run = _leg("IJPP:INTL-1", "480", ("Vinkovci", 900), ("Ilirska Bistrica", 1218))
         home = _leg("IJPP:2", "MV 480", ("Ilirska Bistrica", 1220), ("Ljubljana", 1324))
         self.assertEqual(abroad.number_changes(run, [run, home]), {})
+
+
+class ForeignTrainCheckTests(SimpleTestCase):
+    """The small version of `manage foreign_trains`: every family's line and train page against the timetable."""
+
+    def setUp(self):
+        for table in (abroad._feed_ends, abroad._carriers, trips._whole._data):
+            patcher = mock.patch.dict(table, clear=True)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_where_two_legs_meet_abroad_the_train_leaves_at_the_later_time(self):
+        """EN 415 at Dobova: a trip opened from a leg further back showed the arrival as the departure."""
+        run = _leg("IJPP:INTL-1", "EN 415", ("München Hauptbahnhof", 130), ("Jesenice", 402))
+        home = _leg("IJPP:2", "EN 415", ("Jesenice", 413), ("Dobova", 603))
+        on = _leg("IJPP:INTL-3", "EN 415", ("Dobova", 605), ("Zagreb Glavni kolodvor", 630))
+        stamp = lambda minutes: abroad.iso(DAY + minutes * 60)
+        dobova = abroad.whole_run(run, [run, home, on])["after"][0]
+        self.assertEqual((dobova["scheduledArrival"], dobova["scheduledDeparture"]), (stamp(603), stamp(605)))
+        jesenice = abroad.whole_run(on, [run, home, on])["before"][1]
+        self.assertEqual((jesenice["scheduledArrival"], jesenice["scheduledDeparture"]), (stamp(402), stamp(413)))
+
+    def test_a_shared_stop_never_mixes_two_legs_live_times(self):
+        run = _leg("IJPP:INTL-1", "EN 415", ("München Hauptbahnhof", 130), ("Jesenice", 402))
+        home = _leg("IJPP:2", "EN 415", ("Jesenice", 413), ("Dobova", 603))
+        stamp = lambda minutes: abroad.iso(DAY + minutes * 60)
+
+        def dobova(home_late=None, on_late=None):
+            on = _leg("IJPP:INTL-3", "EN 415", ("Dobova", 605), ("Zagreb Glavni kolodvor", 630), delays=[on_late, None])
+            late = {**home, "delays": [None, home_late], "arrivals": [home["arrivals"][0], home["arrivals"][1] + (home_late or 0)]}
+            row = abroad.whole_run(run, [run, late, on])["after"][0]
+            return row.get("effectiveArrival"), row.get("effectiveDeparture")
+
+        self.assertEqual(dobova(home_late=60), (stamp(604), None))  # in late within the stand: no live time out
+        self.assertEqual(dobova(home_late=600), (stamp(613), stamp(613)))  # longer than the stand: not gone before it came
+        self.assertEqual(dobova(on_late=300), (None, stamp(610)))
+
+    def test_the_check_calls_a_missing_row_only_when_neither_board_has_it(self):
+        day = date(2027, 1, 4)
+        graz = _leg("IJPP:INTL-9", "S 4099", ("Graz Hauptbahnhof", 5), ("Spielfeld-Straß", 40), ("Šentilj", 60))
+        home = _leg("IJPP:497158", "MV 4099", ("Šentilj", 61), ("Maribor", 71))
+        for leg in (graz, home):
+            leg["route"]["agency"] = {"gtfsId": abroad.SZ_AGENCY if leg is home else "IJPP:INTL-OBB"}
+        abroad.learn([graz, home])
+        [run] = foreign_trains.crossing_runs({day: [graz, home]}, [day])
+        self.assertEqual([c["stop"]["name"] for c in run["calls"]], ["Graz Hauptbahnhof", "Spielfeld-Straß", "Šentilj", "Maribor"])
+        spielfeld = run["calls"][1]["stop"]["gtfsId"]
+
+        def problems(sides):
+            def get(path):
+                if "/board" in path and spielfeld.replace(":", "%3A") in path:
+                    kind = "arrival" if "kind=arrival" in path else "departure"
+                    end = "Gradec / Graz" if kind == "arrival" else "Maribor"
+                    row = {"id": f"t@{DAY}/1", "tripId": "t", "routeName": "S 4099", "destination": end,
+                           "scheduledAt": abroad.iso(DAY + 40 * 60)}
+                    return {"items": [row] if kind in sides else []}
+                return None
+            check = foreign_trains.Check(get)
+            check.run, check.ends, check.changes = run, ("Gradec / Graz", "Maribor"), {}
+            check.board_rows()
+            return tuple(len([p for p in found if "Spielfeld" in p[2]]) for found in (check.problems, check.notes))
+
+        self.assertEqual(problems(("arrival",)), (0, 1))  # one board only: noted
+        self.assertEqual(problems(()), (2, 0))
 
 
 class OnTheMapTests(SimpleTestCase):
@@ -859,12 +972,85 @@ class TrainTableTests(SimpleTestCase):
         self.assertEqual(listed - own, {'EC 214', 'EN 1272', 'EN 1273', 'MV 1246', 'MV 1247'})
 
 
+class NextRunTests(SimpleTestCase):
+    """A line opened on a day without its train (K2): the next running day, asked for without holding the request."""
+
+    def setUp(self):
+        patcher = mock.patch.dict(trips._run_days._data, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def ask(self, answer, day=date(2027, 1, 4), today=date(2027, 1, 4)):
+        from prestop_api import scheduled
+        with mock.patch("prestop_api.trips.otp") as otp, mock.patch.object(scheduled, "day_timetable") as table, \
+                mock.patch.object(scheduled, "timetable") as warm, mock.patch.object(scheduled, "service_day", return_value=today):
+            otp.return_value.query.side_effect = [answer] if answer is not None else []
+            found = trips._next_run("r", day)
+        return found, otp.return_value.query, table, warm
+
+    def test_a_silent_server_is_not_asked_again_at_once(self):
+        found, query, _, _ = self.ask(trips.UpstreamError("no"))
+        self.assertIsNone(found)
+        self.assertEqual(query.call_args.kwargs["timeout"], (3, 5))
+        found, query, _, _ = self.ask(None)
+        self.assertEqual((found, query.call_count), (None, 0))
+
+    def test_no_dates_at_all_is_kept_only_briefly(self):
+        self.ask({"route": None})
+        self.assertLess(trips._run_days._data[("r", date(2027, 1, 4))][0] - trips.time.time(), 60)
+        trips._run_days._data.clear()
+        self.ask({"route": {"trips": [{"activeDates": ["20270301"]}]}})
+        self.assertGreater(trips._run_days._data[("r", date(2027, 1, 4))][0] - trips.time.time(), 600)
+
+    def test_a_past_day_followed_by_today_reads_todays_timetable(self):
+        route = {"route": {"trips": [{"activeDates": ["20270104"]}]}}
+        found, _, table, warm = self.ask(route, day=date(2027, 1, 3))
+        self.assertEqual((found, table.call_count, warm.wait.call_count), (date(2027, 1, 4), 0, 1))
+
+    def test_a_siblings_departures_do_not_say_the_train_runs(self):
+        line, pattern = {"id": "r", "name": "S 4099"}, {"id": "p", "stops": [], "departures": [{"routeId": "other", "tripId": "t"}]}
+        with mock.patch.dict(abroad._feed_ends, {"4099": ("Gradec / Graz", None)}), \
+                mock.patch("prestop_api.trips._next_run", return_value=None) as ask, \
+                mock.patch("prestop_api.scheduled.loaded_trips", return_value=[]):
+            trips.whole_line(line, [pattern], date(2027, 1, 4))
+        ask.assert_called_once()
+
+    def test_tonights_coaches_see_tomorrows_carrier_in_memory_only(self):
+        coaches = _leg("IJPP:INTL-z", "EN 40465", ("Zürich HB", 1240), ("Jesenice", 1842))
+        carrying = {**_leg("IJPP:2", "EN 415", ("Jesenice", 1853), ("Dobova", 2043)), "serviceDay": DAY + 86400}
+        with mock.patch.dict(abroad._carriers, {"40465": "415"}, clear=True), mock.patch.dict(abroad._runs, clear=True), \
+                mock.patch.dict(abroad._feed_ends, clear=True):
+            abroad.learn([coaches], [carrying])
+            change = abroad.number_change("IJPP:INTL-z", DAY, S["Jesenice"]["gtfsId"])
+        self.assertEqual((change or {}).get("to"), "EN 415")
+
+    def test_coaches_read_before_the_next_day_still_see_their_carrier(self):
+        """EN 40465's arrival row at Jesenice said nothing when its evening was read first."""
+        coaches = _leg("IJPP:INTL-z", "EN 40465", ("Zürich HB", 1240), ("Jesenice", 1842))
+        onward = _leg("IJPP:INTL-d", "EN 40465", ("Dobova", 605), ("Zagreb Glavni kolodvor", 630))
+        carrying = _leg("IJPP:2", "EN 415", ("Jesenice", 413), ("Dobova", 603))
+        with mock.patch.dict(abroad._carriers, clear=True), mock.patch.dict(abroad._runs, clear=True), \
+                mock.patch.dict(abroad._feed_ends, clear=True):
+            abroad.learn([coaches, onward, carrying])
+            change = abroad.number_change("IJPP:INTL-z", DAY, S["Jesenice"]["gtfsId"])
+        self.assertEqual((change or {}).get("to"), "EN 415")
+
+    def test_a_date_people_ask_for_never_pushes_out_the_warm_ones(self):
+        from prestop_api import scheduled
+        today = date(2027, 1, 4)
+        with mock.patch.object(scheduled, "service_day", return_value=today), mock.patch.dict(scheduled._day_tables, clear=True):
+            for ahead in (1, 2, *range(5, 20)):
+                scheduled.day_timetable(today + timedelta(days=ahead))
+            kept = list(scheduled._day_tables)
+        self.assertEqual((len(kept), {"2027-01-05", "2027-01-06"} <= set(kept), kept[-1]), (scheduled.DAY_PLANS, True, "2027-01-23"))
+
+
 class NightBeforeTests(SimpleTestCase):
     """A train starting in the small hours reads the day before's timetable for its legs abroad (MV 873 from Graz)."""
 
-    def _asked(self, hour: float, day: date, today: date = date(2026, 12, 31)):
+    def _asked(self, hour: float, day: date, today: date = date(2026, 12, 31), name: str = 'MV 873'):
         from prestop_api import scheduled
-        run = {'scheduledDepartures': [abroad.service_day_of(day) + int(hour * 3600)]}
+        run = {'scheduledDepartures': [abroad.service_day_of(day) + int(hour * 3600)], 'route': {'shortName': name, 'mode': 'RAIL'}}
         with mock.patch.object(scheduled, 'day_timetable') as table, mock.patch.object(scheduled, 'service_day', return_value=today):
             trips.night_before(run, day, wait=8)
         return [c.args[0] for c in table.call_args_list]
@@ -875,6 +1061,12 @@ class NightBeforeTests(SimpleTestCase):
         # Today's and yesterday's are in today's timetable: never loaded again, never waited for.
         self.assertEqual(self._asked(0.3, date(2027, 1, 1)), [])
         self.assertEqual(self._asked(0.3, date(2026, 12, 31)), [])
+
+    def test_a_train_with_through_coaches_reads_the_evening_before_at_any_hour(self):
+        """/trains/40465 a week ahead on a fresh server said Dobova – Zagreb."""
+        with mock.patch.dict(abroad._carriers, {'40465': '415'}):
+            self.assertEqual(self._asked(6.9, date(2027, 1, 7), name='EN 415'), [date(2027, 1, 6)])
+            self.assertEqual(self._asked(6.9, date(2027, 1, 7), name='MV 38'), [])
 
 
 class RemovalRuleTests(SimpleTestCase):

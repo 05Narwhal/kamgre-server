@@ -180,7 +180,7 @@ shapes = Cached(_load_shapes, ttl=6 * 3600, max_stale=48 * 3600, revalidate=6 * 
 timetable = Cached(_load_timetable, ttl=120, max_stale=6 * 3600, revalidate=600)
 _derived: dict = {'key': None, 'sections': {}, 'synthetic': [], 'by_id': {}, 'suppressed': {}, 'decided': {}}
 # Other service days (a board or a journey for another date): their trains, and what replaces them that day.
-DAY_PLANS = 5  # tomorrow and the day after (kept warm, warm.py) and three dates people asked for
+DAY_PLANS = 8  # tomorrow and the day after (kept warm, warm.py) and six dates people asked for, some 11 MB each
 _day_tables: dict[str, Cached] = {}
 _day_derived: dict[str, dict] = {}
 
@@ -231,13 +231,15 @@ def _derive(trips: Optional[list[dict]] = None) -> dict:
 
 def day_timetable(day: date) -> Cached:
     key = day.isoformat()
-    cache = _day_tables.get(key)
+    cache = _day_tables.pop(key, None)
     if cache is None:
-        cache = _day_tables[key] = Cached(lambda d=day: _trips_for(d), ttl=1800, max_stale=6 * 3600, revalidate=3600)
-        while len(_day_tables) > DAY_PLANS:
-            oldest = next(iter(_day_tables))
-            _day_tables.pop(oldest)
-            _day_derived.pop(oldest, None)
+        cache = Cached(lambda d=day: _trips_for(d), ttl=1800, max_stale=6 * 3600, revalidate=3600)
+    _day_tables[key] = cache  # last asked for, last to go
+    warm = {(service_day() + timedelta(days=i)).isoformat() for i in (1, 2)}
+    while len(_day_tables) > DAY_PLANS:
+        oldest = next(k for k in list(_day_tables) if k not in warm)
+        _day_tables.pop(oldest, None)
+        _day_derived.pop(oldest, None)
     return cache
 
 
