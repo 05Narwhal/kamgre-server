@@ -859,12 +859,16 @@ def build_alerts(otp_alerts: Iterable[dict], language: str, now: Optional[float]
     # requested language when a twin exists; keep single-language alerts otherwise.
     matched_keys = {key for _, match, key in candidates if match}
     kept = [alert for alert, match, key in candidates if match or key not in matched_keys]
-    # Others publish the same notice once per stop or route; show it once, covering all of them.
+    # Others publish the same notice once per stop or route; show it once, covering all of them. LPP also files one
+    # anew while the old filing still runs: once both are in effect, when they began tells nobody apart.
     merged: dict[tuple, dict] = {}
     for alert in kept:
-        key = (alert['title'], alert['message'], alert['operatorId'], alert['validFrom'], alert['validTo'])
+        began = None if alert['_from'] <= now else alert['validFrom']
+        key = (alert['title'], alert['message'], alert['operatorId'], began, alert['validTo'])
         if key in merged:
             first = merged[key]
+            if alert['_from'] < first['_from']:
+                first.update({name: alert[name] for name in ('validFrom', 'from', '_from')})
             first['stopIds'] = sorted(set(first['stopIds']) | set(alert['stopIds']))
             first['routeIds'] = sorted(set(first['routeIds']) | set(alert['routeIds']))
             first['_aliases'].extend(alert['_aliases'])

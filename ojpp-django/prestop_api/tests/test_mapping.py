@@ -415,6 +415,15 @@ class AlertTests(SimpleTestCase):
         self.assertEqual((alert['id'], alert['stopIds'], alert['_aliases']), ('alert:1', ['LPP:a', 'LPP:b'], ['alert:1', 'alert:2']))
 
 
+    def test_a_notice_filed_again_while_the_old_one_runs_is_one_alert(self):
+        # LPP's "Station Tbilisijska is on detour": two alerts alike in all but the day they were filed (31 Dec 2026).
+        filed = lambda id_, start: otp_alert(id_, [{'language': 'en', 'text': 'Station Tbilisijska is on detour'}], start=start)
+        [alert] = mapping.build_alerts([filed('june', NOW - 100), filed('april', NOW - 900)], 'en', NOW)
+        self.assertEqual((alert['id'], alert['validFrom'], alert['_from']), ('alert:june', mapping.iso(NOW - 900), NOW - 900))
+        self.assertEqual(alert['_aliases'], ['alert:june', 'alert:april'])
+        # One still to come is its own: its start is news.
+        self.assertEqual(len(mapping.build_alerts([filed('now', NOW - 100), filed('next', NOW + 50)], 'en', NOW)), 2)
+
     def test_sz_notices_on_lines_without_a_feed_route_are_szs(self):
         # Sežana - Opčine, Ljubljana - Villach: OTP ties the notice to no route or agency; it is SŽ's all the same.
         import base64
