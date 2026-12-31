@@ -7,7 +7,8 @@ from unittest import mock
 
 from django.test import SimpleTestCase, override_settings
 
-from prestop_api import usual_sets, zamudil
+from prestop_api import scheduled, usual_sets, zamudil
+from prestop_api.management.commands.sz_train_sets import without_a_set
 
 DAY = date(2026, 12, 4)
 FLIRT = 'SŽ 312 Siemens Desiro (tročleni)'
@@ -70,9 +71,65 @@ class ClassOf(SimpleTestCase):
         with mock.patch.object(zamudil, 'classes', return_value={}), mock.patch.object(zamudil, 'class_of', return_value=None):
             self.assertIsNone(usual_sets.class_of('9999', DAY))
 
+    def usual(self, number: str, entries: dict, carried: dict | None = None):
+        self.file.write_text(json.dumps({'usual': entries}), encoding='utf-8')
+        usual_sets._memo.update(looked=float('-inf'), stamp=None, usual={})
+        with mock.patch.object(zamudil, 'classes', return_value={}), mock.patch.object(zamudil, 'class_of', return_value=carried):
+            return usual_sets.class_of(number, DAY)
+
+    def test_the_research_table_beats_a_guess_and_says_coaches_not_a_unit(self):
+        got = self.usual('115', {'115': [FLIRT, 'zamudil.si', 'last']})  # one day's list had a unit; it is coaches
+        self.assertEqual((got['name'], got['coaches'], got['series'], got['usual'], got['planned']),
+                         ('Lokomotiva in vagoni', 'seats', '541', True, False))
+        self.assertEqual(self.usual('99114', {}), None)  # a number nobody knows stays without
+        self.assertEqual(self.usual('4099', {})['series'], '510')
+
+    def test_own_days_and_the_last_list_beat_the_research_table(self):
+        self.assertEqual(self.usual('480', {'480': [FLIRT, 'zamudil.si', 'number']})['series'], '312')
+        self.assertEqual(self.usual('480', {}, carried=listed(FLIRT))['series'], '312')
+
+    def test_the_night_trains_to_stuttgart_are_sleeper_cars_listed_or_not(self):
+        mixed = {**listed('Vlak v različnih sestavah vagonov'), 'series': '541'}
+        with mock.patch.object(zamudil, 'classes', return_value={'414': mixed}):
+            got = usual_sets.class_of('414', DAY)
+        self.assertEqual((got['name'], got['coaches'], got['planned']), ('Spalni in sedežni vagoni', 'sleepers', True))
+        self.assertEqual(got['features'], ['bikes', 'sleeping'])
+        self.assertEqual(mixed['features'], ['bikes'])  # the list's own record is left as it was
+        self.assertEqual(self.usual('40465', {})['coaches'], 'sleepers')
+
+    def test_a_day_train_of_coaches_shows_no_berths(self):
+        mixed = {**listed('Vlak v različnih sestavah vagonov'), 'series': '541', 'features': ['bikes', 'sleeping']}
+        with mock.patch.object(zamudil, 'classes', return_value={'115': mixed, '1272': mixed}):
+            self.assertEqual(usual_sets.class_of('115', DAY)['features'], ['bikes'])
+            self.assertEqual(usual_sets.class_of('1272', DAY)['features'], ['bikes', 'sleeping'])  # not known: as listed
+
+    def test_another_railways_train_takes_no_guess_only_a_list(self):
+        for number in ('40414', '7285', '7983'):
+            self.assertIsNone(self.usual(number, {number: [FLIRT, 'zamudil.si', 'line']}))
+        with mock.patch.object(zamudil, 'classes', return_value={'7285': listed(KISS)}):
+            self.assertEqual(usual_sets.class_of('7285', DAY)['name'], KISS)
+
+    def test_the_lendava_trains_from_varazdin_are_hz_7122_usually(self):
+        for number in ('7350', '7351'):
+            got = self.usual(number, {})
+            self.assertEqual((got['series'], got['usual']), ('7122', True))
+
     def test_off_with_no_file_setting(self):
         with override_settings(PRESTOP_SZ_TRAIN_SETS_FILE=''), mock.patch.object(zamudil, 'classes', return_value={}), mock.patch.object(zamudil, 'class_of', return_value=None):
             self.assertIsNone(usual_sets.class_of('2616', DAY))
+
+
+class Check(SimpleTestCase):
+    def test_lists_each_rail_number_without_a_set_once_with_how_many_days(self):
+        def run(name: str, mode: str = 'RAIL') -> dict:
+            return {'route': {'mode': mode, 'shortName': name}, 'stops': [{'name': 'Maribor'}, {'name': 'Ruše'}]}
+
+        trips = [run('LP 4094'), run('LP 4094'), run('RG 1606'), run('BUS 4095', 'BUS')]
+        with mock.patch.object(scheduled, '_trips_for', return_value=trips), \
+                mock.patch.object(usual_sets, 'class_of', side_effect=lambda n, d: {'series': '610'} if n == '1606' else None):
+            got = without_a_set(DAY, days=3)
+        self.assertEqual([(r['number'], r['name'], r['days'], r['first'], r['ends']) for r in got],
+                         [('4094', 'LP 4094', 3, DAY, ('Maribor', 'Ruše'))])
 
 
 class Learn(SimpleTestCase):

@@ -10,6 +10,10 @@ the copy checked in with the app is read.
 A number's usual type is its own when one kind has SHARE of at least DAYS listed days; else its line's (category and
 end stations, either direction) over at least LINE_DAYS train-days; else the last one it was listed with. (A number's
 type one list earlier was right for 83 % of 534 trains, 27 Oct -> 3 Dec.)
+
+For an international train whose own days settle nothing, the research's table (RESEARCH) comes before a line's or a
+lone day's guess, after the last list that named it. Trains of other railways that no source names a type for
+(NO_GUESS) take no guess at all. A list's "coaches of various make-ups" is shown as what it is (`coaches`).
 """
 import json
 import logging
@@ -34,8 +38,35 @@ DAYS, LINE_DAYS, SHARE = 2, 4, 0.6
 # (a few trains GYSEV's 415 on weekdays). vonatosszeallitas.iwk.hu/25--zalaegerszeg-----hodos (compositions 2023-2024, updated
 # 2022-09-12; 9550, 9557 and 9561 named, 9568 is the same line) and a Commons photo of 117 279 at Zalaegerszeg (2023). The
 # list is old and no 2026 source names the unit, so it is shown as usual, never as planned.
-HAND = {'7352': ('HŽ 7122', 'HŽPP, usual unit'), '7353': ('HŽ 7122', 'HŽPP, usual unit'),
+# HŽPP R 7350/7351 Varaždin–Lendava: presumed the same unit as 7352/7353 on the same line (research 2026-12-30).
+HAND = {**{n: ('HŽ 7122', 'HŽPP, usual unit') for n in ('7350', '7351', '7352', '7353')},
         **{n: ('MÁV 117 Bzmot', 'MÁV, usual unit') for n in ('9550', '9557', '9561', '9568')}}
+
+
+def _numbers(spec: str) -> list[str]:
+    """'18 310-319' -> ['18', '310', ..., '319']."""
+    ends = (part.split('-') for part in spec.split())
+    return [str(n) for e in ends for n in range(int(e[0]), int(e[-1]) + 1)]
+
+
+# The usual set of the international trains, as zamudil.si's lists named them in production on 30 Dec 2026 and 5 Jan
+# 2027 boards (docs/research/2026-12-30-train-sets.md; sleeper cars of EN 414/415: seat61.com). Nothing from vagonweb.
+MIXED = 'Vlak v različnih sestavah vagonov'  # the lists' name for a locomotive and coaches
+RESEARCH = {n: name for name, spec in (
+    ('SŽ 510 Stadler FLIRT', '18-19 38-39 310-319 430-432 435 480-483 572-577 670 672 674 677-679 770-771 774-775 778-779 872-873 877 4098-4099'),
+    ('SŽ 312 Siemens Desiro (tročleni)', '1824-1825 1896-1897 4434 4436-4443 4447-4449'),
+    ('SŽ 610 Stadler FLIRT', '4445-4446 4459-4465 7808-7809 7812-7813'),
+    ('SŽ 813 “Fiat”', '7802-7803 7806-7807'),
+    (MIXED, '70-71 78-79 114-115 210-211 246-247 350-351 414-415 40237 40465'),
+) for n in _numbers(spec)}
+SLEEPERS = frozenset(('414', '415', '40237', '40465'))  # coaches with sleeper and couchette cars
+# Day trains: the lists state one set of features for every train of coaches, so their 'sleeping' is not theirs.
+DAY_COACHES = frozenset(_numbers('70-71 78-79 114-115 210-211 246-247 350-351'))
+COACHES = {'seats': 'Lokomotiva in vagoni', 'sleepers': 'Spalni in sedežni vagoni'}  # shown names
+# No source names a type: EN 40414, HŽPP Zabok–Rogatec, Trenitalia's trains to Nova Gorica. Only a day's list may.
+NO_GUESS = frozenset(_numbers('40414 7280 7285-7286 7291 7974-7975 7982-7983 7985'))
+# ...and the summer and seasonal trains no list of this timetable year has named yet: what the check calls a known gap.
+NOT_KNOWN = NO_GUESS | frozenset(_numbers('1246-1247 1272-1273 1280-1281 1415-1417 1470-1475'))
 KEEP_DAYS = 60          # of history, counted back from its newest day: with no new list the last ones stay
 STAMP_CHECK = 60        # s between looks whether the file changed
 _memo: dict = {'looked': float('-inf'), 'stamp': None, 'usual': {}}
@@ -82,23 +113,40 @@ def count() -> int:
 
 def class_of(number: Optional[str], day: date) -> Optional[dict]:
     """The trainClass of train `number` on service day `day`: the one planned in that day's list (`planned`), else the
-    usual one (`usual`, not planned), else, before a night has learned it, an earlier day's."""
+    usual one (`usual`, not planned), else, before a night has learned it, an earlier day's. A locomotive with coaches
+    also says which `coaches` it pulls."""
     if not number:
         return None
     key = str(number).lstrip('0')
+    found = _class_of(key, number, day)
+    if not found or zamudil.fold(MIXED) not in zamudil.fold(found['name']):
+        return found
+    coaches = 'sleepers' if key in SLEEPERS else 'seats'
+    features = [f for f in found['features'] if f != 'sleeping' or key not in DAY_COACHES]
+    if coaches == 'sleepers' and 'sleeping' not in features:
+        features = [*features, 'sleeping']
+    return {**found, 'name': COACHES[coaches], 'coaches': coaches, 'features': features}
+
+
+def _class_of(key: str, number: str, day: date) -> Optional[dict]:
     listed = zamudil.classes(day).get(key)
     if listed:
         return {**listed, 'features': list(listed['features'])}
     carried = zamudil.class_of(number, day)  # an earlier day's list, kept up to PAST_LISTS days
-    entry = _table().get(key)
+    entry = None if key in NO_GUESS else _table().get(key)
+    researched = RESEARCH.get(key) if target() else None
+    if entry and researched and entry[2:] != ['number']:
+        entry = None  # a line's or a lone day's guess gives way
     if key in HAND:  # no list ever names these; not part of the learned table, so a night's rebuild keeps them
         made = {**zamudil.train_class({'name': HAND[key][0]}), 'source': HAND[key][1]}
     elif entry:
         made = {**zamudil.train_class({'name': entry[0]}), 'source': entry[1]}
         if carried and carried['series'] == made['series']:
             made['features'] = list(carried['features'])  # the table keeps names only
-    else:
+    elif carried or not researched:
         made = carried
+    else:
+        made = zamudil.train_class({'name': researched})
     return {**made, 'planned': False, 'usual': True} if made else None
 
 
