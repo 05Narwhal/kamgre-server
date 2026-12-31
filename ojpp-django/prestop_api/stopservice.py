@@ -126,8 +126,9 @@ _memo: dict = {'of': None, 'ids': frozenset()}
 def empty_markers(markers: list[dict], unserved: set, keep: set) -> set[str]:
     """Ids of the markers all of whose member stops were checked and have no trip, none of them kept. A railway
     station in Slovenia stays: SŽ's replacement buses can stop there with no trip in OTP (sztimetables.py,
-    closures.py). One abroad with nothing for abroad.AHEAD_DAYS goes, as a bus stop does."""
-    return {m['id'] for m in markers if ('rail' not in m['modes'] or m.get('country')) and all(i in unserved for i in members(m)) and not keep & set(members(m))}
+    closures.py). One abroad with nothing for abroad.AHEAD_DAYS goes, as a bus stop does, and so does a pier or a cable
+    station once its season's timetable has ended."""
+    return {m['id'] for m in markers if ('rail' not in m['modes'] or m.get('country') or m.get('vehicle')) and all(i in unserved for i in members(m)) and not keep & set(members(m))}
 
 
 def hidden() -> frozenset:

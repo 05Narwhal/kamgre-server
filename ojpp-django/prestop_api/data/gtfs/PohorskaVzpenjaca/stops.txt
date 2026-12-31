@@ -1,0 +1,3 @@
+stop_id,stop_name,stop_lat,stop_lon
+spodnja,"Pohorska vzpenjača, spodnja postaja",46.532902,15.599211
+zgornja,"Pohorska vzpenjača, zgornja postaja",46.516018,15.579414

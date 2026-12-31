@@ -27,6 +27,12 @@ lacks: its stops may be new to OTP (national_stops), its runs are trains, drawn 
 A folder with a `fills.txt` (route_id) is not a feed of its own: its runs of those lines join the operator's file of the
 same id (Kranj's), on the days that file runs none of the line. Ridango's Kranj file has no Sunday service, while Arriva's
 timetable runs line 15 on Sundays and holidays (NEP, 10 runs) and OTP's older copy has them (Nov 2026).
+
+Lines that are no bus and no train (the coast boat, the castle funicular, the Pohorje cable car) are folders too, told by
+their `route_type` (VEHICLE_TYPES; spec KG5). They follow only their own shapes and nothing live is ever expected of
+them (mapping.OWN_WAY). One that runs on demand (`frequencies.txt`) has opening hours, never departures: its trips are
+kept apart (`frequent`), so no board row, run or journey is made from them. `season.txt` (route_id, start_date,
+end_date) says when a line that does not run all year runs.
 """
 import csv
 import io
@@ -53,6 +59,9 @@ NATIONAL = 'IJPP'  # the correction of the national feed: whole trains it lacks
 KRANJ_COLORS = {'1': '00AEEF', '2': 'FFF200', '3': 'A54786', '4': 'EC008C', '5': '231F20', '6': '00A650',
                 '7': 'F5821F', '11': '806B64', '14': '81D4F7'}
 
+
+# GTFS route_type -> the mode OTP would give it, and what it really is (contract `vehicle`; `mode` keeps its values).
+VEHICLE_TYPES = {'4': ('BUS', 'ferry'), '6': ('CABLE_CAR', 'cableCar'), '7': ('FUNICULAR', 'funicular')}
 
 FOLDER_CHECK = 10  # s between looks into LOCAL_GTFS: owns() asks for every vehicle and trip (900 per vehicle update)
 _folder: dict = {'at': float('-inf'), 'value': ({}, {})}
@@ -145,17 +154,21 @@ def parse(feed: str, data: bytes) -> dict:
     stops = {}
     for s in _rows(z, 'stops.txt'):
         try:
-            stops[q(s['stop_id'])] = {'gtfsId': q(s['stop_id']), 'name': s['stop_name'].strip(), 'lat': float(s['stop_lat']), 'lon': float(s['stop_lon'])}
+            stops[q(s['stop_id'])] = {'gtfsId': q(s['stop_id']), 'name': s['stop_name'].strip(), 'lat': float(s['stop_lat']), 'lon': float(s['stop_lon']),
+                                      **({'approximate': True} if s.get('approximate') == '1' else {})}
         except (KeyError, ValueError):
             continue
+    seasons = {q(r['route_id']): {'from': _iso(r['start_date']), 'to': _iso(r['end_date'])} for r in _rows(z, 'season.txt') if r.get('route_id')}
     routes = {}
     for r in _rows(z, 'routes.txt'):
         name = short_name(r.get('route_short_name') or '', r.get('route_long_name') or '')
         color = (KRANJ_COLORS.get(name) if feed == 'MOKranj' else None) or r.get('route_color') or None
         agency = agencies.get(r.get('agency_id') or '') or next(iter(agencies.values()), {})
+        mode, vehicle = VEHICLE_TYPES.get(r.get('route_type') or '', ('RAIL' if r.get('route_type') == '2' else 'BUS', None))
         routes[q(r['route_id'])] = {
             'gtfsId': q(r['route_id']), 'shortName': name, 'longName': long_name(r.get('route_long_name') or ''),
-            'mode': 'BUS' if (r.get('route_type') or '3') in ('3', '700', '704') else 'RAIL' if r.get('route_type') == '2' else 'BUS',
+            'mode': mode, **({'vehicle': vehicle} if vehicle else {}),
+            **({'season': seasons[q(r['route_id'])]} if q(r['route_id']) in seasons else {}),
             'color': color,
             'agency': {'gtfsId': q(agency.get('agency_id') or 'unknown'), 'name': agency.get('agency_name') or '', 'url': agency.get('agency_url') or ''},
         }
@@ -173,16 +186,29 @@ def parse(feed: str, data: bytes) -> dict:
             continue
         times.setdefault(q(st['trip_id']), []).append({
             'stopId': q(st['stop_id']), 'sequence': int(st['stop_sequence']), 'arrival': arr if arr is not None else dep,
-            'departure': dep if dep is not None else arr, 'pickup': st.get('pickup_type') == '1', 'dropoff': st.get('drop_off_type') == '1'})
-    trips = {}
+            'departure': dep if dep is not None else arr, 'pickup': st.get('pickup_type') == '1', 'dropoff': st.get('drop_off_type') == '1',
+            # Where the run goes from this call on (a boat calling at Izola three times).
+            **({'headsign': st['stop_headsign'].strip()} if st.get('stop_headsign') else {})})
+    # Opening hours of a line that runs on demand: trip id -> [(from, to, headway), ...] in s of the service day.
+    windows: dict[str, list] = {}
+    for f in _rows(z, 'frequencies.txt'):
+        start, end = seconds(f.get('start_time') or ''), seconds(f.get('end_time') or '')
+        if start is None or end is None or end <= start or not (f.get('headway_secs') or '').isdigit():
+            continue
+        windows.setdefault(q(f['trip_id']), []).append((start, end, int(f['headway_secs'])))
+    trips, frequent = {}, {}
     for t in _rows(z, 'trips.txt'):
         tid, rid = q(t['trip_id']), q(t['route_id'])
         stoptimes = sorted((s for s in times.get(tid, []) if s['stopId'] in stops), key=lambda s: s['sequence'])
         if rid not in routes or len(stoptimes) < 2:
             continue
         direction = int(t['direction_id']) if (t.get('direction_id') or '') in ('0', '1') else None
-        trips[tid] = {'id': tid, 'routeId': rid, 'serviceId': t['service_id'], 'headsign': long_name(t.get('trip_headsign') or ''),
-                      'directionId': direction, 'shapeId': t.get('shape_id') or '', 'stops': stoptimes}
+        trip = {'id': tid, 'routeId': rid, 'serviceId': t['service_id'], 'headsign': long_name(t.get('trip_headsign') or ''),
+                'directionId': direction, 'shapeId': t.get('shape_id') or '', 'stops': stoptimes}
+        if tid in windows:
+            frequent[tid] = {**trip, 'windows': sorted(windows[tid])}
+        else:
+            trips[tid] = trip
     calendar = {}
     for c in _rows(z, 'calendar.txt'):
         days = [c.get(d) == '1' for d in ('monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday')]
@@ -192,18 +218,30 @@ def parse(feed: str, data: bytes) -> dict:
         exceptions[(d['service_id'], d['date'])] = d.get('exception_type') == '1'
     replaces = {q(r['route_id']): (r.get('mode') or 'replace').strip() for r in _rows(z, 'replaces.txt') if r.get('route_id')}
     fills = {q(r['route_id']) for r in _rows(z, 'fills.txt') if r.get('route_id')}
-    return {'feed': feed, 'routes': routes, 'trips': trips, 'stops': stops, 'shapes': shapes, 'calendar': calendar,
-            'exceptions': exceptions, **_index(trips), 'replaces': replaces, 'fills': fills}
+    return {'feed': feed, 'routes': routes, 'trips': trips, 'frequent': frequent, 'stops': stops, 'shapes': shapes, 'calendar': calendar,
+            'exceptions': exceptions, **_index(trips, frequent), 'replaces': replaces, 'fills': fills}
 
 
-def _index(trips: dict) -> dict:
+def _iso(day: str) -> str:
+    return datetime.strptime(day, '%Y%m%d').date().isoformat()
+
+
+def _index(trips: dict, frequent: Optional[dict] = None) -> dict:
     by_stop: dict[str, list[tuple[str, int]]] = {}
     stop_routes: dict[str, set] = {}
     for tid, t in trips.items():
         for i, s in enumerate(t['stops']):
             by_stop.setdefault(s['stopId'], []).append((tid, i))
             stop_routes.setdefault(s['stopId'], set()).add(t['routeId'])
+    for t in (frequent or {}).values():
+        for s in t['stops']:
+            stop_routes.setdefault(s['stopId'], set()).add(t['routeId'])
     return {'byStop': by_stop, 'stopRoutes': stop_routes}
+
+
+def _all(feed: dict) -> list[dict]:
+    """A feed's runs and its templates of a line run on demand: what says which lines go where."""
+    return [*feed['trips'].values(), *(feed.get('frequent') or {}).values()]
 
 
 def fill(base: dict, extra: dict) -> dict:
@@ -231,7 +269,7 @@ def fill(base: dict, extra: dict) -> dict:
     stops = {**extra['stops'], **base['stops']}
     shapes = {**base['shapes'], **{ns(k): v for k, v in extra['shapes'].items()}}
     return {**base, 'routes': routes, 'trips': trips, 'stops': stops, 'shapes': shapes, 'calendar': calendar,
-            'exceptions': exceptions, **_index(trips)}
+            'exceptions': exceptions, **_index(trips, base.get('frequent'))}
 
 
 def _load() -> dict[str, dict]:
@@ -295,7 +333,8 @@ def _yielding(feeds: dict) -> dict:
         gone = {rid for rid, r in feed['routes'].items() if sz.train_parts(r['shortName'])[1] in _listed}
         trips = {tid: t for tid, t in feed['trips'].items() if t['routeId'] not in gone}
         # `replaces` stays whole: a correction without it would read as a replacement of the whole national feed.
-        kept = {**feed, 'routes': {rid: r for rid, r in feed['routes'].items() if rid not in gone}, 'trips': trips, **_index(trips)}
+        kept = {**feed, 'routes': {rid: r for rid, r in feed['routes'].items() if rid not in gone}, 'trips': trips,
+                **_index(trips, feed.get('frequent'))}
         _yield.update(of=feeds, listed=_listed, value={**feeds, NATIONAL: kept} if gone else feeds)
     return _yield['value']
 
@@ -413,7 +452,7 @@ def routes() -> dict[str, dict]:
     for feed in whole(_feeds()).values():
         for rid, r in feed['routes'].items():
             agency = r['agency']
-            heads = sorted({(t['directionId'], t['headsign']) for t in feed['trips'].values() if t['routeId'] == rid}, key=lambda x: (x[0] is None, x[0] or 0, x[1]))
+            heads = sorted({(t['directionId'], t['headsign']) for t in _all(feed) if t['routeId'] == rid}, key=lambda x: (x[0] is None, x[0] or 0, x[1]))
             out[rid] = {**r, 'agencyId': agency['gtfsId'], 'agencyName': agency['name'], 'agencyUrl': agency['url'],
                         'patterns': [{'directionId': d, 'headsign': h} for d, h in heads]}
     return out
@@ -425,7 +464,8 @@ def stops() -> list[dict]:
     for feed in whole(_feeds()).values():
         for sid, rids in feed['stopRoutes'].items():
             out.append({**_stop(feed, sid), 'vehicleMode': 'BUS', 'platformCode': None, 'parentStation': None,
-                        'routes': [{'gtfsId': rid, 'mode': feed['routes'][rid]['mode'], 'agency': {'gtfsId': feed['routes'][rid]['agency']['gtfsId']}} for rid in sorted(rids)]})
+                        'routes': [{'gtfsId': rid, 'mode': feed['routes'][rid]['mode'], 'agency': {'gtfsId': feed['routes'][rid]['agency']['gtfsId']},
+                                    **({'vehicle': feed['routes'][rid]['vehicle']} if feed['routes'][rid].get('vehicle') else {})} for rid in sorted(rids)]})
     return out
 
 
@@ -497,19 +537,20 @@ def running_stops(days: Iterable[date]) -> set[str]:
     for feed in _feeds().values():
         live = {t['id'] for t in feed['trips'].values() if any(runs(feed, t['serviceId'], d) for d in days)}
         out |= {sid for sid, at in feed['byStop'].items() if any(tid in live for tid, _ in at)}
+        out |= {s['stopId'] for t in (feed.get('frequent') or {}).values() if any(runs(feed, t['serviceId'], d) for d in days) for s in t['stops']}
     return out
 
 
 def patterns() -> list[dict]:
     """Each distinct run of the loaded feeds as a pattern ({'routeId', 'stops'}), as abroad.reached reads OTP's: a hand-kept
     feed that crosses the border (the Koper - Trst bus) reaches its stops abroad like any service that calls in Slovenia."""
-    seen = {(t['routeId'], tuple(s['stopId'] for s in t['stops'])) for feed in _feeds().values() for t in feed['trips'].values()}
+    seen = {(t['routeId'], tuple(s['stopId'] for s in t['stops'])) for feed in _feeds().values() for t in _all(feed)}
     return [{'routeId': route, 'stops': list(ids)} for route, ids in sorted(seen)]
 
 
 def sequences() -> list[list[str]]:
     """Each distinct run of stops the trips serve, in order (stop directions, stopgroups.directions)."""
-    return [list(run) for feed in whole(_feeds()).values() for run in {tuple(s['stopId'] for s in t['stops']) for t in feed['trips'].values()}]
+    return [list(run) for feed in whole(_feeds()).values() for run in {tuple(s['stopId'] for s in t['stops']) for t in _all(feed)}]
 
 
 def trip_info(trip_id: str) -> dict:
@@ -615,7 +656,7 @@ def added_route(route_id: str, day: date) -> Optional[dict]:
 def _patterns(feed: dict, route_id: str, day: date) -> list[dict]:
     start = day_start(day)
     patterns: dict[tuple, dict] = {}
-    for t in feed['trips'].values():
+    for t in _all(feed):
         if t['routeId'] != route_id:
             continue
         key = (t['directionId'], tuple(s['stopId'] for s in t['stops']))
@@ -624,7 +665,11 @@ def _patterns(feed: dict, route_id: str, day: date) -> list[dict]:
             p = patterns[key] = {'code': _pattern_code(t), 'directionId': t['directionId'], 'headsign': t['headsign'],
                                  'stops': [_stop(feed, s['stopId']) for s in t['stops']],
                                  'shapeCoordinates': feed['shapes'].get(t['shapeId']) or [], 'tripsForDate': []}
-        if runs(feed, t['serviceId'], day):
+        if 'windows' in t:
+            p.setdefault('frequent', [])
+            if runs(feed, t['serviceId'], day):
+                p['frequent'] += [_window(w) for w in t['windows']]
+        elif runs(feed, t['serviceId'], day):
             p['tripsForDate'].append({'gtfsId': t['id'], 'departureStoptime': {'scheduledDeparture': t['stops'][0]['departure'], 'serviceDay': start}})
     # Two variants of one run (different shape ids) share a code: keep codes unique.
     seen: dict[str, int] = {}
@@ -633,6 +678,30 @@ def _patterns(feed: dict, route_id: str, day: date) -> list[dict]:
         if n > 1:
             p['code'] = f'{p["code"]}:{n}'
     return list(patterns.values())
+
+
+def _window(window: tuple) -> dict:
+    """Opening hours of a line run on demand, as the app says them: clock times of the service day."""
+    start, end, headway = window
+    return {'from': f'{start // 3600 % 24:02d}:{start % 3600 // 60:02d}', 'to': f'{end // 3600 % 24:02d}:{end % 3600 // 60:02d}', 'everySeconds': headway}
+
+
+def frequent(stop_ids: Iterable[str], day: date) -> list[dict]:
+    """What leaves `stop_ids` on demand on `day` (the board shows the hours, never made-up departures): per line and
+    direction {'routeId', 'routeName', 'operatorId', 'mode' (OTP's), 'vehicle', 'color', 'destination', 'from', 'to',
+    'everySeconds'}."""
+    wanted, out = set(stop_ids), {}
+    for feed in _feeds().values():
+        for t in (feed.get('frequent') or {}).values():
+            if not wanted & {s['stopId'] for s in t['stops'][:-1]} or not runs(feed, t['serviceId'], day):
+                continue
+            route = feed['routes'][t['routeId']]
+            for window in t['windows']:
+                out[(t['routeId'], t['headsign'], window)] = {
+                    'routeId': t['routeId'], 'routeName': route['shortName'], 'operatorId': route['agency']['gtfsId'],
+                    'mode': route['mode'], 'vehicle': route.get('vehicle'), 'color': f"#{route['color']}" if route.get('color') else None,
+                    'destination': t['headsign'], **_window(window)}
+    return [out[k] for k in sorted(out)]
 
 
 def stoptimes(stop_id: str, start: int, span: int, limit: int, updates: dict) -> Optional[list[dict]]:
@@ -675,7 +744,8 @@ def _stoptimes(feed: dict, stop_id: str, start: int, span: int, limit: int, upda
             if base + (max(live['realtimeDeparture'], live['scheduledDeparture']) if i == 0 else live['realtimeDeparture']) < start:
                 continue
             route = feed['routes'][t['routeId']]
-            out.append({**live, 'headsign': t['headsign'], 'stopPosition': s['sequence'],
+            out.append({**live, 'headsign': s.get('headsign') or t['headsign'], 'stopPosition': s['sequence'],
+                        'previous': _stop(feed, t['stops'][i - 1]['stopId'])['name'] if i else None,
                         'pickupType': 'NONE' if s['pickup'] else 'SCHEDULED', 'dropoffType': 'NONE' if s['dropoff'] else 'SCHEDULED',
                         'stop': {'platformCode': None},
                         'trip': {'gtfsId': tid, 'tripHeadsign': t['headsign'], 'route': route,
@@ -699,6 +769,8 @@ def timetable_runs(now: float, before: int, after: int) -> list[dict]:
         for day in (today - timedelta(days=1), today):
             base = day_start(day)
             for t in feed['trips'].values():
+                if feed['routes'][t['routeId']].get('vehicle'):
+                    continue  # no bus marker on the sea or on a cable
                 if base + t['stops'][0]['departure'] - before <= now <= base + t['stops'][-1]['arrival'] + after and runs(feed, t['serviceId'], day):
                     out.append({'id': t['id'], 'route': feed['routes'][t['routeId']], 'headsign': t['headsign'],
                                 'stops': [_stop(feed, s['stopId']) for s in t['stops']],
@@ -717,8 +789,9 @@ def running(now: float, margin: int = 1800) -> list[dict]:
         for day in (today - timedelta(days=1), today):
             base = day_start(day)
             for t in feed['trips'].values():
-                if feed['routes'][t['routeId']]['mode'] == 'RAIL':
-                    continue  # a live position with no trip is a bus's, never put on a train
+                route = feed['routes'][t['routeId']]
+                if route['mode'] == 'RAIL' or route.get('vehicle'):
+                    continue  # a live position with no trip is a bus's, never put on a train, a boat or a cable
                 if base + t['stops'][0]['departure'] - margin <= now <= base + t['stops'][-1]['arrival'] + margin and runs(feed, t['serviceId'], day):
                     out.append({'id': t['id'], 'routeId': t['routeId'], 'date': day.strftime('%Y%m%d'),
                                 'stops': [(feed['stops'][s['stopId']]['lat'], feed['stops'][s['stopId']]['lon'], base + s['departure'])

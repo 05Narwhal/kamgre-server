@@ -1,0 +1,7 @@
+service_id,date,exception_type
+winter1,20261231,2
+nye,20261231,1
+winter1,20270101,2
+ny,20270101,1
+winter2,20271231,2
+nye,20271231,1

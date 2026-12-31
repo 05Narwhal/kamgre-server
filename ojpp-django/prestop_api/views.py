@@ -423,7 +423,7 @@ def _linked_places(q: str, scope: str, limit: int, lang: str) -> list[dict]:
         for d, s in near:
             if d <= 1500:
                 nearest.setdefault(s['name'], s)
-        return [{'id': s['id'], 'name': s['name'], 'kind': 'station', 'stopId': s['id'], 'modes': s['modes'],
+        return [{'id': s['id'], 'name': s['name'], 'kind': 'station', 'stopId': s['id'], 'modes': s['modes'], **({'vehicle': s['vehicle']} if s.get('vehicle') else {}),
                  'latitude': s['latitude'], 'longitude': s['longitude']} for s in nearest.values()][:limit]
     return [{'id': f'geo:{lat:.6f},{lon:.6f}', 'name': name or f'{lat:.5f}, {lon:.5f}', 'latitude': round(lat, 6), 'longitude': round(lon, 6),
              'kind': 'poi' if name else 'address'}]
@@ -527,7 +527,13 @@ def board(request, stop_id):
     if items is None:
         raise ApiError(404, 'STOP_NOT_FOUND', 'This stop is not in the current timetable.')
     status = 'live' if any(i['quality'] for i in items) else 'scheduled'
-    return envelope({'items': items, 'cursor': None}, status, used=['otp:timetables', 'gtfs-rt:trip-updates'], source_updated=mapping.iso(time.time()))
+    # What leaves on demand (the funicular) is said as that day's opening hours, never as departures.
+    frequent = []
+    if kind == 'departure':
+        poles = sources.board_poles(stop_id, request.GET.get('place') == '1')
+        frequent = supplement.frequent(poles, at.astimezone(supplement.LOCAL).date())
+    extra = {'frequent': [{**f, 'mode': mapping.mode_of(f['mode'])} for f in frequent]} if frequent else {}
+    return envelope({'items': items, 'cursor': None, **extra}, status, used=['otp:timetables', 'gtfs-rt:trip-updates'], source_updated=mapping.iso(time.time()))
 
 
 @csrf_exempt
@@ -812,7 +818,8 @@ def statistics_routes(request):
         operator = companies.canonical(r.get('agencyId'), ids) or f'{r["gtfsId"].split(":")[0]}:unknown'
         item = {'id': r['gtfsId'], 'name': mapping.route_name(r) or r['gtfsId'], 'operatorId': operator,
                 'mode': mapping.mode_of(r.get('mode')), 'origin': origin, 'destination': destination,
-                'directions': mapping.route_directions(r), 'qualities': ['observed'], **mapping.city_of(r),
+                'directions': mapping.route_directions(r), 'qualities': ['observed'], **mapping.city_of(r), **mapping.vehicle_field(r),
+                **({'season': r['season']} if r.get('season') else {}),
                 **({'legIds': sorted(legs[r['gtfsId']])} if r['gtfsId'] in legs else {}),
                 **groups.get(r['gtfsId'], variants.of(r['gtfsId']))}
         # A train is also found by the name a foreign feed gives its stretch abroad ("IR 39" is MV 39).
@@ -1066,7 +1073,7 @@ def line_detail(request, route_id):
     grouped = {**variants.of(line['id']), 'variants': variants.siblings(line['id'])}
     patterns = _dense(line['patterns'])
     extra = {}
-    if line.get('mode') == 'rail':
+    if line.get('mode') == 'rail' and line.get('vehicle') not in mapping.OWN_WAY:
         patterns = _one_way(line['id'], patterns)
         patterns = _with_sibling_trains(line['id'], patterns, variants.same_way(line['id']), _day_param(request))
         if back := variants.way_back(line['id']):

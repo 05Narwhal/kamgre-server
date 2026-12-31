@@ -1,0 +1,11 @@
+route_id,service_id,trip_id,trip_headsign,direction_id,shape_id
+funicular,winter1,up-winter1,Ljubljanski grad,0,up
+funicular,winter1,down-winter1,Krekov trg,1,down
+funicular,summer,up-summer,Ljubljanski grad,0,up
+funicular,summer,down-summer,Krekov trg,1,down
+funicular,winter2,up-winter2,Ljubljanski grad,0,up
+funicular,winter2,down-winter2,Krekov trg,1,down
+funicular,nye,up-nye,Ljubljanski grad,0,up
+funicular,nye,down-nye,Krekov trg,1,down
+funicular,ny,up-ny,Ljubljanski grad,0,up
+funicular,ny,down-ny,Krekov trg,1,down

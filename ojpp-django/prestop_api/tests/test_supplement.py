@@ -146,7 +146,8 @@ class LocalFeedTests(SimpleTestCase):
 
     def test_the_folders_are_feeds_when_turned_on(self):
         with self.settings(PRESTOP_LOCAL_GTFS=True, PRESTOP_KRANJ_GTFS_URL=''):
-            self.assertEqual(set(supplement.feeds()), {'ArrivaKoperTrst', 'Brezice', 'CELEBUS', 'IJPP', 'Jesenice', 'LPP', 'MARPROM', 'MOKoper', 'MOKrsko', 'Piran', 'Postojna', 'Ptuj', 'Sevnica'})
+            self.assertEqual(set(supplement.feeds()), {'ArrivaKoperTrst', 'Brezice', 'CELEBUS', 'GradVzpenjaca', 'IJPP', 'Jesenice', 'LPP', 'MARPROM', 'MOKoper', 'MOKrsko', 'Piran',
+                                                   'PohorskaVzpenjaca', 'Postojna', 'Ptuj', 'Sevnica', 'Zlatoperka'})
         with self.settings(PRESTOP_LOCAL_GTFS=False, PRESTOP_KRANJ_GTFS_URL=''):
             self.assertEqual(supplement.feeds(), {})
 

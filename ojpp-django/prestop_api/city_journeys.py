@@ -57,12 +57,14 @@ _hub_answers: dict[str, tuple[float, dict]] = {}
 # ---------------------------------------------------------------- runs and stops
 
 def _feeds() -> dict:
-    """The loaded supplement feeds; a reload clears what was worked out from the old ones."""
-    feeds = supplement._feeds()
+    """The loaded supplement feeds of city buses and trains; a reload clears what was worked out from the old ones.
+    Boats and cables (mapping.OWN_WAY) are not stitched into journeys as city buses are."""
+    loaded = supplement._feeds()
     with _lock:
-        if _cache['feeds'] is not feeds:
-            _cache.update(feeds=feeds, days={}, near={}, along={}, hubs=None)
-    return feeds
+        if _cache.get('of') is not loaded:
+            feeds = {name: f for name, f in loaded.items() if not any(r.get('vehicle') in mapping.OWN_WAY for r in f['routes'].values())}
+            _cache.update(of=loaded, feeds=feeds, days={}, near={}, along={}, hubs=None)
+        return _cache['feeds']
 
 
 def _day_runs(day: date) -> tuple[list[dict], dict]:
@@ -491,7 +493,7 @@ def _hubs() -> list[dict]:
     hit = _cache['hubs']
     if hit is not None and hit[0] is snap.value:
         return hit[1]
-    found = [s for s in snap.value['list'] if 'rail' in (s.get('modes') or []) and _near(s['latitude'], s['longitude'], HUB_METERS)]
+    found = [s for s in snap.value['list'] if 'rail' in (s.get('modes') or []) and not s.get('vehicle') and _near(s['latitude'], s['longitude'], HUB_METERS)]
     _cache['hubs'] = (snap.value, found)
     return found
 

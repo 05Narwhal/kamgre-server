@@ -1,0 +1,26 @@
+trip_id,arrival_time,departure_time,stop_id,stop_sequence,stop_headsign
+wd1,08:00:00,08:00:00,izola,1,Koper
+wd1,08:30:00,08:35:00,koper,2,
+wd1,09:05:00,09:10:00,izola,3,Piran
+wd1,09:55:00,10:55:00,piran,4,
+wd1,11:40:00,11:40:00,izola,5,
+wd2,11:45:00,11:45:00,izola,1,Koper
+wd2,12:15:00,12:20:00,koper,2,
+wd2,12:50:00,15:00:00,izola,3,Piran
+wd2,15:45:00,15:50:00,piran,4,
+wd2,16:35:00,16:35:00,izola,5,
+wd3,16:40:00,16:40:00,izola,1,Koper
+wd3,17:10:00,18:10:00,koper,2,
+wd3,18:40:00,18:45:00,izola,3,Piran
+wd3,19:30:00,19:35:00,piran,4,
+wd3,20:20:00,20:20:00,izola,5,
+su1,08:15:00,08:15:00,izola,1,Ankaran – Koper
+su1,08:55:00,09:00:00,ankaran,2,
+su1,09:15:00,09:20:00,koper,3,
+su1,09:50:00,09:55:00,izola,4,Piran
+su1,10:40:00,11:40:00,piran,5,
+su1,12:25:00,12:25:00,izola,6,
+su2,12:30:00,12:30:00,izola,1,Ankaran – Koper
+su2,13:10:00,13:15:00,ankaran,2,
+su2,13:30:00,13:35:00,koper,3,
+su2,14:05:00,14:05:00,izola,4,

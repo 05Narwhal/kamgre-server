@@ -443,7 +443,7 @@ def plan(trips: list[dict], real: dict[str, list[dict]], alerts: list[dict], bus
     A notice with an "ok" timetable decides every train: those in no column run as trains. An "unsure" one decides
     only the trains of its good columns. A train with a column that cannot be used (a problem, a stop not found),
     a "failed" timetable or none at all: guessed from the notice as before."""
-    bus_stops = [s for s in stop_index['list'] if 'bus' in s['modes']]
+    bus_stops = [s for s in stop_index['list'] if 'bus' in s['modes'] and not s.get('vehicle')]
     timed = timetable_buses(trips, alerts, tables, stop_index, points, bus_stops) if tables else {'buses': [], 'suppressed': {}, 'decided': {}}
     kept = {k: v for k, v in ((k, [s for s in v if s['busTripId'] not in timed['suppressed']]) for k, v in real.items()) if v}
     # A train a timetable's buses replace gets no guessed bus from another notice: SŽ's timetable says where it still

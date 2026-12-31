@@ -1,0 +1,5 @@
+stop_id,stop_name,stop_lat,stop_lon,approximate
+izola,Izola pomol,45.537658,13.654924,
+koper,Koper pomol,45.54824,13.723821,1
+piran,Piran pomol,45.526468,13.566663,
+ankaran,Ankaran Valdoltra pomol,45.57785,13.73064,1

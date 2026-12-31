@@ -10,6 +10,11 @@ from datetime import date, datetime, timezone
 from typing import Any, Iterable, Optional
 
 RAIL_MODES = {'RAIL', 'TRAM', 'SUBWAY', 'MONORAIL', 'FUNICULAR', 'CABLE_CAR', 'GONDOLA'}
+# What runs neither on the roads nor on the railway (contract `vehicle`): its shape is its timetable's own and is never
+# matched, it is no railway station, and no live position or delay is ever expected of it.
+OWN_WAY = frozenset({'ferry', 'funicular', 'cableCar'})
+# SŽ's car-carrying train (avtovlak) is in the national feed as trains named "AVT 850".
+CAR_TRAIN = re.compile(r'^AVT ?\d')
 MAX_VEHICLE_AGE = 15 * 60
 # A delay this large (s, late or early) is believed only when the vehicle's own report confirms it: a bus still
 # reporting the trip it finished hours ago (N0127, 19 Oct: its 07:05 run "+208 min" at 10:39) or matched to another
@@ -53,7 +58,10 @@ def build_stops(otp_stops: Iterable[dict]) -> list[dict]:
         agencies = Counter((r.get('agency') or {}).get('gtfsId') for r in routes if r.get('agency'))
         rail_agencies = [(r.get('agency') or {}).get('gtfsId') for r in routes if mode_of(r.get('mode')) == 'rail' and r.get('agency')]
         operator = rail_agencies[0] if rail_agencies else (agencies.most_common(1)[0][0] if agencies else s['gtfsId'].split(':')[0] + ':unknown')
+        kinds = {vehicle_of(r) for r in routes}  # a pier or a funicular station; a stop with buses or trains too is theirs
         out.append({
+            **({'vehicle': next(iter(kinds))} if len(kinds) == 1 and kinds <= OWN_WAY else {}),
+            **({'approximate': True} if s.get('approximate') else {}),
             'id': s['gtfsId'], 'name': s.get('name') or s['gtfsId'],
             'latitude': round(s['lat'], 6), 'longitude': round(s['lon'], 6),
             'modes': modes, 'operatorId': operator, 'operatorIds': sorted(a for a in agencies if a),
@@ -67,6 +75,23 @@ def build_stops(otp_stops: Iterable[dict]) -> list[dict]:
 
 def route_name(route: dict) -> str:
     return (route.get('shortName') or route.get('longName') or route.get('gtfsId', '')).strip()
+
+
+def vehicle_of(route: dict) -> Optional[str]:
+    """What a route's `mode` cannot say: 'ferry', 'funicular', 'cableCar' (timetable folders, supplement.py) or
+    'carTrain'; None for a bus or a train."""
+    if route.get('vehicle'):
+        return route['vehicle']
+    agency = (route.get('agency') or {}).get('gtfsId') or route.get('agencyId')
+    if agency == 'IJPP:1161' and CAR_TRAIN.match(route.get('shortName') or '') and not is_replacement(route):
+        return 'carTrain'
+    return None
+
+
+def vehicle_field(route: dict) -> dict:
+    """{'vehicle': ...} where there is one, else {}: spread into a payload."""
+    vehicle = vehicle_of(route)
+    return {'vehicle': vehicle} if vehicle else {}
 
 
 def city_of(route: dict, route_id: Optional[str] = None) -> dict:
@@ -496,7 +521,7 @@ def build_vehicles(positions: Iterable[dict], trip_updates: dict, trips: dict, r
             'latitude': round(pos['latitude'], 6), 'longitude': round(pos['longitude'], 6),
             'mode': mode_of(route.get('mode')),
             'operatorId': route.get('agencyId') or f'{feed}:unknown',
-            'routeId': route_id, 'routeName': route_name(route) or '?', **city_of(route, route_id),
+            'routeId': route_id, 'routeName': route_name(route) or '?', **city_of(route, route_id), **vehicle_field(route),
             'destination': info.get('destination') or info.get('headsign') or '',
             'nextStop': stop_names.get(stop_id) if stop_id else None,
             'bearing': float(bearing) % 360 if isinstance(bearing, (int, float)) else None,
@@ -689,6 +714,8 @@ def build_board(stop_id: str, stoptimes: Iterable[dict], kind: str, alerts: list
         other_end = stopfix.renamed(end.get('gtfsId'), end.get('name'))
         if end.get('gtfsId') == stop_id:  # a loop: its own stop says nothing about where it goes, its headsign does
             other_end = st.get('headsign') or trip.get('tripHeadsign') or other_end
+            if kind == 'arrival' and vehicle_of(route) in OWN_WAY:  # a boat's stop headsign says where it goes next
+                other_end = st.get('previous') or other_end
         elif abroad.is_abroad_stop(other_end, end.get('gtfsId')):
             country = abroad.country_of(other_end, end.get('gtfsId'))
             # Where the feed ends a train short, its real end (onward.py): "Benetke Mestre", not Gorizia.
@@ -712,7 +739,7 @@ def build_board(stop_id: str, stoptimes: Iterable[dict], kind: str, alerts: list
             'id': f'{trip_id}@{day}/{st.get("stopPosition", 0)}',
             'stopId': stop_id, 'tripId': trip_id, 'routeId': route_id,
             'operatorId': (route.get('agency') or {}).get('gtfsId') or f'{route_id.split(":")[0]}:unknown',
-            'routeName': route_name(route) or '?', **city_of(route, route_id), 'mode': mode_of(route.get('mode')),
+            'routeName': route_name(route) or '?', **city_of(route, route_id), 'mode': mode_of(route.get('mode')), **vehicle_field(route),
             'destination': other_end or st.get('headsign') or trip.get('tripHeadsign') or '',
             **({'destinationCountry': country} if country else {}),
             'scheduledAt': iso(scheduled),

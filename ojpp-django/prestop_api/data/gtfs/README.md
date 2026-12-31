@@ -145,3 +145,48 @@ number like the feed's), and a train the feed starts listing itself is dropped f
   trains are taken) for the Croatian stations and the days, and
   <https://www.hzpp.hr/hr/medunarodni-2/pogranicni-vlakovi> (updated 18 Dec 2026) for the times at Lendava; both read
   31 Dec 2026. The calendar ends 10 Dec 2027: run the script again for the next timetable.
+
+## Boats and cables (KG5: Zlatoperka, GradVzpenjaca, PohorskaVzpenjaca)
+
+Lines that are neither bus nor train. `route_type` says what they are (`supplement.VEHICLE_TYPES`: 4 boat, 6 cable car,
+7 funicular) and reaches the app as `vehicle`. Their shapes are ours and are never matched to roads or rails; no live
+position or delay is expected of them, their stops never merge with a bus stop or a railway station, and they are not
+stitched into journeys the way city buses are. Times and hours are typed from the operator's page; no date is made up.
+The car train is not here: the national feed has it as its `AVT` trains (`mapping.vehicle_of` names them).
+
+Columns and files GTFS lacks: `approximate` in `stops.txt` (the exact berth is not confirmed), `season.txt`
+(route_id, start_date, end_date) for a line that does not run all year, `stop_headsign` for where a boat goes from
+each call. `frequencies.txt` marks a line run on demand: its trips are opening hours, shown as such, never departures.
+
+### Zlatoperka (coast boat)
+
+- Source, read 2026-12-30: <https://visitkoper.si/z-ladjo-zlatoperka-po-slovenski-obali/>, visitizola.com, and the
+  timetable pictures of <https://obalaplus.si/od-6-julija-znova-vozi-ladja-zlatoperka-preverite-vozni-red/> (3. 7. 2026).
+- Season 2026 only: 6 July to 27 August, Monday to Thursday and Sunday (Ankaran on Sundays only). Bad weather cancels.
+  **2027 is not published: nothing runs until a timetable for it is read and typed in** (`calendar.txt`, `season.txt`).
+- Piers: Piran (by the red lighthouse) and Izola (before Hotel Marina) are OpenStreetMap's ferry terminals. Koper (at
+  Ukmarjev trg) and Ankaran Valdoltra are where the operator names them, not confirmed berths.
+- Way: Izola – Piran is OpenStreetMap way 1510401428. The legs to Koper and Ankaran are drawn by hand over water and
+  checked against OpenStreetMap's coastline and piers: no segment crosses land.
+
+### GradVzpenjaca (Ljubljana Castle funicular)
+
+- Source, read 2026-12-31: <https://www.ljubljanskigrad.si/sl/nacrtovanje-obiska/odpiralni-casi/>, column "Vzpenjača":
+  9.00–19.00 January to April and October to December, 9.00–22.00 May to September; 31. 12. to 17.00, 1. 1. from 10.00.
+  (The table below it, 9.00–18.00 and 9.00–20.00, is the café's.) A ride takes 60 s, a full cycle 240 s:
+  <https://www.ljubljanskigrad.si/en/plan-your-visit/funicular-railway-en-us/>.
+- It stops for maintenance in early spring; the dates of 2027 are not published and are not in the file.
+- Valid to 2027-12-31: read the page again before then. Way: OpenStreetMap ways 144464067 and 711268842.
+
+### PohorskaVzpenjaca (Pohorje cable car, Marprom)
+
+- Source, read 2026-12-31: the operator's calendar for 1. 1. to 31. 12. 2026
+  (<https://www.visitpohorje.si/wp-content/uploads/2026/03/Koledar-delovanja-KKZ-2026_web-2.pdf>) and its pages
+  <https://www.visitpohorje.si/obratovalni-casi/> and <https://www.visitpohorje.si/en/cable-car/operating-cable-car/>.
+- Every full hour 7:00–21:00, Thursdays to 2:00. No ride at 8:00 on Mondays, nor at 18:00 while the ski resort runs
+  (each web page names only one of the two; the calendar's note has both).
+- **The calendar ends on 31. 12. 2026 and 2027 is not published: nothing runs until it is typed in** (`calendar.txt`,
+  `season.txt`). Marprom dated 2026's on 31. 12. 2025, so read the pages again early in January.
+- Only December 2026 is in `calendar.txt` (the earlier months are past and had inspection stops of their own). The new
+  year's `calendar_dates.txt` needs its inspection days. Non-stop running for skiers and bikers is not modelled.
+- The ride takes 7 minutes and the way are OpenStreetMap way 45955187 (`aerialway:duration`).

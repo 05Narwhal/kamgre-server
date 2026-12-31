@@ -325,11 +325,13 @@ def merge(stops: list[dict], forced: Optional[dict[str, str]] = None,
         cells.setdefault(_cell(s), []).append(i)
     pairs = []
     for i, a in enumerate(stops):
+        if a.get('vehicle'):
+            continue  # a pier or a funicular station is a place of its own, never a bus stop's or a railway station's
         cy, cx = _cell(a)
         for dy in (-1, 0, 1):
             for dx in (-1, 0, 1):
                 for j in cells.get((cy + dy, cx + dx), ()):
-                    if j <= i or (d := meters(a, stops[j])) > MERGE_METERS:
+                    if j <= i or stops[j].get('vehicle') or (d := meters(a, stops[j])) > MERGE_METERS:
                         continue
                     if keys[i] == keys[j] or similar(a['name'], stops[j]['name']):
                         pairs.append((d, i, j, True))
@@ -432,7 +434,7 @@ def place_sides(markers: list[dict], stops: list[dict], ways: dict, fixed: set[s
     from the middle (between the two, or as far apart as the feeds had them). Markers with a hand-placed member
     (`fixed` stop ids: stop_overrides.csv) and railway stations stay. `osm`: (lat, lon) of OSM bus stops."""
     by_id = {s['id']: s for s in stops}
-    bus = [m for m in markers if 'rail' not in m['modes'] and not fixed & set(m.get('memberIds') or [m['id']])]
+    bus = [m for m in markers if 'rail' not in m['modes'] and not m.get('vehicle') and not fixed & set(m.get('memberIds') or [m['id']])]
     way_of = {m['id']: group_way([by_id[i] for i in m.get('memberIds') or [m['id']] if i in by_id], ways) for m in bus}
     cells: dict[tuple[int, int], list[dict]] = {}
     for m in bus:
@@ -492,7 +494,7 @@ def places(markers: list[dict]) -> dict[str, str]:
     further apart is refused, so places never chain along a road. Railway stations are places of their own. The key
     is the place's smallest marker id (`place_names` gives its label). Merging and ids are untouched (`merge`); this
     only says which markers to draw as one when zoomed out."""
-    bus = [m for m in markers if 'rail' not in m['modes']]
+    bus = [m for m in markers if 'rail' not in m['modes'] and not m.get('vehicle')]
     keys = [normalize(m['name']) for m in bus]
     cells: dict[tuple[int, int], list[int]] = {}
     for i, m in enumerate(bus):
@@ -571,7 +573,7 @@ def sites(markers: list[dict], barriers: Optional[dict] = None) -> dict[str, str
     are never in a site (they and a far bus stop are a town result, sources.search_stations). Merging, ids and the map
     are untouched (`merge`, `places`)."""
     barriers = barriers or {}
-    bus = [m for m in markers if 'rail' not in m['modes']]
+    bus = [m for m in markers if 'rail' not in m['modes'] and not m.get('vehicle')]
     keys = [name_key(m['name']) for m in bus]
     cells: dict[tuple[int, int], list[int]] = {}
     for i, m in enumerate(bus):

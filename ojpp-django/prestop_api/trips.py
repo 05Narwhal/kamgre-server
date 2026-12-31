@@ -88,14 +88,18 @@ _times = _Store(TIMES_TTL)
 _lines = _Store(LINE_TTL, 500)
 
 
-def road_shape(raw: list, stops: list[dict], mode: str, deadline: Optional[float], replacement: bool = False, from_bay: bool = False) -> tuple[list, bool]:
+def road_shape(raw: list, stops: list[dict], mode: str, deadline: Optional[float], replacement: bool = False, from_bay: bool = False,
+               own_way: bool = False) -> tuple[list, bool]:
     """The shape to draw and move vehicles on: bus shapes are repaired where the feed's is
     missing or wrong (see roads.py); an SŽ replacement bus's is routed on the roads between its
     stops, because the feed gives it the railway's; a bus leaving from a bay (platforms.py) drives
     out of it to its second stop, and one ending in a bay (`parked`) drives into it from the last but one; the line
     always reaches the bay itself, also where the router stops at the road beside it; a train's follows the railway (railtrack.py), also when the feed gives it no shape
-    at all, stop to stop; (geometry, complete)."""
+    at all, stop to stop; (geometry, complete). `own_way`: a boat or a cable (mapping.OWN_WAY) is drawn as its
+    timetable has it, never matched to a road or a railway."""
     complete = True
+    if own_way:
+        return simplify(raw if len(raw) >= 2 else [[s['lon'], s['lat']] for s in stops], SHAPE_POINTS), True
     if mode == 'bus':
         raw, complete = roads.repair_in_bays(raw, stops, deadline, road_only=replacement, from_bay=from_bay)
     elif mode == 'rail':
@@ -124,6 +128,7 @@ def _build_static(t: dict, deadline: Optional[float] = None) -> Optional[dict]:
     replacement = mapping.is_replacement(route)
     stops = _corrected([s['stop'] for s in stoptimes], replacement)
     mode = mapping.mode_of(route.get('mode'))
+    vehicle = mapping.vehicle_of(route)
     bay = None
     departure = _first_departure(t)
     if mode == 'bus':  # leaving a big bus station: from its bay (platforms.py)
@@ -132,19 +137,21 @@ def _build_static(t: dict, deadline: Optional[float] = None) -> Optional[dict]:
     destination = platforms.origin_area(stops[-1].get('gtfsId') or '') if mode == 'bus' else None
     parks = platforms.destination_bays(stops[-1].get('gtfsId') or '', towards=stops[0].get('name') or '') if destination else []
     raw = t.get('shapeCoordinates') or mapping.decode_polyline((t.get('tripGeometry') or {}).get('points') or '')
-    geometry, complete = road_shape(raw, stops, mode, deadline, replacement, from_bay=bool(bay))
+    geometry, complete = road_shape(raw, stops, mode, deadline, replacement, from_bay=bool(bay), own_way=vehicle in mapping.OWN_WAY)
     distances = stop_distances(geometry, stops)
     length = cumulative(geometry)[-1] if len(geometry) > 1 else 0.0
     return {
         'id': t['gtfsId'], 'routeId': route.get('gtfsId'), 'routeName': mapping.route_name(route) or '?', **mapping.city_of(route),
         'operatorId': (route.get('agency') or {}).get('gtfsId') or f'{t["gtfsId"].split(":")[0]}:unknown',
         'mode': mapping.mode_of(route.get('mode')), 'color': f'#{route["color"]}' if route.get('color') else None,
+        **({'vehicle': vehicle} if vehicle else {}),
         'destination': goes or stopfix.renamed(stops[-1].get('gtfsId'), stops[-1].get('name')) or t.get('tripHeadsign') or '', 'directionId': mapping.direction_key(t.get('directionId')),
         **({'comesFrom': comes} if comes else {}),
         'patternId': (t.get('pattern') or {}).get('code') or t['gtfsId'],
         'length': round(length, 1), 'geometry': geometry,
         'stops': [{'stopId': s['gtfsId'], 'name': stopfix.renamed(s['gtfsId'], s.get('name') or s['gtfsId']), 'latitude': round(s['lat'], 6), 'longitude': round(s['lon'], 6),
-                   'distance': d, 'position': st['stopPosition'], **({'platform': s['bay'], 'platformUsual': s['bayUsual']} if s.get('bay') else {})}
+                   'distance': d, 'position': st['stopPosition'], **({'platform': s['bay'], 'platformUsual': s['bayUsual']} if s.get('bay') else {}),
+                   **({'approximate': True} if s.get('approximate') else {})}
                   for s, d, st in zip(stops, distances, stoptimes)],
         'complete': complete, 'replacement': replacement,
         # Where a bus waits before it leaves and parks after it arrives (a bus station's ground), and
@@ -294,7 +301,7 @@ def _carried_live(out: dict[str, dict]) -> None:
     waits_shown = trainlive.waits_open()
     for trip_id, run in out.items():
         static, times = run['static'], run['times']
-        if static.get('mode') != 'rail' or static.get('replacement') or not times:
+        if static.get('mode') != 'rail' or static.get('replacement') or static.get('vehicle') in mapping.OWN_WAY or not times:
             continue
         start = times[0]['serviceDay'] + times[0]['scheduledDeparture']
         came = trainlive.carried_for_trip(trip_id, start) if trainlive.may_carry(static.get('routeName')) else None
@@ -433,6 +440,7 @@ def build_trip(entry: dict, typical: dict[str, float], geometry: bool = True, dw
     return {
         **{k: static[k] for k in ('id', 'routeId', 'routeName', 'operatorId', 'mode', 'color', 'destination', 'directionId', 'patternId', 'length')},
         **({'city': static['city']} if static.get('city') else {}),
+        **({'vehicle': static['vehicle']} if static.get('vehicle') else {}),
         'serviceDate': entry['serviceDate'].isoformat(), 'realtime': realtime,
         # The shape is still being routed (see roads.py), or the bay it leaves from is about to be
         # announced (platforms.py): fetch the trip again shortly.
@@ -657,7 +665,8 @@ def build_line(route: dict, day: date, deadline: Optional[float] = None) -> tupl
             times = [st['serviceDay'] + st['scheduledDeparture'] for st in ((t.get('departureStoptime') or {}) for t in p.get('tripsForDate') or [])
                      if st.get('serviceDay') is not None and st.get('scheduledDeparture') is not None]
             stops, bay = platforms.place(stops, min(times, default=None), stops[-1].get('name') or p.get('headsign') or '')
-        geometry, done = road_shape(raw, stops, mapping.mode_of(route.get('mode')), deadline, replacement, from_bay=bool(bay))
+        geometry, done = road_shape(raw, stops, mapping.mode_of(route.get('mode')), deadline, replacement, from_bay=bool(bay),
+                                    own_way=mapping.vehicle_of(route) in mapping.OWN_WAY)
         complete = complete and done
         distances = stop_distances(geometry, stops)
         patterns.append({
@@ -666,10 +675,14 @@ def build_line(route: dict, day: date, deadline: Optional[float] = None) -> tupl
             **({'goesTo': goes} if goes else {}),
             'tripCount': len(p.get('tripsForDate') or []),
             'departures': _departures(p.get('tripsForDate') or []),
+            # A line run on demand: the day's opening hours instead of departures (empty: closed that day).
+            **({'frequent': sorted({(w['from'], w['to'], w['everySeconds']): w for w in p['frequent']}.values(), key=lambda w: w['from'])}
+               if 'frequent' in p else {}),
             'length': round(cumulative(geometry)[-1], 1) if len(geometry) > 1 else 0.0,
             'geometry': geometry,
             'stops': [{'stopId': s['gtfsId'], 'name': stopfix.renamed(s['gtfsId'], s.get('name') or s['gtfsId']), 'latitude': round(s['lat'], 6),
-                       'longitude': round(s['lon'], 6), 'distance': d} for s, d in zip(stops, distances)],
+                       'longitude': round(s['lon'], 6), 'distance': d,
+                       **({'approximate': True} if s.get('approximate') else {})} for s, d in zip(stops, distances)],
         })
     # Busiest variants first; rare variants (depot runs, school trips) last.
     patterns.sort(key=lambda p: (-p['tripCount'], p['directionId'], -len(p['stops'])))
@@ -689,6 +702,7 @@ def build_line(route: dict, day: date, deadline: Optional[float] = None) -> tupl
         'id': route['gtfsId'], 'name': mapping.route_name(route) or route['gtfsId'], 'longName': long_name, **mapping.city_of(route),
         'operatorId': agency.get('gtfsId') or f'{route["gtfsId"].split(":")[0]}:unknown', 'operatorName': agency.get('name') or '',
         'mode': mapping.mode_of(route.get('mode')), 'color': f'#{route["color"]}' if route.get('color') else None,
+        **mapping.vehicle_field(route), **({'season': route['season']} if route.get('season') else {}),
         'origin': origin, 'destination': destination, 'serviceDate': day.isoformat(), 'patterns': patterns[:12],
         'provisional': not complete,
         # An SŽ replacement bus: the line screen draws it in the replacement orange, not the railway's blue.

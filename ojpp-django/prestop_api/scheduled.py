@@ -790,7 +790,7 @@ def vehicles(now: Optional[float] = None, skip_trips: frozenset = frozenset(), l
         ends = abroad.scheduled_ends(trip)
         out.append({
             'id': f'{feed}:scheduled-{local}', 'name': mapping.route_name(route) or trip['id'],
-            'latitude': round(lat, 6), 'longitude': round(lon, 6), 'mode': 'bus' if replacement else 'rail',
+            'latitude': round(lat, 6), 'longitude': round(lon, 6), 'mode': 'bus' if replacement else 'rail', **mapping.vehicle_field(route),
             'operatorId': (route.get('agency') or {}).get('gtfsId') or f'{feed}:unknown',
             'routeId': route['gtfsId'], 'routeName': mapping.route_name(route) or '?',
             'destination': ends[1] or trip.get('to') or _end_name(stops[-1]) or trip.get('headsign') or '',

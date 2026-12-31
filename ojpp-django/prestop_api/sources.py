@@ -1095,7 +1095,7 @@ def ranked_stations(q: str, limit: int) -> list[tuple[int, dict]]:
         matches = [query.match(n, rail='rail' in s['modes']) for n in (s['name'], abroad.place(s['name']) if s['id'] in beyond else None) if n]
         best = min((m for m in matches if m is not None), default=None)
         name = query.known.get(s['name']) or names.fold(s['name'])
-        if 'rail' in s['modes']:
+        if 'rail' in s['modes'] and not s.get('vehicle'):
             railway.add(name)
             if best is not None:
                 groups.setdefault(name, []).append(s)
@@ -1125,12 +1125,12 @@ def ranked_stations(q: str, limit: int) -> list[tuple[int, dict]]:
         folded = [names.fold(n) for n in (name, *(s['name'] for s in c))]
         if head['id'] in beyond:
             folded.append(names.fold(abroad.place(head['name'])))
-        rail = 'rail' in head['modes']
+        rail = 'rail' in head['modes'] and not head.get('vehicle')
         asked = (query.kind == 'rail' and rail) or \
             (query.kind == 'bus' and any(stopgroups.BUS_STATION_WORDS.search(n) for n in folded))
         places.append({
             'id': head['id'], 'name': name, 'kind': 'station', 'stopId': head['id'],
-            'modes': sorted({m for s in c for m in s.get('modes', [])}),
+            'modes': sorted({m for s in c for m in s.get('modes', [])}), **({'vehicle': head['vehicle']} if head.get('vehicle') else {}),
             'latitude': round(sum(s['latitude'] for s in c) / len(c), 6),
             'longitude': round(sum(s['longitude'] for s in c) / len(c), 6),
             '_rank': (match, needle not in folded, not asked, not any(n.startswith(needle) for n in folded), not rail, -len(c), len(name)),
