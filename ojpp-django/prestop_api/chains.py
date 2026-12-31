@@ -27,7 +27,7 @@ MAX_WAIT = 3 * 3600      # s: a longer wait at a change is not this trip any mor
 BOARDS = 40              # boards read for one request at most
 SEARCH_SECONDS = 12      # ... and for no longer than this: the app gives up at 15
 RUNS_AT_ONCE = 6         # runs whose stops are loaded together
-FIRST_RUNS = 30          # departures of the first ride tried at most
+FIRST_RUNS = 120         # departures of one ride tried at most: a bus every 10 minutes goes on while another line is out
 SAME_PLACE = 30          # m: two ride ends this close need no walk
 KEEP = 30                # s an answer is kept
 KEEP_NEXT_DAY = 600      # s the next day a chain runs is kept: it takes several boards to find
@@ -355,24 +355,36 @@ def _walking(before: dict, origin: dict) -> float:
     return transfer_walk._on_foot(meters) if meters > SAME_PLACE else 0.0
 
 
+def _held(previous: dict, leg: dict) -> bool:
+    """A train and the bus running for it: SŽ holds one for the other, as the planner's journeys say."""
+    bus, train = (previous, leg) if previous.get('replacement') else (leg, previous)
+    return (bool(bus.get('replacement')) and not train.get('replacement') and train['mode'] == 'rail'
+            and bus.get('replacesTrain') == train['routeName'])
+
+
 def _change(previous: dict, previous_start: int, leg: dict, run: dict, slack: int) -> Optional[tuple[dict, float]]:
     """(the transfer, s of walking) from `previous` onto `leg`, or None when there is not the time for it."""
     walking = _walking(previous['destination'], leg['origin'])
     level = predictions.stay_info(previous, {'tripStart': previous_start}, leg, {'tripStart': _trip_start(run)}, walking)
     available = _ts(leg['effectiveDeparture']) - _ts(previous['effectiveArrival'])
-    if level and level[0] == 'sure':  # the same vehicle goes on: nothing to change
+    # The same run goes on (a train saved in the pieces a replaced stretch cut it into), or a learned stay.
+    if previous['tripId'] == leg['tripId'] or (level and level[0] == 'sure'):  # the same vehicle: nothing to change
         leg['stayLevel'], leg['staysOnVehicle'] = 'sure', True
         return None if available < 0 else ({}, 0.0)
     track = tracks.tracks.track(previous['routeName'], previous['destination']['stopId'],
                                 _ts(previous['scheduledArrival']))[0] if previous['mode'] == 'rail' else None
     required, kind = transfer_walk.walk(previous, leg, walking, track)
-    status, meets, rating = transfer_walk.rate(available, required, slack)
+    held = _held(previous, leg)
+    if held:  # waited for, so any time that is not already past will do
+        status, meets, rating = ('safe', True, transfer_walk.rating_of('safe')) if available >= 0 else ('missed', False, None)
+    else:
+        status, meets, rating = transfer_walk.rate(available, required, slack)
     if status != 'safe':
         return None
     leg['stayLevel'] = level[0] if level else None
     return ({'requiredSeconds': required, 'safetySeconds': slack, 'availableSeconds': round(available), 'platform': leg.get('platform'),
              'meetsSafetyMargin': meets, 'status': status, 'legId': leg['id'], 'walkSeconds': required, 'walkKind': kind,
-             'rating': rating}, walking)
+             'rating': rating, **({'held': True} if held else {})}, walking)
 
 
 def journey(search: Search, chain: list[dict], first: tuple, slack: int) -> Optional[dict]:
@@ -404,7 +416,7 @@ def journey(search: Search, chain: list[dict], first: tuple, slack: int) -> Opti
             'scheduledDeparture': legs[0]['scheduledDeparture'], 'scheduledArrival': legs[-1]['scheduledArrival'],
             'effectiveDeparture': legs[0]['effectiveDeparture'], 'effectiveArrival': legs[-1]['effectiveArrival'],
             'walkSeconds': round(sum(_ts(l['effectiveArrival']) - _ts(l['effectiveDeparture']) for l in legs if l['mode'] == 'walk')),
-            'transferCount': len(transfers), 'transfers': transfers, 'notices': [],
+            'transferCount': sum(1 for t in transfers if not t.get('held')), 'transfers': transfers, 'notices': [],
             'freshness': 'live' if any(l['delaySeconds'] is not None for l in rides) else 'scheduled'}
 
 

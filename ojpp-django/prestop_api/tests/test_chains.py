@@ -172,6 +172,33 @@ class ChainTests(ChainCase):
 
 
 class SearchTests(ChainCase):
+    def test_a_frequent_first_bus_says_the_next_day_the_other_line_runs(self):
+        often = [(f'a{n}', '1', [('T:a', hhmm(10, 1 + n)), ('T:b', hhmm(10, 11 + n))]) for n in range(40)]
+        tomorrow = [('b', '1', [('T:a', 86400 + hhmm(9)), ('T:b', 86400 + hhmm(9, 10))]),
+                    ('c', '2', [('T:b', 86400 + hhmm(9, 20)), ('T:c', 86400 + hhmm(9, 40))])]
+        self.serve(Timetable(*often, *tomorrow))
+        out = self.ask([ride('1', 'T:a', 'T:b'), ride('2', 'T:b', 'T:c')])
+        self.assertEqual([leg['tripId'] for leg in out['data'][0]['legs']], ['b', 'c'])
+
+    def test_a_train_saved_in_two_pieces_stays_one_ride_when_it_runs_through_again(self):
+        self.serve(Timetable(('t', 'LP 1', [('T:a', hhmm(10, 5)), ('T:b', hhmm(10, 20)), ('T:c', hhmm(10, 40))]), mode='rail'))
+        first = self.ask([ride('LP 1', 'T:a', 'T:b', mode='rail'), ride('LP 1', 'T:b', 'T:c', mode='rail')])['data'][0]
+        self.assertEqual([leg['tripId'] for leg in first['legs']], ['t', 't'])
+        self.assertEqual((first['transferCount'], first['transfers']), (0, []))
+
+    def test_a_change_between_a_train_and_its_replacement_bus_is_held(self):
+        train = {'mode': 'rail', 'routeName': 'LP 1', 'tripId': 't', 'destination': stop('T:b'), 'origin': stop('T:a'),
+                 'scheduledArrival': iso(DAY + hhmm(10, 20)), 'effectiveArrival': iso(DAY + hhmm(10, 20))}
+        bus = {'id': 'leg:bus', 'mode': 'bus', 'routeName': 'BUS 1', 'tripId': 'r', 'replacement': True, 'replacesTrain': 'LP 1',
+               'origin': stop('T:b'), 'destination': stop('T:c'), 'effectiveDeparture': iso(DAY + hhmm(10, 21))}
+        run = {'stops': [{'scheduledDeparture': iso(DAY + hhmm(10, 21))}]}
+        with mock.patch('prestop_api.chains.predictions.stay_info', lambda *a: None):
+            transfer, _ = chains._change(train, 0, dict(bus), run, 180)
+            self.assertEqual((transfer['status'], transfer['held'], transfer['availableSeconds']), ('safe', True, 60))
+            self.assertIsNone(chains._change(train, 0, {**bus, 'effectiveDeparture': iso(DAY + hhmm(10, 19))}, run, 180))
+            # Another train's bus is an ordinary change, and one minute is not enough for it.
+            self.assertIsNone(chains._change(train, 0, {**bus, 'replacesTrain': 'LP 2'}, run, 180))
+
     """Everything left unread is said as "could not look it up", never as "does not run"."""
 
     def test_a_first_ride_whose_next_one_is_gone_leads_on_to_tomorrow_morning(self):
@@ -204,7 +231,8 @@ class SearchTests(ChainCase):
 
     def test_more_runs_than_are_opened_is_not_does_not_run(self):
         self.serve(self.many_trains())
-        with mock.patch.object(chains.Search, 'reaching', lambda *a: None), self.assertRaises(UpstreamError):
+        with mock.patch.object(chains.Search, 'reaching', lambda *a: None), mock.patch.object(chains, 'FIRST_RUNS', 30), \
+                self.assertRaises(UpstreamError):
             self.ask([ride('LP 99', 'T:a', 'T:c', mode='rail')])
 
     def test_boards_used_up_is_not_does_not_run(self):
