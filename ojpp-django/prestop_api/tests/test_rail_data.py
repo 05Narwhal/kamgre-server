@@ -143,27 +143,27 @@ class RailDataTests(SimpleTestCase):
                 self.assertTrue(leg in legs or leg[::-1] in legs)
 
     # R 7350 Varaždin - Čakovec was drawn straight: no feed pattern has the trains KamGre adds itself.
-    def test_the_trains_kamgre_adds_have_a_way_for_every_leg(self):
+    def test_the_trains_kamgre_adds_follow_the_track(self):
         folder = railtrack.ABROAD.parent / 'gtfs' / 'IJPP'
 
         def table(name):
             with (folder / name).open(encoding='utf-8-sig', newline='') as file:
                 return list(csv.DictReader(file))
 
-        stops = {s['stop_id']: (s['stop_name'], (float(s['stop_lon']), float(s['stop_lat']))) for s in table('stops.txt')}
+        stops = {s['stop_id']: (s['stop_name'], [float(s['stop_lon']), float(s['stop_lat'])]) for s in table('stops.txt')}
         runs = {}
         for row in table('stop_times.txt'):
             runs.setdefault(row['trip_id'], []).append((int(row['stop_sequence']), row['stop_id']))
-        ends = [((ax, ay), (bx, by)) for _, ax, ay, _, bx, by, _ in self.data['legs']]
-        ends += [(b, a) for a, b in ends]
-        missing = []
+        legs = {}
         for run in runs.values():
             calls = [stops[i] for _, i in sorted(run)]
-            for (name_a, a), (name_b, b) in zip(calls, calls[1:]):
-                if not any(geometry.distance(a, x) < 150 and geometry.distance(b, y) < 150 for x, y in ends):
-                    missing.append(f'{name_a} - {name_b}')
-        self.assertTrue(runs)
-        self.assertEqual(missing, [])
+            legs.update({frozenset((a[0], b[0])): (a[1], b[1]) for a, b in zip(calls, calls[1:])})
+        straight = {names for names, ends in legs.items() if not railtrack.between(*ends)}
+        self.assertTrue(legs)
+        # EN 1276 and 1277 only: Westbahnhof is a dead end, and no track is kept beyond Wien.
+        self.assertEqual(straight, {frozenset(pair) for pair in (
+            ('Wiener Neustadt Hbf', 'Wien Westbahnhof'), ('Wien Westbahnhof', 'Wien Meidling Bahnhof'), ('Wien Hbf', 'Bohumín'),
+            ('Bohumín', 'Katowice'), ('Katowice', 'Warszawa Wschodnia'))})
 
     def test_the_file_abroad_is_small_and_credits_openstreetmap(self):
         self.assertLess(railtrack.ABROAD.stat().st_size, 200 * 1024)

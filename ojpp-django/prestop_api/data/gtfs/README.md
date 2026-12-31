@@ -192,3 +192,24 @@ each call. `frequencies.txt` marks a line run on demand: its trips are opening h
 - Only December 2026 is in `calendar.txt` (the earlier months are past and had inspection stops of their own). The new
   year's `calendar_dates.txt` needs its inspection days. Non-stop running for skiers and bikers is not modelled.
 - The ride takes 7 minutes and the way are OpenStreetMap way 45955187 (`aerialway:duration`).
+
+### IJPP: EN 1276, 1277 and IC 371 (ÖBB), beside HŽPP's trains
+
+- Source, read 2026-12-31: ÖBB "Soll-Fahrplan GTFS" 2027 (<https://data.oebb.at>, CC BY 4.0; file of 17. 12. 2026, its
+  `feed_info.txt` names Mobilitätsverbünde Österreich as publisher). Its download asks to accept terms: Julian fetched
+  it. `scripts/build-trains-oebb.py <zip> <date>`; both IJPP scripts keep each other's rows.
+- The night trains Rijeka - Ljubljana - Maribor - Graz - Wien - Warszawa and back, summer 2027 only (EN 1276 from
+  27. 6. to 5. 9., EN 1277 from 25. 6. to 3. 9., not every day), and IC 371 Graz - Maribor - Ljubljana from 3. 10. 2027
+  (until then the feed has it as IC 350).
+- **On 31. 12. 2026 the national feed lists none of the three, but on 29.–30. 12. it had their Slovenian parts** (371
+  Maribor - Ljubljana with 7 stops, 1276 and 1277 with 5; `tests/fixtures/train_routes.json`, the research of 30. 12.).
+  Should it list a number again, the added train yields to the feed as R 7350 would (no train twice), and its part abroad
+  is gone again: ÖBB's calls would then have to join the feed's train (`onward.py`), as HŽPP's do.
+- The file lists no calls between the big stations in Slovenia and Croatia, so none are shown here.
+- Šentilj and the border point are left out: nobody boards or leaves there.
+- **IC 370 is left out:** from 3. 10. 2027 the file starts it for passengers at Spielfeld-Straß (07:53) and gives no
+  departure from Maribor (until then IC 351, 07:25, is in the feed). The feed of 29. 12. had 370 Ljubljana - Maribor;
+  today's has no 370.
+- Wien Westbahnhof is a dead end and there is no track in `rail_abroad.json` beyond Wien: the map draws those legs
+  straight.
+- The other trains over Šentilj of the file are in the national feed (compared on 12 dates, 31. 12. 2026).

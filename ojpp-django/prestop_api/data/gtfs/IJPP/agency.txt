@@ -1,2 +1,3 @@
 agency_id,agency_name,agency_url,agency_timezone
 INTL-HZPP,HŽ Putnički prijevoz,https://www.hzpp.hr,Europe/Ljubljana
+INTL-OEBB,ÖBB,https://www.oebb.at,Europe/Ljubljana

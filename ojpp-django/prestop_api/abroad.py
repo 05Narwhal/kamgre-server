@@ -31,7 +31,7 @@ TRAINS_CSV = os.path.join(os.path.dirname(__file__), 'data', 'international_trai
 # The IJPP feed's stops abroad end in their country: "Tarvisio autostazione (I)", "Bleiburg Bahnhof (A)".
 _MARK = re.compile(r'\((I|A|HR|H|D|CH|SRB|BIH)\)\s*$')
 _MARK_COUNTRY = {'I': 'IT', 'A': 'AT', 'HR': 'HR', 'H': 'HU', 'D': 'DE', 'CH': 'CH', 'SRB': 'RS', 'BIH': 'BA'}
-_UIC_COUNTRY = {'55': 'HU', '78': 'HR', '80': 'DE', '81': 'AT', '83': 'IT', '85': 'CH'}  # see _INTL
+_UIC_COUNTRY = {'51': 'PL', '54': 'CZ', '55': 'HU', '78': 'HR', '80': 'DE', '81': 'AT', '83': 'IT', '85': 'CH'}  # see _INTL
 # A place abroad as riders read it: Slovenian name / local name, the way SŽ and the stations sign it.
 PLACES = {
     'beljak': 'Beljak / Villach', 'villach': 'Beljak / Villach',
@@ -51,11 +51,13 @@ PLACES = {
     'split': 'Split', 'buzet': 'Buzet', 'cakovec': 'Čakovec', 'durmanec': 'Đurmanec',
     'budapest': 'Budimpešta / Budapest', 'budimpesta': 'Budimpešta / Budapest',
     'venezia mestre': 'Benetke / Venezia Mestre', 'benetke mestre': 'Benetke / Venezia Mestre',
+    'warszawa': 'Varšava / Warszawa', 'varsava': 'Varšava / Warszawa',
 }
 # The country of each place above, for a row that names one without its stop (a replacement bus, the table of trains).
 _PLACE_COUNTRY = {PLACES[key]: country for country, keys in {
     'AT': 'villach lavamund bleiburg spielfeld graz wien salzburg', 'IT': 'opcine trst gorizia tarvisio cividale',
     'HR': 'zagreb rijeka pula split buzet cakovec durmanec', 'HU': 'budapest', 'DE': 'munchen stuttgart', 'CH': 'zurich',
+    'PL': 'warszawa',
 }.items() for key in keys.split()}
 _PLACE_COUNTRY['Benetke / Venezia Mestre'] = 'IT'
 

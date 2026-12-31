@@ -1,5 +1,6 @@
-"""Whole trains the national feed lacks (data/gtfs/IJPP, HŽPP's R 7350 and 7351 Varaždin – Lendava; KG5 T2), read by
-supplement.py as runs added to the feed's and by scheduled.py as trains."""
+"""Whole trains the national feed lacks (data/gtfs/IJPP, HŽPP's R 7350 and 7351 Varaždin – Lendava, ÖBB's IC 371 and
+night trains EN 1276 and 1277 over Maribor and Graz; KG5 T2), read by supplement.py as runs added to the feed's and by scheduled.py
+as trains."""
 from datetime import date, datetime
 from unittest import mock
 from zoneinfo import ZoneInfo
@@ -11,7 +12,9 @@ from prestop_api import abroad, city_journeys, mapping, supplement
 LOCAL = ZoneInfo('Europe/Ljubljana')
 MONDAY = date(2027, 1, 4)
 SATURDAY = date(2027, 1, 9)
+SUMMER = date(2027, 7, 4)  # a Sunday both night trains run
 LENDAVA, CAKOVEC, VARAZDIN = 'IJPP:INTL-7900070', 'IJPP:INTL-7800054', 'IJPP:INTL-78-VARAZDIN'
+GRAZ = 'IJPP:INTL-8100173'
 
 
 def _clock(at: float) -> str:
@@ -45,10 +48,40 @@ class HandKeptTrains(SimpleTestCase):
         self.assertTrue(abroad.is_abroad_stop('Varaždin', VARAZDIN))
         self.assertEqual(abroad.country_of('Varaždin', VARAZDIN), 'HR')
 
+    # Maribor - Graz night trains were in no board and no train page (KG5 T2, ÖBB's file): Graz 01:59 - Maribor 03:06.
+    def test_the_night_trains_run_past_midnight_over_maribor_and_graz(self):
+        runs = {mapping.route_name(r['route']): r for r in supplement.rail_runs(SUMMER)}
+        self.assertEqual(sorted(runs), ['EN 1276', 'EN 1277'])
+        calls = lambda run: {s['name']: (_clock(a), _clock(d)) for s, a, d in zip(run['stops'], run['arrivals'], run['departures'])}  # noqa: E731
+        south, north = calls(runs['EN 1277']), calls(runs['EN 1276'])
+        self.assertEqual((south['Graz Hbf'], south['Maribor'], south['Rijeka'][0]), (('01:34', '01:59'), ('03:06', '03:11'), '10:00'))
+        self.assertEqual((north['Maribor'], north['Graz Hbf']), (('01:09', '01:10'), ('02:13', '02:16')))
+        self.assertNotIn('Šentilj', south)  # nobody boards or leaves there
+        for run in runs.values():
+            self.assertEqual(run['departures'], sorted(run['departures']))
+        self.assertEqual(supplement.rail_runs(MONDAY)[0]['route']['shortName'], 'R 7350')  # summer only
+
+    def test_a_board_shows_the_night_train_after_midnight_and_where_it_ends(self):
+        start = int(datetime(2027, 7, 5, 1, tzinfo=LOCAL).timestamp())
+        rows = supplement.corrected_board(GRAZ, [], start, 2 * 3600, {})
+        self.assertEqual([(mapping.route_name(r['trip']['route']), _clock(r['serviceDay'] + r['scheduledDeparture']),
+                           r['trip']['arrivalStoptime']['stop']['name']) for r in rows],
+                         [('EN 1277', '01:59', 'Rijeka'), ('EN 1276', '02:16', 'Warszawa Wschodnia')])
+        self.assertEqual(abroad.place('Warszawa Wschodnia'), 'Varšava / Warszawa')
+        self.assertEqual(abroad.country_of_place('Varšava / Warszawa'), 'PL')
+        self.assertEqual(abroad.country_of('Warszawa Wschodnia', 'IJPP:INTL-51-WARSZAWA'), 'PL')
+        self.assertEqual(abroad.country_of('Bohumín', 'IJPP:INTL-54-BOHUMIN'), 'CZ')
+
+    def test_the_evening_train_from_graz_goes_on_to_ljubljana_from_3_october(self):
+        [run] = [r for r in supplement.rail_runs(date(2027, 10, 4)) if r['route']['shortName'] == 'IC 371']
+        calls = [(s['name'], _clock(a), _clock(d)) for s, a, d in zip(run['stops'], run['arrivals'], run['departures'])]
+        self.assertEqual((calls[0], calls[-2:]), (('Graz Hbf', '21:28', '21:28'), [('Maribor', '22:36', '22:40'), ('Ljubljana', '01:01', '01:01')]))
+        self.assertNotIn('IC 371', [r['route']['shortName'] for r in supplement.rail_runs(date(2027, 10, 2))])
+
     def test_they_yield_to_the_feed_once_it_lists_the_number(self):
         supplement.feed_lists(['7350', '7352'])
         self.assertEqual([mapping.route_name(r['route']) for r in supplement.rail_runs(MONDAY)], ['R 7351'])
-        self.assertEqual([line['shortName'] for line in supplement.rail_lines()], ['R 7351'])
+        self.assertEqual([line['shortName'] for line in supplement.rail_lines()], ['R 7351', 'IC 371', 'EN 1276', 'EN 1277'])
         self.assertIs(supplement._feeds(), supplement._feeds())  # one object: city_journeys keys its caches by it
         supplement.feed_lists(['7350', '7351'])
         self.assertEqual(supplement.rail_runs(MONDAY), [])
