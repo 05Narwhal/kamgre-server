@@ -1,0 +1,3 @@
+route_id,agency_id,route_short_name,route_long_name,route_type,route_color
+HZPP-7350,INTL-HZPP,R 7350,Varaždin - Lendava,2,29ACE2
+HZPP-7351,INTL-HZPP,R 7351,Lendava - Varaždin,2,29ACE2

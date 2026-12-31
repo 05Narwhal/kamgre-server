@@ -52,3 +52,24 @@ class ArrivaTests(SimpleTestCase):
     def test_a_notice_without_a_day_lasts_a_week_from_posting(self):
         start, end = notices.window('Sprememba odhoda', 'Obveščamo vas.', datetime(2026, 10, 14, 9, tzinfo=LOCAL))
         self.assertEqual(round((end - start) / 86400), 7)
+
+
+class ByHandTests(SimpleTestCase):
+    """data/hand_notices.json: the closure Metlika - Karlovac (KG5 T2)."""
+
+    def test_the_closure_is_tied_to_metlika_only_and_ends_with_it(self):
+        now = datetime(2027, 1, 4, 12, tzinfo=LOCAL).timestamp()
+        (sl,), (en,) = notices.by_hand('sl', now), notices.by_hand('en', now)
+        self.assertEqual((sl['stopIds'], sl['routeIds'], sl['kind']), (['IJPP:1122838'], [], 'replacement'))
+        self.assertIn('30. junija 2027', sl['message'])
+        self.assertIn('30 June 2027', en['message'])
+        for text in (sl['message'], en['message']):
+            self.assertNotRegex(text, r'Metlik[aeo] \d|5[.:]50|5[.:]55|16[.:]28|16[.:]35')  # no time at Metlika
+        self.assertEqual(notices.by_hand('en', datetime(2027, 7, 1, 0, 1, tzinfo=LOCAL).timestamp()), [])
+
+    def test_a_ride_from_metlika_elsewhere_does_not_get_it(self):
+        from prestop_api import leg_alerts
+        for language in ('sl', 'en'):
+            (a,) = notices.by_hand(language, datetime(2027, 1, 4, 12, tzinfo=LOCAL).timestamp())
+            leg = {'_start': a['_from'] + 86400, '_end': a['_from'] + 90000, 'routeId': 'IJPP:1', 'mode': 'rail'}
+            self.assertEqual(leg_alerts.match(leg, {'IJPP:1122838'}, {'metlika', 'ljubljana'}, [a]), [])

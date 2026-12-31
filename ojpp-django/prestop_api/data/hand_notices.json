@@ -1,0 +1,20 @@
+[
+  {
+    "id": "hzpp:metlika-karlovac-2027",
+    "read": "2026-12-31: times Bubnjarci-Karlovac and working days from https://www.hzpp.hr/hr/medunarodni-2/pogranicni-vlakovi (updated 18.12.2026) and https://www.hzpp.hr/GTFS_files.zip, which agree; the closure (Karlovac-Kamanje, 13.12.2026 to 30.6.2027) from HŽ Infrastruktura. Metlika times are left out: HŽPP's page lists them, its file ends at Bubnjarci.",
+    "operatorId": "IJPP:INTL-HZPP",
+    "stopIds": ["IJPP:1122838"],
+    "kind": "replacement",
+    "from": "2026-12-13",
+    "to": "2027-06-30",
+    "sourceUrl": "https://www.hzpp.hr/hr/medunarodni-2/pogranicni-vlakovi",
+    "sl": {
+      "title": "Bubnjarci - Karlovac in obratno: namesto vlakov vozijo avtobusi",
+      "message": "Med Metliko in Karlovcem vlaki ne vozijo: proga Karlovac–Kamanje je zaradi del zaprta do 30. junija 2027. Od ponedeljka do petka (ne ob hrvaških praznikih) vozijo nadomestni avtobusi: Karlovac 4.55 – Bubnjarci 5.38, Bubnjarci 6.30 – Karlovac 7.25, Karlovac 15.25 – Bubnjarci 16.13 in Bubnjarci 16.47 – Karlovac 17.30. Spletna stran HŽ Putnički prijevoz pri teh avtobusih navaja tudi Metliko, njihov vozni red pa ne, zato časov za Metliko ne navajamo. Vir: HŽ Putnički prijevoz, 31. 12. 2026."
+    },
+    "en": {
+      "title": "Bubnjarci - Karlovac and vice versa: buses replace the trains",
+      "message": "No trains run between Metlika and Karlovac: the Karlovac–Kamanje line is closed for works until 30 June 2027. Monday to Friday (not on Croatian holidays) replacement buses run: Karlovac 4:55 – Bubnjarci 5:38, Bubnjarci 6:30 – Karlovac 7:25, Karlovac 15:25 – Bubnjarci 16:13 and Bubnjarci 16:47 – Karlovac 17:30. HŽ Putnički prijevoz's website also lists Metlika for these buses but its timetable file does not, so no times are given for Metlika. Source: HŽ Putnički prijevoz, 31 Dec 2026."
+    }
+  }
+]

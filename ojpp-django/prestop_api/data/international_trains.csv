@@ -6,6 +6,7 @@
 # A row is found by the whole name of the train's leg in Slovenia; names corrected to the feed's of 31 Dec 2026 (and
 # EN 414's end, to the feed's own leg to Stuttgart Hbf). Open: MV 1246 and 1247 keep the 2026 table's Budapest and
 # match nothing (the feed calls them 1246 and 1247 and ends them at Hodoš); no source read for 2027 says more.
+# 1281, 1470 and 1471 are not here: onward.py takes their ends from HŽPP's file, with its dates.
 # Check again after each December timetable change. An empty column: that end is in Slovenia.
 train,from,to
 MV 38,,Villach Hbf

@@ -133,3 +133,15 @@ Kept by hand, written once by a throw-away script from the table below. Julian's
 - Fare: `data/tariffs.json` `transit.lines`, from Arriva's own price list for the line (PDF linked there, valid from 1. 6. 2023,
   read 2026-12-27): single tickets by boarding stop, to Trieste only. The way back has no published fare: "price unknown".
   A new stop before Trieste needs its fare there too.
+
+## IJPP (whole trains the national feed lacks)
+
+Written by `scripts/build-trains-hzpp.py`, not by hand: R 7350 (Varaždin 10:16 – Lendava 11:22) and R 7351 (Lendava 11:32 –
+Varaždin 12:18), Monday to Friday except Croatian holidays. A correction (`replaces.txt`, `add`): its stops keep the national
+feed's ids (Varaždin, which the feed lacks, gets `INTL-78-VARAZDIN`), its runs are trains (drawn on the map and found by
+number like the feed's), and a train the feed starts listing itself is dropped from here (`supplement.feed_lists`).
+
+- Source: HŽ Putnički prijevoz, <https://www.hzpp.hr/GTFS_files.zip> (no licence stated: only the times and days of these
+  trains are taken) for the Croatian stations and the days, and
+  <https://www.hzpp.hr/hr/medunarodni-2/pogranicni-vlakovi> (updated 18 Dec 2026) for the times at Lendava; both read
+  31 Dec 2026. The calendar ends 10 Dec 2027: run the script again for the next timetable.

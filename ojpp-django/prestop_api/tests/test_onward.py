@@ -198,7 +198,7 @@ class Lines(Learned):
     def test_the_stations_beyond_have_trains_only_with_a_listed_date_ahead(self):
         self.assertIn(MESTRE, onward.served(date(2026, 12, 29), 60))
         self.assertIn(TREVISO, onward.served(date(2027, 6, 12), 60))
-        self.assertEqual(onward.served(date(2027, 6, 13), 60), set())
+        self.assertEqual(onward.served(date(2027, 12, 11), 60), set())
 
 
 class DataFile(SimpleTestCase):
@@ -208,14 +208,15 @@ class DataFile(SimpleTestCase):
         for broken in ('{"trains": {}, "validTo": "2027-06-12"}', whole.replace('"calls"', '"call"'),
                        whole.replace('IJPP:INTL-8300115', 'IJPP:INTL-x', 1), '[1]', whole[:200]):
             path = mock.Mock(read_text=mock.Mock(return_value=broken))
+            path.name = 'broken.json'
             onward.data.cache_clear()
-            with mock.patch.object(onward, 'DATA', path), self.assertLogs(onward.logger, 'WARNING'):
+            with mock.patch.object(onward, 'DATA', path), mock.patch.object(onward, 'HZPP', path), self.assertLogs(onward.logger, 'WARNING'):
                 self.assertEqual((onward.data()['trains'], onward.legs([_trip()]), onward.shapes(), onward.served(date(2026, 12, 29), 60)),
                                  ({}, [], {}, set()), broken[:60])
 
     def test_every_run_is_in_time_order_and_meets_the_feed_in_one_station(self):
         data = onward.data()
-        self.assertEqual(sorted(data['trains']), ['7983', '7985'])
+        self.assertEqual(sorted(data['trains']), ['1280', '1281', '1470', '1471', '7983', '7985'])
         for number, runs in data['trains'].items():
             for run in runs:
                 clocks = [t for _, a, d in run['calls'] for t in (a, d) if t]
@@ -223,3 +224,88 @@ class DataFile(SimpleTestCase):
                 self.assertTrue(all(d <= run['validTo'].replace('-', '') for d in run['dates']), number)
                 for stop_id, _, _ in onward._beyond(run):
                     self.assertTrue(abroad.is_abroad_stop(data['stations'][stop_id][0], stop_id), (number, stop_id))
+
+
+SUMMER = date(2027, 7, 3)  # HŽPP lists 1280, 1281, 1470 and 1471
+BISTRICA = {'gtfsId': 'IJPP:1123053', 'name': 'Ilirska Bistrica', 'lat': 45.569167, 'lon': 14.235974}
+LJUBLJANA = {'gtfsId': 'IJPP:1122804', 'name': 'Ljubljana', 'lat': 46.058, 'lon': 14.511}
+RIJEKA, SAPJANE = 'IJPP:INTL-7800013', 'IJPP:INTL-7800067'
+
+
+class Summer(Learned):
+    """HŽPP's trains (data/trains_hzpp.json): the feed has them to or from a station in Slovenia, where HŽPP has no
+    time of its own (KG5 T2)."""
+
+    def setUp(self):
+        super().setUp()
+        patch = mock.patch.dict(abroad._runs, clear=True)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def _south(self, arrives='08:31', day=SUMMER) -> dict:
+        return _trip('1281', '06:30', arrives, day, stops=(LJUBLJANA, BISTRICA))
+
+    def _north(self, leaves='20:35') -> dict:
+        return _trip('1280', leaves, '22:19', SUMMER, stops=(BISTRICA, LJUBLJANA))
+
+    def test_a_train_goes_on_to_rijeka_and_another_comes_from_it(self):
+        [south] = onward.legs([self._south()])
+        self.assertEqual([s['name'] for s in south['stops']], ['Ilirska Bistrica', 'Šapjane', 'Opatija Matulji', 'Rijeka'])
+        self.assertEqual((south['departures'][0], south['arrivals'][1], south['arrivals'][-1]),
+                         (_at(SUMMER, '08:31'), _at(SUMMER, '09:08'), _at(SUMMER, '10:05')))
+        [north] = onward.legs([self._north()])
+        self.assertEqual([s['name'] for s in north['stops']], ['Rijeka', 'Opatija Matulji', 'Šapjane', 'Ilirska Bistrica'])
+        self.assertEqual((north['departures'][0], north['departures'][-2], north['arrivals'][-1], north.get('standsFrom')),
+                         (_at(SUMMER, '19:21'), _at(SUMMER, '20:21'), _at(SUMMER, '20:35'), None))
+
+    def test_not_joined_out_of_season_or_where_the_times_do_not_fit(self):
+        self.assertEqual(onward.legs([self._south(day=SATURDAY)]), [])  # January
+        self.assertEqual(onward.legs([self._south(arrives='07:00')]), [])  # over an hour before Šapjane
+        self.assertEqual(onward.legs([self._south(arrives='09:30')]), [])  # after HŽPP has it at Šapjane
+        self.assertEqual(onward.legs([self._north(leaves='20:00')]), [])  # before HŽPP has it at Šapjane
+        self.assertEqual(onward.legs([self._north(leaves='23:00')]), [])
+
+    def test_no_time_is_made_up_at_the_joint(self):
+        start = _at(SUMMER, '00:00')
+        for trip in (self._south(), self._north()):
+            self.assertEqual(onward.stoptimes(BISTRICA['gtfsId'], onward.legs([trip]), start, start + 86400), [])
+
+    def test_the_boards_beyond_name_the_trains_other_end(self):
+        def rows(stop_id, kind, trip):
+            start = _at(SUMMER, '00:00')
+            found = mapping.build_board(stop_id, onward.stoptimes(stop_id, onward.legs([trip]), start, start + 86400), kind, [], foreign=True)
+            return [(r['scheduledAt'], r['destination']) for r in found]
+
+        self.assertEqual(rows(RIJEKA, 'departure', self._north()), [(mapping.iso(_at(SUMMER, '19:21')), 'Ljubljana')])
+        self.assertEqual(rows(RIJEKA, 'arrival', self._south()), [(mapping.iso(_at(SUMMER, '10:05')), 'Ljubljana')])
+        self.assertEqual(rows(SAPJANE, 'departure', self._south()), [(mapping.iso(_at(SUMMER, '09:23')), 'Reka / Rijeka')])
+
+    def test_the_feeds_leg_is_learned_to_end_in_rijeka(self):
+        scheduled._one_each([self._south(), self._north()])
+        day = abroad.service_day_of(SUMMER)
+        self.assertEqual(abroad.run_end('IJPP:INTL-t1281', day, 'departure')['name'], 'Rijeka')
+        self.assertEqual(abroad.run_end('IJPP:INTL-t1280', day, 'arrival')['name'], 'Rijeka')
+
+    def test_the_line_comes_from_beyond_too(self):
+        straight = mock.patch.object(onward.railtrack, 'between', return_value=None)
+        current = mock.patch.object(onward, '_current', return_value=True)
+        for patch in (straight, current):
+            patch.start()
+            self.addCleanup(patch.stop)
+        onward.shape.cache_clear()
+        self.addCleanup(onward.shape.cache_clear)
+        found = [{'routeId': 'IJPP:r1280', 'stops': [BISTRICA['gtfsId'], LJUBLJANA['gtfsId']], 'first': 'Ilirska Bistrica', 'last': 'Ljubljana'}]
+        [pattern], stops = onward.extended_patterns(found, [_route('1280')])
+        self.assertEqual((pattern['stops'][0], pattern['first'], pattern['last']), (RIJEKA, 'Rijeka', 'Ljubljana'))
+        self.assertIn(RIJEKA, [s['gtfsId'] for s in stops])
+        route = {**_route('1280'), 'patterns': [{'code': 'p', 'stops': [BISTRICA, LJUBLJANA], 'patternGeometry': None}]}
+        out = onward.extended_route(route, SUMMER)
+        self.assertEqual((out['patterns'][0]['stops'][0]['name'], out['onwardFrom'], out.get('onwardTo')), ('Rijeka', 'Reka / Rijeka', None))
+        [beyond] = onward.rail_routes([route], SUMMER)
+        self.assertEqual([s['name'] for s in beyond['patterns'][0]['stops']][::3], ['Rijeka', 'Ilirska Bistrica'])
+
+    def test_a_broken_file_is_refused_whole(self):
+        run = {'dates': ['20270703'], 'before': True, 'calls': [['a', '09:00', '09:01'], ['b', '10:00', '10:00']]}
+        stations = {'a': ['A', 1, 2], 'b': ['B', 1, 2]}
+        with self.assertRaises(ValueError):  # a time at the joint of a run that only comes in
+            onward._checked({'validTo': '20271211', 'stations': stations, 'trains': {'1': [run]}})
