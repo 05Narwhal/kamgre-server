@@ -233,9 +233,10 @@ def _sz_notices_source():
     return closures.notices_source()
 
 
-def envelope(data, status: str, used=(), source_updated=None, extra: dict | None = None):
+def envelope(data, status: str, used=(), source_updated=None, extra: dict | None = None, srcs: list | None = None):
     data = companies.rewrite(data)  # one operator id per company, whichever feed it came from
-    srcs = [s for s in all_sources() if not used or s['id'] in used]
+    if srcs is None:
+        srcs = [s for s in all_sources() if not used or s['id'] in used]
     if source_updated is None:
         stamps = [s['updatedAt'] for s in srcs if s['updatedAt']]
         source_updated = min(stamps) if stamps else None
@@ -622,6 +623,21 @@ def journeys(request):
     # `wider`: nothing within the usual limits, so these were found as Insane mode would search (journeys.plan).
     return envelope(result, status, used=['otp:timetables', 'gtfs-rt:trip-updates'], source_updated=mapping.iso(time.time()),
                     extra={'page': page, **({'wider': True} if data.get('wider') and result else {})})
+
+
+@require_GET
+@api
+def weather(request):
+    # ARSO's stations now, the same list for everyone (weather.py): the app picks what is near by itself.
+    from . import weather as arso
+    items = arso.stations()
+    updated = mapping.iso(max(s['at'] for s in items)) if items else None
+    data = [{**{k: v for k, v in s.items() if k != 'at'}, 'time': mapping.iso(s['at'])} for s in items]
+    status = 'live' if items else 'unavailable'
+    source = {'id': 'arso:weather', 'name': 'ARSO', 'status': status, 'updatedAt': updated, 'capabilities': ['weather']}
+    response = envelope(data, status, source_updated=updated, srcs=[source])
+    response['Cache-Control'] = 'public, max-age=300'
+    return response
 
 
 @require_GET

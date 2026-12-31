@@ -89,6 +89,8 @@ PRESTOP_RT_TRIP_UPDATES_URL = env('PRESTOP_RT_TRIP_UPDATES_URL', default='https:
 PRESTOP_KRANJ_GTFS_URL = '' if 'test' in sys.argv[1:2] else env('PRESTOP_KRANJ_GTFS_URL', default='https://kranj-avl-prod.ridango.cloud/data/gtfs/v2/gtfs.zip')
 # City bus timetables kept by hand in prestop_api/data/gtfs/<feedId>/ (read like the Kranj file).
 PRESTOP_LOCAL_GTFS = False if 'test' in sys.argv[1:2] else env.bool('PRESTOP_LOCAL_GTFS', default=True)
+# ARSO's automatic weather stations for the 3D map (prestop_api/weather.py); '' turns it off.
+PRESTOP_WEATHER_URL = '' if 'test' in sys.argv[1:2] else env('PRESTOP_WEATHER_URL', default='https://meteo.arso.gov.si/uploads/probase/www/observ/surface/text/sl/observationAms_si_latest.xml')
 PRESTOP_PELIAS_URL =env('PRESTOP_PELIAS_URL', default='http://pelias.ojpp.derp.si/v1')
 PRESTOP_PHOTON_URL = env('PRESTOP_PHOTON_URL', default='https://photon.komoot.io/api/')
 # SŽ sources are URL lists (comma-separated in the env, tried in order, the last one that answered first;
