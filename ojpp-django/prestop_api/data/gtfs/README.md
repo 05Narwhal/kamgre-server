@@ -176,7 +176,9 @@ each call. `frequencies.txt` marks a line run on demand: its trips are opening h
   (The table below it, 9.00–18.00 and 9.00–20.00, is the café's.) A ride takes 60 s, a full cycle 240 s:
   <https://www.ljubljanskigrad.si/en/plan-your-visit/funicular-railway-en-us/>.
 - It stops for maintenance in early spring; the dates of 2027 are not published and are not in the file.
-- Valid to 2027-12-31: read the page again before then. Way: OpenStreetMap ways 144464067 and 711268842.
+- Valid to 2027-12-31: read the page again before then. Way: OpenStreetMap ways 144464067 and 711268842; the lower station (Krekov trg, the northern end)
+  and the upper one (at the castle) as OSM names them (ways 187058682 and 270479187). `direction_id` 0 goes up in this
+  and the cable car's folder: the journey search takes a lift's base and top from it (lift_journeys.py).
 
 ### PohorskaVzpenjaca (Pohorje cable car, Marprom)
 

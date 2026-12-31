@@ -86,7 +86,8 @@ def walk(arrive: dict, depart: dict, otp_walk: float, arrive_track: Optional[str
     cross-road, track, track-to-bus, bus-to-track, bay, walk."""
     a, b = arrive['destination'], depart['origin']
     a_id, b_id = a.get('stopId'), b.get('stopId')
-    rail_a, rail_b = arrive['mode'] == 'rail', depart['mode'] == 'rail'
+    # A funicular or cable car (mode 'rail') has no tracks to change and no station front to reach.
+    rail_a, rail_b = (r['mode'] == 'rail' and r.get('vehicle') not in mapping.LIFTS for r in (arrive, depart))
     depart_track = depart.get('platform') if rail_b else None
     seconds, kind = float(otp_walk), 'walk'
     if not a_id or not b_id:

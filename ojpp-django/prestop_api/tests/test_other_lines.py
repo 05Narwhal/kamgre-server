@@ -1,11 +1,12 @@
 """The coast boat, the castle funicular, the Pohorje cable car and the car train (KG5 M1): the folders of data/gtfs as
 committed, read as the server reads them."""
 from datetime import date, datetime
+from typing import Optional
 from unittest import mock
 
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, TestCase, override_settings
 
-from prestop_api import city_journeys, gps_habit, mapping, pricing, stopgroups, stopservice, supplement, trips
+from prestop_api import city_journeys, gps_habit, journeys, lift_journeys, mapping, pricing, stopgroups, stopservice, supplement, trainlive, trips
 from prestop_api.roads import repair_in_bays
 
 NAMES = ('Zlatoperka', 'GradVzpenjaca', 'PohorskaVzpenjaca')
@@ -98,11 +99,11 @@ class OtherLines(SimpleTestCase):
         self.assertGreater(weekday['stops'][-1]['distance'], 2 * weekday['stops'][2]['distance'])
         self.assertEqual({s['name']: s.get('approximate') for s in weekday['stops']}, {'Izola pomol': None, 'Koper pomol': True, 'Piran pomol': None})
 
-    def test_nothing_live_is_expected_of_them_and_no_town_search_rides_them_yet(self):
+    def test_nothing_live_is_expected_of_them_and_the_city_search_takes_the_boat_only(self):
         noon = datetime(2026, 7, 6, 12, tzinfo=supplement.LOCAL).timestamp()
         self.assertEqual(supplement.running(noon), [])
         self.assertEqual(supplement.timetable_runs(noon, 600, 600), [])
-        self.assertEqual(city_journeys._feeds(), {})
+        self.assertEqual(list(city_journeys._feeds()), ['Zlatoperka'])
 
     def test_a_pier_stays_apart_from_a_bus_stop_beside_it(self):
         stops = mapping.build_stops(supplement.stops() + [
@@ -119,6 +120,15 @@ class OtherLines(SimpleTestCase):
         avt = {'gtfsId': 'IJPP:a', 'mode': 'RAIL', 'shortName': 'AVT 850', 'agency': {'gtfsId': 'IJPP:1161'}}
         stop, = mapping.build_stops([{'gtfsId': 'IJPP:2', 'name': 'Podbrdo', 'lat': 46.2, 'lon': 13.97, 'routes': [avt]}])
         self.assertNotIn('vehicle', stop)
+
+    def test_the_funiculars_lower_station_is_at_krekov_trg_and_its_upper_one_at_the_castle(self):
+        # M1 had the two swapped. OpenStreetMap: the castle (way 5821190) at 46.04885, 14.50857.
+        line, = [l for l in lift_journeys.lines() if l['route']['vehicle'] == 'funicular']
+        castle = {'latitude': 46.04885, 'longitude': 14.50857}
+        self.assertLess(lift_journeys._meters(castle, line['top']), 80)
+        self.assertGreater(lift_journeys._meters(castle, line['base']), 150)
+        up = FEEDS['GradVzpenjaca']['shapes']['up']
+        self.assertEqual((up[0], up[-1]), ([line['base']['lon'], line['base']['lat']], [line['top']['lon'], line['top']['lat']]))
 
     def test_the_car_train_is_the_feeds_own_avt_trains(self):
         route = {'shortName': 'AVT 850', 'mode': 'RAIL', 'agency': {'gtfsId': 'IJPP:1161'}}
@@ -165,3 +175,172 @@ class Fares(SimpleTestCase):
             for origin, destination in ((a, b), (b, a)):
                 # The geometry is 80 m long: the fare comes from the list's distance.
                 self.assertEqual(self.priced('IJPP:1', origin, destination, mode='rail', name='AVT 850')[0], cents, (origin, destination))
+
+
+IZOLA = ('Izola', 45.5386, 13.6594)
+PIRAN = ('Piran', 45.5283, 13.5683)
+KOPER = ('Koper', 45.5481, 13.7301)
+ANKARAN = ('Ankaran', 45.5778, 13.7365)
+CASTLE = ('Ljubljanski grad', 46.04885, 14.50857)
+OLD_TOWN = ('Stari trg', 46.0472, 14.5067)
+BEZIGRAD = ('Bežigrad', 46.0680, 14.5103)  # too far to walk to the funicular's lower station
+MARIBOR = ('Maribor', 46.5590, 15.6470)
+POHORJE = ('Hotel Bellevue', 46.5137, 15.5790)
+
+
+def spot(place: tuple) -> dict:
+    return {'name': place[0], 'latitude': place[1], 'longitude': place[2]}
+
+
+def asked(origin: tuple, destination: tuple, when: str, mode: str = 'departAt', **body) -> dict:
+    return journeys.parse_request({'origin': spot(origin), 'destination': spot(destination), 'dateTime': when, 'timeMode': mode,
+                                   'modes': ['walk', 'bus', 'rail'], **body}, False)
+
+
+def otp(*edges) -> dict:
+    return {'planConnection': {'edges': [{'node': {'walkTime': 0, 'legs': legs}} for legs in edges]}}
+
+
+def stamp(t: str) -> float:
+    return datetime.fromisoformat(t).timestamp()
+
+
+def ridden(data: dict) -> list[list[tuple]]:
+    """Per connection, its rides: (vehicle, from, to, leaves, arrives)."""
+    return [[(l['route'].get('vehicle'), l['from']['name'], l['to']['name'], l['start']['scheduledTime'][11:16], l['end']['scheduledTime'][11:16])
+             for l in e['node']['legs'] if l['transitLeg']] for e in data['planConnection']['edges']]
+
+
+class Planned(TestCase):
+    """The planner's side (KG5 M3), with OTP's answers made here."""
+
+    def setUp(self):
+        for patcher in (mock.patch.object(supplement, '_feeds', return_value=FEEDS), mock.patch.object(gps_habit, 'ghost_mode', return_value='off'),
+                        mock.patch.object(trainlive, 'trip_updates', return_value={}), mock.patch.object(city_journeys, '_hubs', return_value=[])):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        city_journeys._cache.update(of=None)
+        city_journeys._hub_answers.clear()
+        self.queries = []
+
+    def boats(self, req: dict, data: Optional[dict] = None) -> list[list[tuple]]:
+        return ridden(city_journeys.add(data or otp(), req, None, None, 0)[0])
+
+    def lifts(self, req: dict, *answer) -> dict:
+        def query(_, variables):
+            self.queries.append(variables)
+            return otp(*answer)
+        return lift_journeys.add(otp(), req, query, 2)
+
+    def walk(self, origin: tuple, destination: tuple, start: str, minutes: int) -> dict:
+        a, b = (city_journeys._spot(spot(p)) for p in (origin, destination))
+        return city_journeys._walk(a, b, stamp(start), minutes * 60, minutes * 60)
+
+    def test_izola_to_piran_takes_the_boat_on_a_july_monday_not_on_a_friday_nor_in_december(self):
+        monday = self.boats(asked(IZOLA, PIRAN, '2026-07-06T08:30:00+02:00'))
+        self.assertEqual(monday[0], [('ferry', 'Izola pomol', 'Piran pomol', '09:10', '09:55')])
+        self.assertEqual(self.boats(asked(IZOLA, PIRAN, '2026-07-10T08:30:00+02:00')), [])
+        req = asked(IZOLA, PIRAN, '2026-12-07T08:30:00+01:00')
+        data, anchors = city_journeys.add(otp(), req, None, None, 0)
+        self.assertEqual((ridden(data), anchors), ([], None))  # out of season: not even the cursors change
+
+    def test_a_sunday_boat_goes_to_ankaran(self):
+        self.assertEqual(self.boats(asked(IZOLA, ANKARAN, '2026-07-12T08:00:00+02:00'))[0],
+                         [('ferry', 'Izola pomol', 'Ankaran Valdoltra pomol', '08:15', '08:55')])
+        self.assertEqual(self.boats(asked(IZOLA, ANKARAN, '2026-07-06T08:00:00+02:00')), [])
+
+    def test_a_faster_bus_does_not_take_the_boat_off_the_list(self):
+        bus = [{**self.walk(IZOLA, PIRAN, '2026-07-06T09:20:00+02:00', 20), 'mode': 'BUS', 'transitLeg': True,
+                'route': {'gtfsId': 'IJPP:r', 'shortName': '1', 'mode': 'BUS'}, 'trip': None}]
+        found = self.boats(asked(IZOLA, PIRAN, '2026-07-06T09:00:00+02:00'), otp(bus))
+        self.assertEqual([r[0][0] for r in found], [None, 'ferry'])
+
+    def test_the_switch_off_or_a_search_by_bike_alone_takes_no_boat(self):
+        self.assertEqual(self.boats(asked(IZOLA, PIRAN, '2026-07-06T08:30:00+02:00', boatsAndCables=False)), [])
+        self.assertEqual(self.boats(asked(IZOLA, PIRAN, '2026-07-06T08:30:00+02:00', modes=['bike'])), [])
+        with self.assertRaises(journeys.RequestError):
+            asked(IZOLA, PIRAN, '2026-07-06T08:30:00+02:00', boatsAndCables='no')
+
+    def test_a_change_between_a_bus_and_the_boat_takes_ten_minutes(self):
+        def run(boat: bool, stops: list, departs: int, arrives: int) -> dict:
+            return {'boat': boat, 'stops': stops, 'dep': [departs, arrives], 'arr': [departs, arrives],
+                    'board': [True, True], 'alight': [True, True]}
+        def found(second_leaves: int, boat: bool) -> int:
+            runs = [run(False, ['A', 'B'], 1000, 2000), run(boat, ['B', 'C'], second_leaves, 4000)]
+            at = {'A': [(0, 0)], 'B': [(0, 1), (1, 0)], 'C': [(1, 1)]}
+            with mock.patch.object(city_journeys, '_neighbours', lambda s: {s: 0.0}):
+                return len(city_journeys._options(runs, at, {'A': 0.0}, {'C': 0.0}, 0, 3000, 180, 1.33))
+        self.assertEqual([found(2000 + gap, False) for gap in (180, 599, 600)], [1, 1, 1])
+        self.assertEqual([found(2000 + gap, True) for gap in (180, 599, 600)], [0, 0, 1])
+
+    def test_from_an_otp_ride_the_boat_is_taken_ten_minutes_later_or_not_at_all(self):
+        def to_izola(arrives: str) -> list[dict]:
+            leg = self.walk(BEZIGRAD, ('Izola pomol', 45.537658, 13.654924), '2026-07-06T07:00:00+02:00', 5)
+            return [{**leg, 'mode': 'BUS', 'transitLeg': True, 'route': {'gtfsId': 'IJPP:r', 'mode': 'BUS'},
+                     'end': {'scheduledTime': arrives, 'estimated': None}}]
+        req = asked(BEZIGRAD, PIRAN, '2026-07-06T07:00:00+02:00')
+        net = city_journeys._network(stamp('2026-07-06T06:00:00+02:00'), stamp('2026-07-06T20:00:00+02:00'), [], city_journeys._modes(req))
+        def sails(arrives: str) -> Optional[list[str]]:
+            legs = city_journeys._onward(to_izola(arrives), req, net)
+            return legs and [l['start']['scheduledTime'][11:16] for l in legs if l['route'] and l['route'].get('vehicle')]
+        # The 09:10 boat takes a rider off a bus by 09:00, not one who gets off at 09:01; the 15:00 one is taken when walking would be slower.
+        self.assertEqual([sails(f'2026-07-06T{t}:00+02:00') for t in ('09:00', '09:01', '14:30')], [['09:10'], None, ['15:00']])
+
+    @override_settings(PRESTOP_PREDICTIONS=False)
+    def test_the_boat_is_a_leg_with_its_price_and_no_delay_or_road_shape(self):
+        req = asked(IZOLA, PIRAN, '2026-07-06T08:30:00+02:00')
+        data, _ = city_journeys.add(otp(), req, None, None, 0)
+        with mock.patch('prestop_api.roads.repair_in_bays') as roads:
+            journey = pricing.price_journey(journeys.build_journeys(data, req, [])[0], {}, 'en')
+        roads.assert_not_called()
+        leg = next(l for l in journey['legs'] if l['mode'] != 'walk')
+        self.assertEqual((leg['mode'], leg['vehicle'], leg['headsign'], leg['price']['amountCents'], leg['predictedDelaySeconds']),
+                         ('bus', 'ferry', 'Piran', 900, None))
+        self.assertGreater(len(leg['geometry']), 2)
+
+    def test_from_far_away_the_funicular_is_added_to_otps_way_to_krekov_trg(self):
+        answer = [self.walk(BEZIGRAD, ('Vzpenjača Krekov trg', 46.050136, 14.509685), '2027-07-05T12:00:00+02:00', 15)]
+        data = self.lifts(asked(BEZIGRAD, CASTLE, '2027-07-05T12:00:00+02:00'), answer)
+        self.assertEqual(ridden(data), [[('funicular', 'Vzpenjača Krekov trg', 'Vzpenjača Ljubljanski grad', '12:19', '12:20')]])
+        self.assertEqual((len(self.queries), self.queries[0]['destination']['location']['coordinate']),
+                         (1, {'latitude': 46.050136, 'longitude': 14.509685}))
+        legs = data['planConnection']['edges'][0]['node']['legs']
+        self.assertEqual(([l['mode'] for l in legs], legs[1]['trip'], legs[1]['frequent']),
+                         (['WALK', 'FUNICULAR', 'WALK'], None, {'from': '09:00', 'to': '22:00', 'everySeconds': 240}))
+
+    @override_settings(PRESTOP_PREDICTIONS=False)
+    def test_near_the_lower_station_it_is_walk_ride_walk_with_no_search_and_a_fare(self):
+        req = asked(('Vodnikov trg', 46.0509, 14.5085), CASTLE, '2027-07-05T07:00:00+02:00')
+        data = self.lifts(req)
+        journey, = journeys.build_journeys(data, req, [])
+        leg = pricing.price_journey(journey, {}, 'en')['legs'][1]
+        self.assertEqual(self.queries, [])
+        self.assertEqual((leg['mode'], leg['vehicle'], leg['tripId'], leg['frequent']['from'], leg['price']['amountCents']),
+                         ('rail', 'funicular', None, '09:00', 330))
+        self.assertEqual(leg['scheduledDeparture'][11:16], '09:04')  # not before it opens
+        self.assertEqual(journey['legs'][0]['scheduledArrival'][11:16], '09:00')
+
+    def test_down_from_the_castle_and_arriving_by_a_time(self):
+        down = self.lifts(asked(CASTLE, ('Vodnikov trg', 46.0509, 14.5085), '2027-07-05T12:00:00+02:00'))
+        self.assertEqual(ridden(down)[0][0][:3], ('funicular', 'Vzpenjača Ljubljanski grad', 'Vzpenjača Krekov trg'))
+        by = self.lifts(asked(('Vodnikov trg', 46.0509, 14.5085), CASTLE, '2027-07-05T12:00:00+02:00', 'arriveBy'))
+        legs = by['planConnection']['edges'][0]['node']['legs']
+        self.assertLessEqual(stamp(legs[-1]['end']['scheduledTime']), stamp('2027-07-05T12:00:00+02:00'))
+        self.assertGreater(stamp(legs[-1]['end']['scheduledTime']), stamp('2027-07-05T11:55:00+02:00'))
+
+    def test_the_funicular_is_no_detour_and_not_offered_when_closed_or_switched_off(self):
+        for req in (asked(BEZIGRAD, OLD_TOWN, '2027-07-05T12:00:00+02:00'),  # under the castle, not at it
+                    asked(('Vodnikov trg', 46.0509, 14.5085), CASTLE, '2027-07-05T22:30:00+02:00'),
+                    asked(BEZIGRAD, CASTLE, '2027-07-05T12:00:00+02:00', boatsAndCables=False),
+                    asked(BEZIGRAD, CASTLE, '2027-07-05T12:00:00+02:00', operators=['IJPP:1161'])):
+            self.assertEqual(ridden(self.lifts(req)), [], req['destination'])
+        self.assertEqual(self.queries, [])
+
+    def test_the_cable_car_to_pohorje_keeps_to_its_hours(self):
+        below = ('Radvanje', 46.5343, 15.6003)
+        for when, leaves in (('2026-12-28T07:30:00+01:00', '09:00'), ('2026-12-29T07:30:00+01:00', '08:00')):  # no Monday 8:00
+            self.assertEqual(ridden(self.lifts(asked(below, POHORJE, when)))[0][0][3], leaves)
+        self.assertEqual(ridden(self.lifts(asked(below, POHORJE, '2027-01-04T07:30:00+01:00'))), [])
+        answer = [self.walk(MARIBOR, ('Pohorska vzpenjača, spodnja postaja', 46.532902, 15.599211), '2026-12-29T09:00:00+01:00', 30)]
+        data = self.lifts(asked(MARIBOR, POHORJE, '2026-12-29T09:00:00+01:00'), answer)
+        self.assertEqual(ridden(data)[0][0][3:], ('10:00', '10:07'))

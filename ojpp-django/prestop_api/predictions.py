@@ -30,6 +30,8 @@ from zoneinfo import ZoneInfo
 from django.conf import settings
 from django.db import connection
 
+from . import mapping
+
 logger = logging.getLogger(__name__)
 LOCAL = ZoneInfo('Europe/Ljubljana')
 TTL = 6 * 3600
@@ -153,6 +155,8 @@ def _hhmm(seconds: int) -> str:
 
 def predict_leg(leg: dict, raw: dict, now: Optional[float] = None) -> tuple[Optional[int], Optional[str]]:
     """(predictedDelaySeconds, predictionBasis) of one transit leg; `raw` is OTP's leg."""
+    if leg.get('vehicle') in mapping.OWN_WAY:
+        return None, None  # a boat or a lift: no live times and no history of them
     departs = _ts(leg['scheduledDeparture'])
     if settings.PRESTOP_PREDICTIONS and leg.get('routeId') and leg['mode'] == 'rail' and leg.get('tripId') and not leg.get('replacement') \
             and not leg.get('canceled') and _may_carry(leg):

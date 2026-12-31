@@ -13,6 +13,7 @@ RAIL_MODES = {'RAIL', 'TRAM', 'SUBWAY', 'MONORAIL', 'FUNICULAR', 'CABLE_CAR', 'G
 # What runs neither on the roads nor on the railway (contract `vehicle`): its shape is its timetable's own and is never
 # matched, it is no railway station, and no live position or delay is ever expected of it.
 OWN_WAY = frozenset({'ferry', 'funicular', 'cableCar'})
+LIFTS = frozenset({'funicular', 'cableCar'})  # in journeys only to or from their top (lift_journeys.py)
 # SŽ's car-carrying train (avtovlak) is in the national feed as trains named "AVT 850".
 CAR_TRAIN = re.compile(r'^AVT ?\d')
 MAX_VEHICLE_AGE = 15 * 60

@@ -4,6 +4,7 @@ from datetime import date, datetime
 from typing import Optional
 from zoneinfo import ZoneInfo
 
+from . import mapping
 from .mapping import fold
 
 LOCAL = ZoneInfo('Europe/Ljubljana')
@@ -171,7 +172,7 @@ def add_work_notices(journeys: list[dict], works: list[dict], lang: str) -> list
     text = _WORDS.get(lang, _WORDS['en'])['works']
     for journey in journeys:
         for leg in journey['legs']:
-            if leg.get('mode') != 'rail' or leg.get('replacement') or len(leg.get('geometry') or []) < 2:
+            if leg.get('mode') != 'rail' or leg.get('vehicle') in mapping.OWN_WAY or leg.get('replacement') or len(leg.get('geometry') or []) < 2:
                 continue
             try:
                 day = datetime.fromisoformat(str(leg['scheduledDeparture']).replace('Z', '+00:00')).astimezone(LOCAL).date().isoformat()

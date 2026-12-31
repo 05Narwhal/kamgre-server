@@ -170,6 +170,9 @@ def parse_request(body: dict, insane_enabled: bool) -> dict:
     show_prices = body.get('showPrices', True)
     if not isinstance(show_prices, bool):
         raise RequestError('INVALID_REQUEST', 'showPrices must be true or false')
+    boats = body.get('boatsAndCables', True)
+    if not isinstance(boats, bool):
+        raise RequestError('INVALID_REQUEST', 'boatsAndCables must be true or false')
     preset = body.get('costPreset', 'fastest')
     if preset not in COST_PRESETS:
         raise RequestError('INVALID_REQUEST', 'costPreset must be fastest, balanced or cheapest')
@@ -183,6 +186,7 @@ def parse_request(body: dict, insane_enabled: bool) -> dict:
         'maxTransfers': max_transfers,
         # Every plan is priced (2026-10-19); showPrices is still accepted (and checked) but no longer turns prices off.
         'showPrices': True, 'costPreset': preset, 'priceProfile': profile,
+        'boatsAndCables': boats,  # the coast boat, the funicular and the cable car (city_journeys, lift_journeys)
     }
 
 
@@ -1321,13 +1325,15 @@ def build_journeys(data: dict, req: dict, alerts: list[dict], plan_for=None) -> 
             route = l.get('route') or {}
             geometry = mapping.decode_polyline((l.get('legGeometry') or {}).get('points') or '')
             placed, bay = None, None
-            if transit and _leg_mode(l) == 'bus':
+            vehicle = mapping.vehicle_of(route) if transit else None
+            own_way = vehicle in mapping.OWN_WAY  # a boat or a lift: its own shape, no bay, nothing learned or told of it
+            if transit and not own_way and _leg_mode(l) == 'bus':
                 stops = [s for s in [l['from'], *(l.get('intermediatePlaces') or []), l['to']] if s.get('lat') is not None]
                 # An SŽ replacement bus comes with the railway's shape: route it on the roads.
                 replacement = mapping.is_replacement(route)
                 placed, bay = (stops, None) if replacement else _leg_in_bays(l, stops)
                 geometry, _ = roads.repair_in_bays(geometry, placed, deadline, road_only=replacement, from_bay=bool(bay))
-            if transit and _leg_mode(l) == 'rail':
+            if transit and not own_way and _leg_mode(l) == 'rail':
                 geometry = geometry_lib.trim_spurs(geometry)
             geometry = mapping.thin(geometry)
             if len(geometry) < 2:
@@ -1338,6 +1344,8 @@ def build_journeys(data: dict, req: dict, alerts: list[dict], plan_for=None) -> 
                 'routeId': route.get('gtfsId') if transit else None,
                 'tripId': (l.get('trip') or {}).get('gtfsId') if transit else None,
                 'routeName': mapping.route_name(route) if transit else '', **(mapping.city_of(route) if transit else {}),
+                **({'vehicle': vehicle} if vehicle else {}),
+                **({'frequent': l['frequent']} if l.get('frequent') else {}),
                 'headsign': _headsign(l) if transit else None,
                 # A town's station keeps its own name ("Kranj AP"), not the town's.
                 'origin': _leg_place(l['from'], req['origin'] if i == 0 and not from_town else None),
@@ -1356,13 +1364,13 @@ def build_journeys(data: dict, req: dict, alerts: list[dict], plan_for=None) -> 
             if transit and mapping.is_replacement(route):
                 legs[-1]['replacement'] = True
             # A listed trip that almost never runs (gps_habit.trip_verdict, B1): no journey rides it until live data comes.
-            verdict = _ghost_verdict(l, route, bool(start_est) or (l.get('trip') or {}).get('gtfsId') in updates) if transit else None
+            verdict = _ghost_verdict(l, route, bool(start_est) or (l.get('trip') or {}).get('gtfsId') in updates) if transit and not own_way else None
             if verdict == 'ghost':
                 ghost = True
                 break
             if verdict == 'irregular':
                 legs[-1]['oftenMissing'] = True
-            if transit:
+            if transit and not own_way:
                 legs[-1]['alertIds'].extend(_matched_alerts(l, legs[-1], alerts))
                 # OTP attaches a route's notices for their whole window and the whole line; keep those for
                 # this ride's days and section.
@@ -1413,6 +1421,9 @@ def build_journeys(data: dict, req: dict, alerts: list[dict], plan_for=None) -> 
             legs, meta = rewritten
             journey_legs.unreplaced_notices(legs, plan_for, by_id)
             journey_legs.name_replaced_trains(legs, plan_for)
+            for leg in legs:
+                if leg.get('replacement'):
+                    leg.pop('vehicle', None)  # a bus instead of the car train carries no cars
         legs, meta = through_trains(legs, held_at_cuts(legs, meta))  # after the buses: a replaced stretch is looked up per leg
         walked = sum(m['duration'] for leg, m in zip(legs, meta) if leg['mode'] == 'walk')
         legs, meta = replacement_walks(legs, meta)

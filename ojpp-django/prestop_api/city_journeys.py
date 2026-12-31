@@ -10,6 +10,10 @@ feeds), so their buses are stitched in here, beside OTP's connections:
 - when none of OTP's connections comes near a city bus, one more OTP search to or from the town's railway station
   (`hub_search`, at most one per end of the journey, within the request's MAX_OTP_QUERIES), joined there.
 
+The coast boat is one of these feeds too (KG5 M3): a change to or from it takes at least BOAT_CHANGE, and a connection
+that sails is offered however much faster another one is. Its switch is the request's `boatsAndCables`. The funicular
+and the cable car are not searched here but in lift_journeys.py.
+
 Each option is made as OTP planConnection edges (PLAN_Q's legs), so build_journeys, stays, prices, alerts and the app
 treat it as any other connection. Pages of earlier and later connections carry where the town search got to in
 their cursors (`city:<epoch>:`): OTP's cursor knows nothing of these buses.
@@ -36,6 +40,8 @@ WALK_SPEED = 1.33        # m/s, OTP's on the street (Insane: planner.INSANE_WALK
 CITY_WALK = 1000         # m in a straight line from the start to a stop, or from a stop to the end
 CHANGE_WALK = 400        # m between two stops at a change, or from where an OTP ride ends to a city bus
 CHANGE_GAIN = 300        # s a change of bus must save over one bus
+BOAT_CHANGE = 600        # s at least to change between the boat and anything else
+BOAT_AHEAD = 7           # days: a boat that does not sail on the asked day nor this soon after is out of season
 WALK_GAIN = 120          # s a bus must save over walking all the way
 JOIN_WALK = 500          # m: OTP's first or last walk this long tries a city bus instead
 JOIN_GAIN = 180          # s sooner a joined city bus must arrive (or later the rider may leave)
@@ -57,12 +63,12 @@ _hub_answers: dict[str, tuple[float, dict]] = {}
 # ---------------------------------------------------------------- runs and stops
 
 def _feeds() -> dict:
-    """The loaded supplement feeds of city buses and trains; a reload clears what was worked out from the old ones.
-    Boats and cables (mapping.OWN_WAY) are not stitched into journeys as city buses are."""
+    """The loaded supplement feeds of city buses, trains and boats; a reload clears what was worked out from the old
+    ones. The lifts (mapping.LIFTS) are lift_journeys.py's."""
     loaded = supplement._feeds()
     with _lock:
         if _cache.get('of') is not loaded:
-            feeds = {name: f for name, f in loaded.items() if not any(r.get('vehicle') in mapping.OWN_WAY for r in f['routes'].values())}
+            feeds = {name: f for name, f in loaded.items() if not any(r.get('vehicle') in mapping.LIFTS for r in f['routes'].values())}
             _cache.update(of=loaded, feeds=feeds, days={}, near={}, along={}, hubs=None)
         return _cache['feeds']
 
@@ -81,7 +87,8 @@ def _day_runs(day: date) -> tuple[list[dict], dict]:
                 continue
             for p, s in enumerate(t['stops']):
                 at.setdefault(s['stopId'], []).append((len(runs), p))
-            runs.append({'feed': feed, 'trip': t, 'day': day, 'agency': feed['routes'][t['routeId']]['agency']['gtfsId'],
+            route = feed['routes'][t['routeId']]
+            runs.append({'feed': feed, 'trip': t, 'day': day, 'agency': route['agency']['gtfsId'], 'boat': route.get('vehicle') == 'ferry',
                          'stops': [s['stopId'] for s in t['stops']],
                          'arr': [base + s['arrival'] for s in t['stops']], 'dep': [base + s['departure'] for s in t['stops']],
                          'board': [not s['pickup'] for s in t['stops']], 'alight': [not s['dropoff'] for s in t['stops']]})
@@ -109,13 +116,24 @@ def _live(run: dict, update: Optional[dict]) -> Optional[dict]:
             'board': [b and not s for b, s in zip(run['board'], skipped)], 'alight': [a and not s for a, s in zip(run['alight'], skipped)]}
 
 
-def _ridden(feed: dict, trip: dict, modes: Optional[list]) -> bool:
-    """Whether a search for `modes` ('bus', 'rail') takes this run."""
-    return modes is None or ('rail' if feed['routes'][trip['routeId']]['mode'] == 'RAIL' else 'bus') in modes
+def _modes(req: dict) -> Optional[set]:
+    """The request's modes, with 'ferry' when boats are searched: the switch is on and it goes by public transport."""
+    modes = req.get('modes')
+    if modes is None:
+        return None
+    boats = req.get('boatsAndCables', True) and set(modes) & {'bus', 'rail'}
+    return set(modes) | {'ferry'} if boats else set(modes)
 
 
-def _network(lo: float, hi: float, operators: list[str], modes: Optional[list] = None) -> tuple[list[Optional[dict]], dict]:
-    """Every run of the service days around lo..hi (None: cancelled, not by a chosen operator or not of `modes`) and the
+def _ridden(feed: dict, trip: dict, modes: Optional[set]) -> bool:
+    """Whether a search for `modes` ('bus', 'rail', 'ferry': _modes) takes this run."""
+    route = feed['routes'][trip['routeId']]
+    kind = 'ferry' if route.get('vehicle') == 'ferry' else 'rail' if route['mode'] == 'RAIL' else 'bus'
+    return modes is None or kind in modes
+
+
+def _network(lo: float, hi: float, operators: list[str], modes: Optional[set] = None) -> tuple[list[Optional[dict]], dict]:
+    """Every run of the service days around lo..hi (None: cancelled, not by a chosen operator or not of `modes`, _modes) and the
     stop index."""
     allowed = set(companies.expand(operators)) if operators else None
     updates = trainlive.trip_updates()
@@ -184,23 +202,24 @@ def _options(runs: list, at: dict, access: dict, egress: dict, lo: float, hi: fl
                 if r['alight'][p] and r['stops'][p] in egress and (best is None or r['arr'][p] + walk(egress[r['stops'][p]]) < best[0]):
                     best = (r['arr'][p] + walk(egress[r['stops'][p]]), p)
             onward[ri] = out
-    # Second rides: stop -> (departure times, sorted; from each, the soonest arrival at the end of any departing then or later).
-    second: dict[str, tuple[list, list]] = {}
+    # Second rides: stop -> whether by boat -> (departure times, sorted; from each, the soonest arrival at the end of any
+    # departing then or later). Boats apart: a change to one takes longer.
+    second: dict[str, dict[bool, tuple[list, list]]] = {}
     if rides > 1:
-        rows: dict[str, list] = {}
+        rows: dict[tuple, list] = {}
         for ri, out in onward.items():
             r = runs[ri]
             for p, best in enumerate(out):
                 if best is not None and r['board'][p]:
-                    rows.setdefault(r['stops'][p], []).append((r['dep'][p], best[0], ri, p, best[1]))
-        for sid, found in rows.items():
+                    rows.setdefault((r['stops'][p], r['boat']), []).append((r['dep'][p], best[0], ri, p, best[1]))
+        for (sid, boat), found in rows.items():
             found.sort(key=lambda row: row[0])
             suffix, best = [None] * len(found), None
             for k in range(len(found) - 1, -1, -1):
                 if best is None or found[k][1] < best[1]:
                     best = found[k]
                 suffix[k] = best
-            second[sid] = ([row[0] for row in found], suffix)
+            second.setdefault(sid, {})[boat] = ([row[0] for row in found], suffix)
     changes: dict[int, list] = {}
 
     def change_after(ri: int) -> list:
@@ -213,12 +232,11 @@ def _options(runs: list, at: dict, access: dict, egress: dict, lo: float, hi: fl
                 if not r['alight'][k]:
                     continue
                 for c, meters in _neighbours(r['stops'][k]).items():
-                    if c not in second:
-                        continue
-                    deps, suffix = second[c]
-                    i = bisect.bisect_left(deps, r['arr'][k] + walk(meters) + slack)
-                    if i < len(deps) and suffix[i][2] != ri and (here[k] is None or suffix[i][1] < here[k][0]):
-                        here[k] = (suffix[i][1], k, meters, suffix[i])
+                    for boat, (deps, suffix) in second.get(c, {}).items():
+                        gap = max(slack, BOAT_CHANGE) if boat or r['boat'] else slack
+                        i = bisect.bisect_left(deps, r['arr'][k] + walk(meters) + gap)
+                        if i < len(deps) and suffix[i][2] != ri and (here[k] is None or suffix[i][1] < here[k][0]):
+                            here[k] = (suffix[i][1], k, meters, suffix[i])
             after, best = [None] * n, None
             for k in range(n - 1, -1, -1):
                 after[k] = best
@@ -246,16 +264,21 @@ def _options(runs: list, at: dict, access: dict, egress: dict, lo: float, hi: fl
 
 def _best(found: list[dict]) -> list[dict]:
     """Options no other beats: one leaving as late or later, arriving as soon or sooner, with no more rides. A change is
-    kept only when it arrives CHANGE_GAIN sooner than one bus leaving as late. In order of leaving."""
+    kept only when it arrives CHANGE_GAIN sooner than one bus leaving as late. Ways with a boat are compared only with
+    each other: a faster bus does not take the boat off the list. In order of leaving."""
     found.sort(key=lambda o: (-o['leave'], len(o['rides']), o['arrive']))
-    kept, best = [], {1: float('inf'), 2: float('inf')}
+    kept, best = [], {}
     for o in found:
-        n = len(o['rides'])
-        if o['arrive'] >= best[n] or (n == 2 and o['arrive'] > best[1] - CHANGE_GAIN):
+        n, boat = len(o['rides']), _sails(o)
+        if o['arrive'] >= best.get((boat, n), float('inf')) or (n == 2 and o['arrive'] > best.get((boat, 1), float('inf')) - CHANGE_GAIN):
             continue
         kept.append(o)
-        best[n] = o['arrive']
+        best[boat, n] = o['arrive']
     return kept[::-1]
+
+
+def _sails(option: dict) -> bool:
+    return any(run['boat'] for run, _, _ in option['rides'])
 
 
 def _speed(req: dict) -> float:
@@ -272,7 +295,7 @@ def town_options(req: dict, lo: float, hi: float) -> list[dict]:
     access, egress = _near(o['latitude'], o['longitude'], CITY_WALK), _near(d['latitude'], d['longitude'], CITY_WALK)
     if not access or not egress:
         return []
-    runs, at = _network(lo, hi + LONGEST, req.get('operators') or [], req.get('modes'))
+    runs, at = _network(lo, hi + LONGEST, req.get('operators') or [], _modes(req))
     speed = _speed(req)
     found = _options(runs, at, access, egress, lo, hi, _slack(req), speed, 1 if req.get('maxTransfers') == 0 else 2)
     on_foot = _seconds(geometry.distance([o['longitude'], o['latitude']], [d['longitude'], d['latitude']]), speed)
@@ -375,8 +398,8 @@ def _ride(run: dict, i: int, j: int) -> dict:
         'end': {'scheduledTime': _iso(base + t['stops'][j]['arrival']), 'estimated': {'time': _iso(run['arr'][j])} if live else None},
         'from': _end(stops[i]), 'to': _end(stops[j]),
         'route': {'gtfsId': route['gtfsId'], 'shortName': route['shortName'], 'longName': route['longName'], 'mode': route['mode'],
-                  'agency': {'gtfsId': route['agency']['gtfsId']}},
-        'headsign': t['headsign'],
+                  'agency': {'gtfsId': route['agency']['gtfsId']}, **({'vehicle': route['vehicle']} if route.get('vehicle') else {})},
+        'headsign': t['stops'][i].get('headsign') or t['headsign'],  # a boat calls at Izola three times
         'trip': {'gtfsId': t['id'], 'tripHeadsign': t['headsign'], 'blockId': None,
                  'departureStoptime': {'scheduledDeparture': t['stops'][0]['departure']},
                  'stoptimes': [{'stop': {'gtfsId': sid}} for sid in run['stops']]},
@@ -407,8 +430,10 @@ def _edge(legs: list[dict]) -> dict:
 # ---------------------------------------------------------------- joined to OTP's connections
 
 def _exit(leg: dict, end: dict) -> float:
-    """Seconds between a train's track at `end` (one of the leg's ends) and the street (transfer_walk); none for a bus."""
-    if mapping.mode_of((leg.get('route') or {}).get('mode')) != 'rail':
+    """Seconds between a train's track at `end` (one of the leg's ends) and the street (transfer_walk); none for a bus
+    or a lift."""
+    route = leg.get('route') or {}
+    if mapping.mode_of(route.get('mode')) != 'rail' or route.get('vehicle') in mapping.LIFTS:
         return 0
     stop = (end.get('stop') or {}).get('gtfsId') or ''
     return transfer_walk.TRACK_EXIT_SECONDS.get(stop, transfer_walk.TRACK_EXIT_DEFAULT)
@@ -437,8 +462,9 @@ def _onward(legs: list[dict], req: dict, net: tuple) -> Optional[list[dict]]:
         return None
     arrived = planner._when(last['end'])
     ready = arrived + _slack(req) + _exit(last, last['to'])
+    later = ready + max(0, BOAT_CHANGE - _slack(req))  # a boat: BOAT_CHANGE after the ride
     found = _options(*net, access, egress, ready, ready + LONGEST, 0, _speed(req), rides=1)
-    best = min(found, key=lambda x: x['arrive'], default=None)
+    best = min((x for x in found if not _sails(x) or x['leave'] >= later), key=lambda x: x['arrive'], default=None)
     if not best or best['arrive'] + JOIN_GAIN > arrived + _seconds(far, _speed(req)):
         return None
     if req['timeMode'] == 'arriveBy' and best['arrive'] > req['dateTime'].timestamp() + planner.TIME_SLACK:
@@ -459,7 +485,9 @@ def _feeder(legs: list[dict], req: dict, net: tuple) -> Optional[list[dict]]:
     if not access or not egress:
         return None
     board = planner._when(first['start']) - _slack(req) - _exit(first, first['from'])
-    found = [x for x in _options(*net, access, egress, board - LONGEST, board, 0, _speed(req), rides=1) if x['arrive'] <= board]
+    sooner = board - max(0, BOAT_CHANGE - _slack(req))  # a boat: BOAT_CHANGE before the ride
+    found = [x for x in _options(*net, access, egress, board - LONGEST, board, 0, _speed(req), rides=1)
+             if x['arrive'] <= (sooner if _sails(x) else board)]
     best = max(found, key=lambda x: x['leave'], default=None)
     if not best or best['leave'] < board - _seconds(far, _speed(req)) + JOIN_GAIN:
         return None
@@ -499,11 +527,18 @@ def _hubs() -> list[dict]:
 
 
 def _idle(day: date) -> set[str]:
-    """Corrections with no run on `day` or the day after: their few stops then make no town of a place. LPP's BRT
-    Saturdays would otherwise start a town search (and mark the pages' cursors) for every journey in central Ljubljana."""
-    days = (day, day + timedelta(days=1))
-    return {name for name, feed in _feeds().items() if feed.get('replaces')
-            and not any(supplement.runs(feed, service, d) for service in {t['serviceId'] for t in feed['trips'].values()} for d in days)}
+    """Corrections with no run on `day` or the day after, and boats with none for BOAT_AHEAD days: their few stops then
+    make no town of a place. LPP's BRT Saturdays would otherwise start a town search (and mark the pages' cursors) for
+    every journey in central Ljubljana."""
+    def rests(feed: dict, ahead: int) -> bool:
+        days = [day + timedelta(days=i) for i in range(ahead)]
+        return not any(supplement.runs(feed, service, d) for service in {t['serviceId'] for t in feed['trips'].values()} for d in days)
+    boats = _boat_feeds()
+    return {name for name, feed in _feeds().items() if (feed.get('replaces') or name in boats) and rests(feed, BOAT_AHEAD if name in boats else 2)}
+
+
+def _boat_feeds() -> set[str]:
+    return {name for name, feed in _feeds().items() if any(r.get('vehicle') == 'ferry' for r in feed['routes'].values())}
 
 
 def _feeds_near(place: dict) -> set[str]:
@@ -513,7 +548,7 @@ def _feeds_near(place: dict) -> set[str]:
 def _hub_for(place: dict, other: dict) -> Optional[dict]:
     """The station nearest `place` whose city buses serve it, when `other` is outside the town (no stop of the same
     city feed near it: inside a town the town search answers)."""
-    feeds = _feeds_near(place) - {supplement.NATIONAL}  # trains of the national feed's own stations: no town
+    feeds = _feeds_near(place) - {supplement.NATIONAL} - _boat_feeds()  # the national feed's stations and piers: no town
     if not feeds or feeds & _feeds_near(other):
         return None
     here = [place['longitude'], place['latitude']]
@@ -618,7 +653,7 @@ def _hub_time(req: dict, end: str, hub: dict, asked: float, arriving: bool) -> t
     # Arriving: back over the whole day (a page of the day before asks from its end, 04:00); leaving the town: on over
     # the day (a few hours between buses); to it: the next few hours (the rider reaches the station after the asked time).
     lo, hi = (asked - DAY, asked) if arriving else (asked, asked + (DAY if end == 'origin' else LONGEST))
-    net = _network(lo - LONGEST, hi + 2 * LONGEST, req.get('operators') or [], req.get('modes'))
+    net = _network(lo - LONGEST, hi + 2 * LONGEST, req.get('operators') or [], _modes(req))
     found = [x for x in _options(*net, *((hub_stops, near) if end == 'destination' else (near, hub_stops)), lo, hi, 0, speed, rides=1)
              if not arriving or x['arrive'] <= asked]
     if not found:
@@ -733,7 +768,7 @@ def add(data: dict, req: dict, anchor: Optional[int], query, budget: int, hub: O
         edges = planner._edges(data)
         times = _times(edges, req)
         try:
-            net = _network(times[0] - LONGEST, times[1] + 2 * LONGEST, req.get('operators') or [], req.get('modes')) if times else None
+            net = _network(times[0] - LONGEST, times[1] + 2 * LONGEST, req.get('operators') or [], _modes(req)) if times else None
             found = _hub_joined(edges, req, hub[0], net) if net else []
         except (KeyError, IndexError, ValueError, TypeError) as e:
             logger.warning('City bus search failed: %r', e)
@@ -747,7 +782,7 @@ def add(data: dict, req: dict, anchor: Optional[int], query, budget: int, hub: O
     if req['via'] or not _feeds():
         return data, None
     # Only feeds with a run of a searched mode: the national correction's trains are all there is for a search by rail.
-    usable = {name for name, feed in _feeds().items() if any(_ridden(feed, t, req['modes']) for t in feed['trips'].values())}
+    usable = {name for name, feed in _feeds().items() if any(_ridden(feed, t, _modes(req)) for t in feed['trips'].values())}
     idle = _idle(req['dateTime'].astimezone(LOCAL).date())
     starts, ends = (_feeds_near(req[end]) & usable - idle for end in ('origin', 'destination'))
     if not starts and not ends:
@@ -762,7 +797,7 @@ def add(data: dict, req: dict, anchor: Optional[int], query, budget: int, hub: O
             o, d = _spot(req['origin']), _spot(req['destination'])
             found += [_edge(_legs(x, o, d, _speed(req))) for x in options]
         times = _times(edges, req) or (req['dateTime'].timestamp(), req['dateTime'].timestamp())
-        net = _network(times[0] - LONGEST, times[1] + 2 * LONGEST, req.get('operators') or [], req.get('modes'))
+        net = _network(times[0] - LONGEST, times[1] + 2 * LONGEST, req.get('operators') or [], _modes(req))
         found += joined(edges, req, net)
         if not req.get('pageCursor') and not found:
             found += hub_search(edges, req, net, query, min(2, budget))
@@ -773,7 +808,9 @@ def add(data: dict, req: dict, anchor: Optional[int], query, budget: int, hub: O
     added = []
     for e in found:
         sig = _signature(e['node'])
-        if sig in seen or _beaten(e['node'], edges):
+        # A boat is offered beside a faster bus: it is another way to go, not a worse one of the same.
+        sails = any((l.get('route') or {}).get('vehicle') == 'ferry' for l in e['node']['legs'])
+        if sig in seen or (not sails and _beaten(e['node'], edges)):
             continue
         seen.add(sig)
         added.append(e)

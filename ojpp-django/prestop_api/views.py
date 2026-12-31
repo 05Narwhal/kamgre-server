@@ -584,6 +584,10 @@ def journeys(request):
     # OTP's connections, with one more search via a town's station when none comes near (within the budget).
     data, city_anchors = city_journeys.add(data, req, city_anchor, counted((5, 20), moved=False), budget=planner.MAX_OTP_QUERIES - asked[0], hub=hub)
     page = city_journeys.mark(page, city_anchors)
+    # The funicular and the cable car, only to or from their top (with one more search when it is far from them).
+    if not hub:
+        from . import lift_journeys
+        data = lift_journeys.add(data, req, counted((5, 20), moved=False), budget=planner.MAX_OTP_QUERIES - asked[0])
     errors = (data.get('planConnection') or {}).get('routingErrors') or []
     try:
         alert_list = sources.alerts(language(request))
