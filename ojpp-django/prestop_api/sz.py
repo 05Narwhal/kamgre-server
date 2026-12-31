@@ -186,9 +186,10 @@ class Feed:
             self._polling = False
 
     def status(self) -> str:
+        """A source set up but not asked yet (a fresh process) is `stale`, not an outage: /health never polls it."""
         if self.last_ok and time.time() - self.last_ok < FRESH:
             return 'live'
-        return 'stale' if self.last_ok else 'unavailable'
+        return 'stale' if self.last_ok or (self.url and not self.last_error) else 'unavailable'
 
 
 def parse_trains(data: Any, now: float) -> dict[str, dict]:

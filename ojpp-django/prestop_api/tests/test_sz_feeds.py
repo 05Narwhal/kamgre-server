@@ -134,7 +134,13 @@ class OutageTests(SimpleTestCase):
     def test_a_feed_says_when_it_last_answered(self):
         from prestop_api import views
         feed = sz.LiveTrains()
-        self.assertEqual((views.sz_feed_source('sz:live', 'x', feed, [])['since'], feed.status()), (None, 'unavailable'))
+        with self.settings(PRESTOP_SZ_LIVE_URL=['http://a.example']):
+            # Not asked yet, as in a process just started: unknown, not an outage the app would tell at launch.
+            self.assertEqual((views.sz_feed_source('sz:live', 'x', feed, [])['since'], feed.status()), (None, 'stale'))
+            feed.last_error = 'no answer'
+            self.assertEqual(feed.status(), 'unavailable')
+        with self.settings(PRESTOP_SZ_LIVE_URL=[]):
+            self.assertEqual(sz.LiveTrains().status(), 'unavailable')
         feed.last_ok = T0
         self.assertEqual(views.sz_feed_source('sz:live', 'x', feed, [])['since'], '2026-10-26T19:13:20Z')
 

@@ -244,4 +244,4 @@ def health() -> list[dict]:
         return []
     fresh = time.time() - upload['at'] < LIVE_FOR
     at = mapping.iso(upload['at'])
-    return [{'id': 'sz:list', 'name': "SŽ's list of disruptions (uploaded)", 'status': 'live' if fresh else 'stale', 'updatedAt': at, 'capabilities': ['alerts'], 'since': at}]
+    return [{'id': 'sz:list', 'name': "SŽ's list of disruptions (saved copy)", 'status': 'live' if fresh else 'stale', 'updatedAt': at, 'capabilities': ['alerts'], 'since': at}]
