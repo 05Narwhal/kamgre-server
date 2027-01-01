@@ -6,7 +6,7 @@ from unittest import mock
 
 from django.test import SimpleTestCase, TestCase, override_settings
 
-from prestop_api import city_journeys, gps_habit, journeys, lift_journeys, mapping, other_lines, names, pricing, sources, stopgroups, stopservice, supplement, trainlive, trips
+from prestop_api import cabins, city_journeys, gps_habit, journeys, lift_journeys, mapping, other_lines, names, pricing, sources, stopgroups, stopservice, supplement, trainlive, trips
 from prestop_api.roads import repair_in_bays
 
 NAMES = ('Zlatoperka', 'GradVzpenjaca', 'PohorskaVzpenjaca')
@@ -451,3 +451,29 @@ class OnTheMapAndOutOfSeason(SimpleTestCase):
         # empty bus stop stays out.
         self.assertIsNone(found['Zlatoperka:piran'])
         self.assertNotIn('IJPP:empty', found)
+
+
+class CableCarCabins(SimpleTestCase):
+    """The Pohorje cable car's cabins by its timetable (cabins.py, KG5-b K4)."""
+
+    def at(self, *when):
+        with mock.patch.object(supplement, '_feeds', return_value=FEEDS):
+            return {v['id'].split('scheduled-')[1]: v for v in cabins.vehicles(datetime(*when, tzinfo=supplement.LOCAL).timestamp())}
+
+    def test_a_cabin_hangs_on_its_cable_by_the_timetable_and_is_never_live(self):
+        found = self.at(2027, 3, 3, 10, 3, 30)  # half way through the 7 minutes
+        self.assertEqual(sorted(found), ['down-10', 'up-10'])
+        up = found['up-10']
+        self.assertEqual((up['vehicle'], up['routeName'], up['quality'], up['delaySeconds'], up['nextStop'], up['stopped']),
+                         ('cableCar', 'POH', 'scheduled', None, 'Zgornja postaja', False))
+        self.assertEqual(up['tripId'], 'PohorskaVzpenjaca:up-10')
+        self.assertTrue(mapping.fits_contract(up))
+        self.assertTrue(46.516018 < up['latitude'] < 46.532902 and 15.579414 < up['longitude'] < 15.599211)
+        self.assertAlmostEqual(up['latitude'], 46.5244, delta=0.002)  # half the cable, not the lower station
+        self.assertGreater(found['down-10']['latitude'], 46.516018)
+
+    def test_none_between_the_rides_at_night_or_on_the_funicular(self):
+        self.assertEqual(self.at(2027, 3, 3, 10, 30), {})
+        self.assertEqual(self.at(2027, 3, 3, 3, 0), {})
+        self.assertEqual(self.at(2027, 3, 1, 18, 3), {})  # Monday at 18:00 does not run
+        self.assertEqual({v['vehicle'] for v in self.at(2027, 3, 3, 7, 0).values()}, {'cableCar'})

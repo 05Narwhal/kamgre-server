@@ -20,7 +20,7 @@ from zoneinfo import ZoneInfo
 from django.conf import settings
 from django.db import DatabaseError
 
-from . import abroad, coverage, delay_estimate, mapping, names, onward, stopfix, stopgroups, supplement
+from . import abroad, cabins, coverage, delay_estimate, mapping, names, onward, stopfix, stopgroups, supplement
 from .upstream import Cached, Snapshot, UpstreamError, get_json, otp
 
 logger = logging.getLogger(__name__)
@@ -588,6 +588,7 @@ def _load_vehicles(drops: Optional[list] = None):
     if any(supplement.owns(r) for r in reporting):
         skip |= {r['id'] for r in supplement.running(now, margin=300) if r.get('routeId') in reporting}
     trains += scheduled.city_buses(now, frozenset(skip), drops)
+    trains += cabins.vehicles(now)  # K4: the Pohorje cable car by its timetable
     broken = [v for v in trains if not mapping.fits_contract(v)]
     if broken:
         logger.warning('Timetable vehicles left out, they break the contract: %s', ', '.join(str(v.get('id')) for v in broken[:5]))
