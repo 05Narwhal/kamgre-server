@@ -753,13 +753,13 @@ def whole_line(line: dict, patterns: list[dict], day: date) -> tuple[dict, list[
     """A train's line over its whole run, as its trips are shown (whole_trip): a pattern the feed cuts at a border gets
     the other legs' stops, with `numberChange`, drawn along them; the line's ends, name and companies follow. Every stop
     abroad says so (`abroad`, `country`). A train that stays as listed, or whose run is not loaded, keeps its stops.
-    Neither argument is changed; the departures stay those of the line's own stretch. Reads the timetables in memory
-    (the line view has just waited for the day's, for its replaced runs); on a day without the train, the next day's
-    that has it (_next_run), whose stops these then are."""
+    Neither argument is changed; the departures are the same runs, timed at their real first station. Reads the
+    timetables in memory (the line view has just waited for the day's, for its replaced runs); on a day without the
+    train, the next day's that has it (_next_run), whose stops these then are."""
     patterns = [{**p, 'stops': [{**s, **_marks(s.get('name'), s.get('stopId'))} for s in p['stops']]} for p in patterns]
     if not abroad.crosses(line.get('name')):
         return line, patterns
-    out, companies, first = [], [], None
+    out, companies, first, asked = [], [], None, day
     # its own departures: a sibling train's (views._with_sibling_trains) say nothing about this line's
     if not any(d.get('routeId', line['id']) == line['id'] for p in patterns for d in p.get('departures') or []):
         day = _next_run(line['id'], day) or day
@@ -772,6 +772,8 @@ def whole_line(line: dict, patterns: list[dict], day: date) -> tuple[dict, list[
             out.append(pattern)
             continue
         whole, names = found
+        if pattern.get('departures') and whole['stops'][0]['stopId'] != pattern['stops'][0]['stopId']:
+            whole = {**whole, 'departures': _from_their_start(pattern['departures'], asked)}
         out.append({**{k: v for k, v in pattern.items() if k != 'goesTo'}, **whole})
         if first is None:
             first, companies = whole, names
@@ -780,6 +782,24 @@ def whole_line(line: dict, patterns: list[dict], day: date) -> tuple[dict, list[
     origin, destination = (abroad.end_text(s['name'], s['stopId']) or s['name'] for s in (first['stops'][0], first['stops'][-1]))
     return {**line, 'origin': origin, 'destination': destination, 'longName': f'{origin} – {destination}',
             **({'operatorName': ' · '.join(companies)} if len(companies) > 1 else {})}, out
+
+
+def _from_their_start(departures: list[dict], day: date) -> list[dict]:
+    """Departures read at each run's real first station, where the stops under them begin: a train from abroad leaves
+    Graz, while the feed's own stretch of it begins at the border. A run not in memory keeps its time."""
+    from . import scheduled
+    names = {t['id']: mapping.route_name(t['route']) for d in (day - timedelta(days=1), day, day + timedelta(days=1))
+             for t in scheduled.loaded_trips(d)}
+    timed = []
+    for departure in departures:
+        trip_id = abroad.sz_trip(departure['tripId'], day) or departure['tripId']
+        legs, run = _run_of(names.get(trip_id, ''), trip_id, day)
+        head, _ = abroad.segments(run, legs) if run else ([], [])
+        if head:
+            first, stop, _ = head[0]
+            departure = {**departure, 'departure': datetime.fromtimestamp(first['scheduledDepartures'][stop], LJUBLJANA).isoformat()}
+        timed.append(departure)
+    return sorted(timed, key=lambda d: d['departure'])
 
 
 def _whole_pattern(line: dict, pattern: dict, day: date) -> Optional[tuple[dict, list[str]]]:

@@ -457,6 +457,17 @@ class WholeLineTests(SimpleTestCase):
         self.assertEqual(json.dumps([line, pattern], default=str), before)  # the cached line is not written into
         return line, pattern, out
 
+    def test_the_times_to_pick_from_are_read_at_the_real_first_station(self):
+        graz = self.leg("IJPP:INTL-9", "S 4099", "IJPP:INTL-OBB", ("Graz Hauptbahnhof", 5), ("Šentilj", 60))
+        home = self.leg("IJPP:497158", "MV 4099", abroad.SZ_AGENCY, ("Šentilj", 61), ("Maribor", 71))
+        # The stops under the pills begin in Graz, so the home leg's pill says when the train leaves Graz, not Šentilj.
+        _, _, (_, [pattern]) = self.whole([graz, home], home)
+        left = datetime.fromtimestamp(graz["scheduledDepartures"][0], trips.LJUBLJANA).isoformat()
+        self.assertEqual(pattern["departures"], [{"tripId": home["id"], "departure": left}])
+        # A run that begins where the line does keeps its time.
+        _, _, (_, [pattern]) = self.whole([graz, home], graz)
+        self.assertEqual(pattern["departures"], [{"tripId": graz["id"], "departure": "x"}])
+
     def test_a_leg_cut_at_the_border_runs_to_the_real_last_station(self):
         graz = self.leg("IJPP:INTL-9", "S 4099", "IJPP:INTL-OBB", ("Graz Hauptbahnhof", 5), ("Šentilj", 60))
         home = self.leg("IJPP:497158", "MV 4099", abroad.SZ_AGENCY, ("Šentilj", 61), ("Maribor", 71))
