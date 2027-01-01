@@ -198,9 +198,9 @@ says which lift under the name, by the stop's id, and says them in English itsel
   weekly table was that Thursday, not a weekly rule: there are no later Thursdays.
 - **No 2027 calendar was published on 31. 12. 2026**, so the regular hours above are carried through 2027 (`calendar.txt`,
   `season.txt`), both Monday rides left out all year, and marked by `regular.txt` (/health stale from 1. 2. 2027).
-  Marprom dated 2026's on 31. 12. 2025: read the pages again early in January. With a calendar: type it in, with its
-  inspection days in `calendar_dates.txt`, and delete `regular.txt`. Non-stop running for skiers and bikers is not
-  modelled.
+  Marprom dated 2026's on 31. 12. 2025: read the pages again early in January (read again 2027-01-01: both still link
+  2026's only, so the times stand). With a calendar: type it in, with its inspection days in `calendar_dates.txt`, and
+  delete `regular.txt`. Non-stop running for skiers and bikers is not modelled.
 - The ride takes 7 minutes and the way are OpenStreetMap way 45955187 (`aerialway:duration`).
 
 ### IJPP: EN 1276, 1277 and IC 371 (ÖBB), beside HŽPP's trains
