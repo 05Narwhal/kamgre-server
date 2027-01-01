@@ -13,6 +13,7 @@ synthetic ones for closures the feed has no buses for (closures.py). While one r
 it stands in for is not drawn on the replaced stretch and ignores live reports (see replacement.py).
 """
 import logging
+import threading
 import time
 from datetime import date, datetime, timedelta
 from typing import Optional
@@ -249,17 +250,21 @@ def _derive(trips: Optional[list[dict]] = None) -> dict:
     return _derive_into(_derived, timetable.get().value if trips is None else trips, defer_timetables=True)
 
 
+_day_lock = threading.Lock()  # a table is out of the dict while it moves to the end: nobody may ask for it then
+
+
 def day_timetable(day: date) -> Cached:
     key = day.isoformat()
-    cache = _day_tables.pop(key, None)
-    if cache is None:
-        cache = Cached(lambda d=day: _trips_for(d), ttl=1800, max_stale=6 * 3600, revalidate=3600)
-    _day_tables[key] = cache  # last asked for, last to go
     warm = {(service_day() + timedelta(days=i)).isoformat() for i in (1, 2)}
-    while len(_day_tables) > DAY_PLANS:
-        oldest = next(k for k in list(_day_tables) if k not in warm)
-        _day_tables.pop(oldest, None)
-        _day_derived.pop(oldest, None)
+    with _day_lock:
+        cache = _day_tables.pop(key, None)
+        if cache is None:
+            cache = Cached(lambda d=day: _trips_for(d), ttl=1800, max_stale=6 * 3600, revalidate=3600)
+        _day_tables[key] = cache  # last asked for, last to go
+        while len(_day_tables) > DAY_PLANS:
+            oldest = next(k for k in _day_tables if k not in warm)
+            _day_tables.pop(oldest, None)
+            _day_derived.pop(oldest, None)
     return cache
 
 

@@ -1044,6 +1044,29 @@ class NextRunTests(SimpleTestCase):
             kept = list(scheduled._day_tables)
         self.assertEqual((len(kept), {"2027-01-05", "2027-01-06"} <= set(kept), kept[-1]), (scheduled.DAY_PLANS, True, "2027-01-23"))
 
+    def test_two_asking_for_a_day_at_once_get_the_same_table(self):
+        import threading
+        import time
+
+        from prestop_api import scheduled
+
+        class Slow(dict):  # the other asks while the first has the table out of the dict
+            def pop(self, *args):
+                found = super().pop(*args)
+                time.sleep(0.05)
+                return found
+
+        day = date(2027, 1, 5)
+        with mock.patch.object(scheduled, "_day_tables", Slow()):
+            first = scheduled.day_timetable(day)
+            got = []
+            threads = [threading.Thread(target=lambda: got.append(scheduled.day_timetable(day))) for _ in range(2)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+        self.assertEqual([g is first for g in got], [True, True])
+
 
 class NightBeforeTests(SimpleTestCase):
     """A train starting in the small hours reads the day before's timetable for its legs abroad (MV 873 from Graz)."""
