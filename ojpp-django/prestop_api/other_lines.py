@@ -12,7 +12,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from . import operators as companies
-from . import pricing, stopservice, supplement
+from . import mapping, pricing, stopservice, supplement
 
 CAR_TRAIN_WAY = Path(__file__).resolve().parent / 'data' / 'car_train.json'
 
@@ -152,10 +152,19 @@ def _car_train_fares(stations: set[str]) -> dict:
 
 
 def health(today: date) -> list[dict]:
-    """A /health source per line running on its regular hours: stale once its calendar is overdue, so it is read again."""
-    return [{'id': f'city-timetables:{feed["feed"]}', 'name': f'{route["longName"]} (regular hours, calendar not published)',
-             'status': 'live' if today.isoformat() <= span['remindAfter'] else 'stale', 'updatedAt': None, 'capabilities': ['boards']}
-            for feed, rid, route in _own() if (span := feed['regular'].get(rid))]
+    """A /health source per line running on its regular hours: stale once its calendar is overdue, so it is read again.
+    And one per lift with its calendar: stale two weeks before it ends, when next year's is to be typed in."""
+    out = []
+    for feed, rid, route in _own():
+        if span := feed['regular'].get(rid):
+            name, live = 'regular hours, calendar not published', today.isoformat() <= span['remindAfter']
+        elif route['vehicle'] in mapping.LIFTS and (ran := _span(feed, rid)):
+            name, live = f'calendar ends {ran["to"]}', today < date.fromisoformat(ran['to']) - timedelta(days=14)
+        else:
+            continue
+        out.append({'id': f'city-timetables:{feed["feed"]}', 'name': f'{route["longName"]} ({name})',
+                    'status': 'live' if live else 'stale', 'updatedAt': None, 'capabilities': ['boards']})
+    return out
 
 
 def line_extra(line: dict, today: date, day: date | None = None) -> dict:

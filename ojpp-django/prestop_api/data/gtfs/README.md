@@ -156,7 +156,8 @@ The car train is not here: the national feed has it as its `AVT` trains (`mappin
 
 Columns and files GTFS lacks: `approximate` in `stops.txt` (the exact berth is not confirmed), `season.txt`
 (route_id, start_date, end_date) for a line that does not run all year, `stop_headsign` for where a boat goes from
-each call. `frequencies.txt` marks a line run on demand: its trips are opening hours, shown as such, never departures.
+each call. `frequencies.txt` marks a line run on demand: its trips are opening hours, shown as such, never departures
+(headway 0: non-stop; the column `only_if=ski_closed`: only if the ski slopes are closed).
 `former_name` in `stops.txt` is what a station was called before: the search still finds it by that. `regular.txt`
 (route_id, start_date, end_date, remind_after) marks days that only have the line's regular hours, because their
 calendar is not published: the app says so, and /health `city-timetables:<feed>` turns stale after `remind_after`.
@@ -188,19 +189,25 @@ says which lift under the name, by the stop's id, and says them in English itsel
 
 ### PohorskaVzpenjaca (Pohorje cable car, Marprom)
 
-- Source, read 2026-12-31: the operator's calendar for 1. 1. to 31. 12. 2026
-  (<https://www.visitpohorje.si/wp-content/uploads/2026/03/Koledar-delovanja-KKZ-2026_web-2.pdf>) and its pages
-  <https://www.visitpohorje.si/obratovalni-casi/> and <https://www.visitpohorje.si/en/cable-car/operating-cable-car/>.
-- Every full hour 7:00–21:00. No ride at 8:00 on Mondays, nor at 18:00 while the ski resort runs (each web page names
-  only one of the two; the calendar's note has both).
-- The night into 2027 (the pages' note, read again 2026-12-31): non-stop to 1:00 and one more ride at 2:00, uphill only
-  until midnight (`calendar_dates.txt`, services `nye` and `nyedown`). The English page's "Thu: 07:00 – 02:00" in its
-  weekly table was that Thursday, not a weekly rule: there are no later Thursdays.
-- **No 2027 calendar was published on 31. 12. 2026**, so the regular hours above are carried through 2027 (`calendar.txt`,
-  `season.txt`), both Monday rides left out all year, and marked by `regular.txt` (/health stale from 1. 2. 2027).
-  Marprom dated 2026's on 31. 12. 2025: read the pages again early in January (read again 2027-01-01: both still link
-  2026's only, so the times stand). With a calendar: type it in, with its inspection days in `calendar_dates.txt`, and
-  delete `regular.txt`. Non-stop running for skiers and bikers is not modelled.
+- Source, read 2027-01-01: the operator's "Koledar obratovanja 2027" (visitpohorje.si, "KKŽ Pohorska vzpenjača
+  1. 1.–31. 12. 2027"; Julian gave the file). Fares and the rest: <https://www.visitpohorje.si/en/cable-car/operating-cable-car/>.
+- `days.txt` is that calendar typed day by day, one letter a day: `.` grey (every full hour only), `x` closed (special
+  inspection), `S` light blue (non-stop for the ski resort), `N` dark blue (that and night skiing 17:45–21:00), `P` and
+  `Q` the same with March's orange bar (non-stop for the Bike Park 10:00–17:00 only if the ski slopes are closed), and
+  `a`–`e` orange and light orange (Bike Park: 10–18, 10–19, 11–19, 10–17, 10–16). **Change `days.txt`, then run
+  `py -3.12 scripts/build-pohorje.py`**, which writes trips, stop times, frequencies and calendar dates; never by hand.
+  The rules of the calendar (which days, the Mondays) are written a second time in `tests/test_other_lines.py`, which
+  checks every day of 2027 against what the server reads.
+- Rides on the full hour 7:00–21:00 are departures. Non-stop hours are `frequencies.txt` windows with headway 0 (no
+  interval is published), and the full hours inside them are left out. `only_if=ski_closed` (March) is said, never
+  planned with. Mondays, the weekly inspection: no 8:00, in the ski season (January–March, December) no 18:00 instead,
+  and a Monday with night skiing keeps both.
+- The night into 2027 is the service day of 31 December 2026: uphill on the full hour up to midnight, non-stop downhill
+  only 0:00–1:00, round trips at 1:00 and 2:00. 31 December 2027 runs non-stop to midnight; what follows is 2028's.
+- **The 2028 calendar:** /health turns the line stale two weeks before the last day; type it into `days.txt` (and change
+  the year's special nights in the script and the test).
+- Conditions permitting, and the Bike Park only if it is open; no ride in strong wind, storms or with a fault (the app
+  says so). Cabins are drawn on the map for the full-hour rides only: non-stop hours have no times to place one by.
 - The ride takes 7 minutes and the way are OpenStreetMap way 45955187 (`aerialway:duration`).
 
 ### IJPP: EN 1276, 1277 and IC 371 (ÖBB), beside HŽPP's trains

@@ -6,7 +6,8 @@ its top (`at_top`). Near its lower station the way is walk, ride, walk; from fur
 hill).
 
 The funicular runs on demand, so its leg has no departure of its own: it carries `frequent` (opening hours, the longest
-wait) and is timed for a rider who waits that long. The cable car has its timetable's rides. The lower station is where
+wait) and is timed for a rider who waits that long. The cable car has its timetable's rides on the full hour and, on the
+calendar's non-stop hours, such legs too, with no wait (no interval is published). The lower station is where
 `direction_id` 0 starts (data/gtfs/README.md).
 """
 import logging
@@ -85,6 +86,8 @@ def ride_after(line: dict, up: bool, ready: float) -> Optional[dict]:
                     found.append(_run(line, t, day))
                 continue
             for window in t['windows']:
+                if window[3]:  # runs only if something we cannot know holds: not planned with
+                    continue
                 leaves = max(ready, base + window[0]) + window[2]
                 if leaves <= base + window[1]:
                     found.append(_run(line, t, day, round(leaves - base - first), window))
@@ -104,6 +107,8 @@ def ride_before(line: dict, up: bool, by: float) -> Optional[dict]:
                 found.append(_run(line, t, day))
             continue
         for window in t['windows']:
+            if window[3]:
+                continue
             leaves = min(by - (last - first), base + window[1])
             if leaves - window[2] >= base + window[0]:
                 found.append(_run(line, t, day, round(leaves - base - first), window))

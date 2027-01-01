@@ -1,0 +1,13 @@
+month,days
+2027-01,NNNNNNNNNSSSSNNNSSSSNNNSSSSNNNS
+2027-02,SSSNNNSSSSNNNSNNNNNNNNNNNNNS
+2027-03,SSSNQQPSSSNQQPSSSNQQPSSSNQQPPSS
+2027-04,.aaaxxx.aaaxxx.aaaxxx.aaaaaaaa
+2027-05,aaxxxaaaa....aaaa...aaa...aaaa.
+2027-06,...bbb....bbb....bbb.b..bbbccc
+2027-07,cbbbccccbbbccccbbbccccbbbccccbb
+2027-08,bcccbbbbccccbbbccccbbbccccbbbcc
+2027-09,..aaa....aaa....aaa....aaa....
+2027-10,dddxxx.dddxxx.dddxxx.dddddddddd
+2027-11,e...eee....eee...eeee....eee..
+2027-12,SNNNSSSSNNNSSSSNNNSSSSNNNSNNNNN

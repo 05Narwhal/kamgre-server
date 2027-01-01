@@ -194,13 +194,14 @@ def parse(feed: str, data: bytes) -> dict:
             'departure': dep if dep is not None else arr, 'pickup': st.get('pickup_type') == '1', 'dropoff': st.get('drop_off_type') == '1',
             # Where the run goes from this call on (a boat calling at Izola three times).
             **({'headsign': st['stop_headsign'].strip()} if st.get('stop_headsign') else {})})
-    # Opening hours of a line that runs on demand: trip id -> [(from, to, headway), ...] in s of the service day.
+    # Opening hours of a line that runs on demand: trip id -> [(from, to, headway, condition), ...] in s of the service
+    # day. Headway 0: non-stop, no interval published (the cable car). `only_if` ('ski_closed'): it runs so only then.
     windows: dict[str, list] = {}
     for f in _rows(z, 'frequencies.txt'):
         start, end = seconds(f.get('start_time') or ''), seconds(f.get('end_time') or '')
         if start is None or end is None or end <= start or not (f.get('headway_secs') or '').isdigit():
             continue
-        windows.setdefault(q(f['trip_id']), []).append((start, end, int(f['headway_secs'])))
+        windows.setdefault(q(f['trip_id']), []).append((start, end, int(f['headway_secs']), f.get('only_if') or ''))
     trips, frequent = {}, {}
     for t in _rows(z, 'trips.txt'):
         tid, rid = q(t['trip_id']), q(t['route_id'])
@@ -728,14 +729,15 @@ def _patterns(feed: dict, route_id: str, day: date) -> list[dict]:
 
 def _window(window: tuple) -> dict:
     """Opening hours of a line run on demand, as the app says them: clock times of the service day."""
-    start, end, headway = window
-    return {'from': f'{start // 3600 % 24:02d}:{start % 3600 // 60:02d}', 'to': f'{end // 3600 % 24:02d}:{end % 3600 // 60:02d}', 'everySeconds': headway}
+    start, end, headway, only_if = window
+    return {'from': f'{start // 3600 % 24:02d}:{start % 3600 // 60:02d}', 'to': f'{end // 3600 % 24:02d}:{end % 3600 // 60:02d}', 'everySeconds': headway,
+            **({'onlyIfSkiClosed': True} if only_if == 'ski_closed' else {})}
 
 
 def frequent(stop_ids: Iterable[str], day: date) -> list[dict]:
     """What leaves `stop_ids` on demand on `day` (the board shows the hours, never made-up departures): per line and
     direction {'routeId', 'routeName', 'operatorId', 'mode' (OTP's), 'vehicle', 'color', 'destination', 'from', 'to',
-    'everySeconds'}."""
+    'everySeconds' (0: non-stop), 'onlyIfSkiClosed' on such a window}."""
     wanted, out = set(stop_ids), {}
     for feed in _feeds().values():
         for t in (feed.get('frequent') or {}).values():

@@ -1,6 +1,6 @@
 """The coast boat, the castle funicular, the Pohorje cable car and the car train (KG5 M1): the folders of data/gtfs as
 committed, read as the server reads them."""
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Optional
 from unittest import mock
 
@@ -18,6 +18,10 @@ def board(stop_id: str, day: date, hour: int = 0, kind: str = 'departure') -> li
     start = int(datetime(day.year, day.month, day.day, hour, tzinfo=supplement.LOCAL).timestamp())
     calls = supplement.stoptimes(stop_id, start, (27 - hour) * 3600, 100, {})  # to 3:00 the next night
     return mapping.build_board(stop_id, calls, kind, [])
+
+
+def spans(stop_ids: list[str], day: date, if_ski_closed: bool = False) -> list[tuple[str, str]]:
+    return sorted((f['from'], f['to']) for f in supplement.frequent(stop_ids, day) if f.get('onlyIfSkiClosed', False) == if_ski_closed)
 
 
 def clock(row: dict) -> str:
@@ -58,31 +62,27 @@ class OtherLines(SimpleTestCase):
         # Its stops are served (they stay on the map and in search), though no trip calls there.
         self.assertLessEqual({'GradVzpenjaca:spodnja', 'GradVzpenjaca:zgornja'}, supplement.running_stops([date(2027, 2, 1)]))
 
-    def test_the_cable_car_on_the_hour_not_mondays_at_eight_or_six(self):
-        hours = lambda day: [clock(r) for r in board('PohorskaVzpenjaca:spodnja', day, 3)]
-        monday = hours(date(2026, 12, 28))
-        self.assertEqual((monday[0], monday[-1], len(monday), {'08:00', '18:00'} & set(monday)), ('07:00', '21:00', 13, set()))
-        self.assertEqual((len(hours(date(2026, 12, 29))), hours(date(2026, 12, 29))[-1]), (15, '21:00'))
-        # No later rides on an ordinary Thursday: the page's "Thu 07:00-02:00" was the night into 2027 alone.
-        self.assertEqual((hours(date(2026, 12, 24))[-1], hours(date(2027, 1, 7))[-1]), ('21:00', '21:00'))
-
-    def test_the_night_into_2027_runs_up_to_midnight_and_down_to_two(self):
+    def test_the_night_into_2027_runs_up_to_midnight_then_non_stop_down_and_round_trips(self):
         day = date(2026, 12, 31)
-        self.assertEqual([clock(r) for r in board('PohorskaVzpenjaca:spodnja', day, 21)], ['21:00', '22:00', '23:00', '00:00'])
-        self.assertEqual([clock(r) for r in board('PohorskaVzpenjaca:zgornja', day, 21)], ['21:00', '22:00', '23:00', '00:00', '01:00', '02:00'])
+        self.assertEqual([clock(r) for r in board('PohorskaVzpenjaca:spodnja', day, 21)], ['21:00', '22:00', '23:00', '00:00', '01:00', '02:00'])
+        self.assertEqual([clock(r) for r in board('PohorskaVzpenjaca:zgornja', day, 21)], ['21:00', '22:00', '23:00', '01:00', '02:00'])
+        self.assertEqual(spans(['PohorskaVzpenjaca:zgornja'], day), [('00:00', '01:00')])
+        self.assertEqual(spans(['PohorskaVzpenjaca:spodnja'], day), [])
 
-    def test_2027_has_the_regular_hours_and_says_so_and_health_asks_for_the_calendar_after_january(self):
-        self.assertEqual(len(board('PohorskaVzpenjaca:spodnja', date(2027, 7, 6), 3)), 15)
-        self.assertEqual(board('PohorskaVzpenjaca:spodnja', date(2028, 1, 4), 3), [])
-        stations = ['PohorskaVzpenjaca:spodnja']
-        self.assertEqual([supplement.regular_stop(stations, d) for d in (date(2026, 12, 31), date(2027, 1, 1), date(2027, 12, 31), date(2028, 1, 1))],
-                         [None, 2027, 2027, None])
-        self.assertIsNone(supplement.regular_stop(['GradVzpenjaca:spodnja', 'IJPP:1'], date(2027, 1, 1)))
-        extra = lambda day: other_lines.line_extra({'id': 'PohorskaVzpenjaca:cablecar', 'vehicle': 'cableCar'}, date(2027, 1, 1), day)
-        self.assertEqual((extra(date(2027, 1, 2)).get('regularHours'), extra(date(2026, 12, 31)).get('regularHours')), (2027, None))
-        health = lambda day: [(h['id'], h['status']) for h in other_lines.health(day)]
-        self.assertEqual(health(date(2027, 1, 31)), [('city-timetables:PohorskaVzpenjaca', 'live')])
-        self.assertEqual(health(date(2027, 2, 1)), [('city-timetables:PohorskaVzpenjaca', 'stale')])
+    def test_a_day_on_carried_on_regular_hours_says_so_and_health_asks_for_the_calendar(self):
+        # No calendar is missing now: the mechanism, for the year one is.
+        span = {'PohorskaVzpenjaca:cablecar': {'from': '2028-01-01', 'to': '2028-12-31', 'remindAfter': '2028-01-31'}}
+        with mock.patch.dict(FEEDS['PohorskaVzpenjaca'], {'regular': span}):
+            self.assertEqual(supplement.regular_stop(['PohorskaVzpenjaca:spodnja'], date(2028, 1, 4)), 2028)
+            self.assertIsNone(supplement.regular_stop(['GradVzpenjaca:spodnja', 'IJPP:1'], date(2028, 1, 4)))
+            status = lambda day: {h['id']: h['status'] for h in other_lines.health(day)}['city-timetables:PohorskaVzpenjaca']
+            self.assertEqual((status(date(2028, 1, 31)), status(date(2028, 2, 1))), ('live', 'stale'))
+        self.assertIsNone(supplement.regular_stop(['PohorskaVzpenjaca:spodnja'], date(2027, 1, 2)))
+
+    def test_health_asks_for_next_years_calendar_two_weeks_before_the_lifts_end(self):
+        status = lambda day: {h['id']: h['status'] for h in other_lines.health(day)}
+        self.assertEqual(set(status(date(2027, 12, 16)).values()), {'live'})
+        self.assertEqual(status(date(2027, 12, 17)), {'city-timetables:GradVzpenjaca': 'stale', 'city-timetables:PohorskaVzpenjaca': 'stale'})
 
     def test_a_lifts_station_is_found_by_its_former_name_and_its_lines(self):
         self.assertEqual(supplement.other_names('GradVzpenjaca:spodnja'), ['Vzpenjača Krekov trg', 'Vzpenjača na Ljubljanski grad'])
@@ -381,11 +381,11 @@ class Planned(TestCase):
 
     def test_the_cable_car_to_pohorje_keeps_to_its_hours(self):
         below = ('Radvanje', 46.5343, 15.6003)
-        for when, leaves in (('2026-12-28T07:30:00+01:00', '09:00'), ('2026-12-29T07:30:00+01:00', '08:00')):  # no Monday 8:00
+        for when, leaves in (('2027-09-06T07:30:00+02:00', '09:00'), ('2027-09-07T07:30:00+02:00', '08:00')):  # no Monday 8:00
             self.assertEqual(ridden(self.lifts(asked(below, POHORJE, when)))[0][0][3], leaves)
         self.assertEqual(ridden(self.lifts(asked(below, POHORJE, '2028-01-03T07:30:00+01:00'))), [])
-        answer = [self.walk(MARIBOR, ('Spodnja postaja', 46.532902, 15.599211), '2026-12-29T09:00:00+01:00', 30)]
-        data = self.lifts(asked(MARIBOR, POHORJE, '2026-12-29T09:00:00+01:00'), answer)
+        answer = [self.walk(MARIBOR, ('Spodnja postaja', 46.532902, 15.599211), '2027-09-07T09:00:00+02:00', 30)]
+        data = self.lifts(asked(MARIBOR, POHORJE, '2027-09-07T09:00:00+02:00'), answer)
         self.assertEqual(ridden(data)[0][0][3:], ('10:00', '10:07'))
 
 
@@ -453,6 +453,95 @@ class OnTheMapAndOutOfSeason(SimpleTestCase):
         self.assertNotIn('IJPP:empty', found)
 
 
+# The operator's "Koledar obratovanja 2027" (visitpohorje.si), its legend written a second time here, apart from the
+# day-by-day table the rides are made from (data/gtfs/PohorskaVzpenjaca/days.txt).
+def days_of(month: int, *numbers) -> set[date]:
+    return {date(2027, month, d) for n in numbers for d in (range(n[0], n[1] + 1) if isinstance(n, tuple) else [n])}
+
+
+CLOSED = days_of(4, (5, 7), (12, 14), (19, 21)) | days_of(5, (3, 5)) | days_of(10, (4, 6), (11, 13), (18, 20))
+NIGHT_HOLIDAYS = days_of(1, (3, 6)) | days_of(2, (15, 26)) | days_of(12, (27, 31))
+BIKE_LISTED = days_of(4, (26, 29)) | days_of(5, 6, 17, 27) | days_of(6, 22, 25) | days_of(8, 5, 15) | days_of(10, (25, 29)) | days_of(11, 1, 18)
+BIKE_HOURS = {4: ('10:00', '18:00'), 5: ('10:00', '18:00'), 6: ('10:00', '19:00'), 7: ('10:00', '19:00'), 8: ('10:00', '19:00'),
+              9: ('10:00', '18:00'), 10: ('10:00', '17:00'), 11: ('10:00', '16:00')}
+
+
+def calendar_2027(day: date) -> tuple[list[str], list[tuple[str, str]], list[tuple[str, str]]]:
+    """(rides on the full hour, non-stop hours, non-stop only if the ski slopes are closed) of a day of 2027."""
+    if day in CLOSED:
+        return [], [], []
+    weekday, month = day.weekday(), day.month  # 0 Monday
+    windows, if_closed, night = [], [], False
+    if month in (1, 2, 3, 12):
+        windows.append(('07:45', '15:00') if month == 3 else ('08:45', '16:00'))
+        night = weekday in (3, 4, 5) or day in NIGHT_HOLIDAYS
+        if night:
+            windows.append(('17:45', '00:00' if (month, day.day) == (12, 31) else '21:00'))
+        if month == 3 and (weekday >= 4 or day.day == 29):
+            if_closed.append(('10:00', '17:00'))
+    elif weekday >= 4 or day in BIKE_LISTED:
+        windows.append(BIKE_HOURS[month])
+    elif month in (7, 8) or (month == 6 and day.day >= 28):
+        windows.append(('11:00', '19:00'))
+    hours = [f'{h:02d}:00' for h in range(7, 22)]
+    if weekday == 0 and not night:
+        hours.remove('18:00' if month in (1, 2, 3, 12) else '08:00')
+    inside = lambda h: any(a <= h <= ('24:00' if b == '00:00' else b) for a, b in windows)
+    return [h for h in hours if not inside(h)], windows, if_closed
+
+
+class CableCar2027(SimpleTestCase):
+    def setUp(self):
+        for patcher in (mock.patch.object(supplement, '_feeds', return_value=FEEDS), mock.patch.object(gps_habit, 'ghost_mode', return_value='off')):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_every_day_of_2027_has_the_calendars_rides_and_non_stop_hours_both_ways(self):
+        day, count = date(2027, 1, 1), 0
+        while day.year == 2027:
+            hours, windows, if_closed = calendar_2027(day)
+            for end in ('spodnja', 'zgornja'):
+                stop = f'PohorskaVzpenjaca:{end}'
+                self.assertEqual([clock(r) for r in board(stop, day, 3)], hours, (day, end))
+                self.assertEqual((spans([stop], day), spans([stop], day, True)), (windows, if_closed), (day, end))
+            day, count = day + timedelta(days=1), count + 1
+        self.assertEqual(count, 365)
+        self.assertEqual((board('PohorskaVzpenjaca:spodnja', date(2028, 1, 4), 3), spans(['PohorskaVzpenjaca:spodnja'], date(2028, 1, 4))), ([], []))
+
+    def test_days_read_off_the_calendar_itself(self):
+        got = lambda *d: (len(board('PohorskaVzpenjaca:spodnja', date(2027, *d), 3)), spans(['PohorskaVzpenjaca:spodnja'], date(2027, *d)))
+        ski, night = ('08:45', '16:00'), ('17:45', '21:00')
+        self.assertEqual(got(1, 1), (3, [ski, night]))                          # 7:00, 8:00, 17:00
+        self.assertEqual(got(1, 4), (3, [ski, night]))                          # a Monday with night skiing keeps all
+        self.assertEqual(got(1, 11), (6, [ski]))                                # a ski Monday: 8:00 runs, 18:00 not
+        self.assertEqual(got(3, 27), (3, [('07:45', '15:00'), night]))          # 7:00, 16:00, 17:00
+        self.assertEqual(got(4, 5), (0, []))                                    # the special inspection
+        self.assertEqual(got(7, 1), (6, [('11:00', '19:00')]))
+        self.assertEqual(got(9, 6), (14, []))                                   # a grey Monday: no 8:00
+        self.assertEqual(got(12, 31), (3, [ski, ('17:45', '00:00')]))
+
+    def test_the_line_page_has_both_the_full_hours_and_the_non_stop_hours(self):
+        def page(day: date) -> list:
+            line, _ = trips.build_line(supplement.otp_route('PohorskaVzpenjaca:cablecar', day), day)
+            return [(len(p['departures']), [(w['from'], w['to'], w['everySeconds'], w.get('onlyIfSkiClosed', False)) for w in p['frequent']]) for p in line['patterns']]
+
+        self.assertEqual(page(date(2027, 3, 7)), [(7, [('07:45', '15:00', 0, False), ('10:00', '17:00', 0, True)])] * 2)
+        self.assertEqual(page(date(2027, 9, 7)), [(15, [])] * 2)
+        self.assertEqual(page(date(2027, 10, 5)), [(0, [])] * 2)
+
+    def test_the_planner_takes_a_cabin_at_once_in_non_stop_hours_else_the_full_hour(self):
+        line = next(l for l in lift_journeys.lines() if l['route']['vehicle'] == 'cableCar')
+        at = lambda *when: datetime(2027, *when, tzinfo=supplement.LOCAL).timestamp()
+        leaves = lambda run: (datetime.fromtimestamp(run['dep'][0], supplement.LOCAL).strftime('%H:%M'), run['window'] and run['window'][:2], run['wait'])
+        self.assertEqual(leaves(lift_journeys.ride_after(line, True, at(1, 2, 10, 3))), ('10:03', (31500, 57600), 0))
+        self.assertEqual(leaves(lift_journeys.ride_after(line, True, at(1, 2, 16, 30))), ('17:00', None, 0))
+        self.assertEqual(leaves(lift_journeys.ride_before(line, True, at(1, 2, 17, 30))), ('17:00', None, 0))
+        self.assertEqual(leaves(lift_journeys.ride_before(line, True, at(1, 2, 16, 30))), ('16:00', (31500, 57600), 0))
+        # The Bike Park's hours on a March Sunday hold only if the ski slopes are closed: never planned with.
+        self.assertEqual(leaves(lift_journeys.ride_after(line, True, at(3, 7, 15, 30))), ('16:00', None, 0))
+        self.assertEqual(leaves(lift_journeys.ride_before(line, False, at(3, 7, 15, 55))), ('15:00', (27900, 54000), 0))
+
+
 class CableCarCabins(SimpleTestCase):
     """The Pohorje cable car's cabins by its timetable (cabins.py, KG5-b K4)."""
 
@@ -461,7 +550,7 @@ class CableCarCabins(SimpleTestCase):
             return {v['id'].split('scheduled-')[1]: v for v in cabins.vehicles(datetime(*when, tzinfo=supplement.LOCAL).timestamp())}
 
     def test_a_cabin_hangs_on_its_cable_by_the_timetable_and_is_never_live(self):
-        found = self.at(2027, 3, 3, 10, 3, 30)  # half way through the 7 minutes
+        found = self.at(2027, 9, 1, 10, 3, 30)  # half way through the 7 minutes
         self.assertEqual(sorted(found), ['down-10', 'up-10'])
         up = found['up-10']
         self.assertEqual((up['vehicle'], up['routeName'], up['quality'], up['delaySeconds'], up['nextStop'], up['stopped']),
@@ -473,7 +562,8 @@ class CableCarCabins(SimpleTestCase):
         self.assertGreater(found['down-10']['latitude'], 46.516018)
 
     def test_none_between_the_rides_at_night_or_on_the_funicular(self):
-        self.assertEqual(self.at(2027, 3, 3, 10, 30), {})
+        self.assertEqual(self.at(2027, 9, 1, 10, 30), {})
+        self.assertEqual(self.at(2027, 3, 3, 10, 3), {})  # non-stop: no run of the timetable to place
         self.assertEqual(self.at(2027, 3, 3, 3, 0), {})
         self.assertEqual(self.at(2027, 3, 1, 18, 3), {})  # Monday at 18:00 does not run
         self.assertEqual({v['vehicle'] for v in self.at(2027, 3, 3, 7, 0).values()}, {'cableCar'})

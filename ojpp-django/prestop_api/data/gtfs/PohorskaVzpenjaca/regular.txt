@@ -1,2 +1,0 @@
-route_id,start_date,end_date,remind_after
-cablecar,20270101,20271231,20270131

@@ -925,8 +925,9 @@ def build_line(route: dict, day: date, deadline: Optional[float] = None) -> tupl
             **({'goesTo': goes} if goes else {}),
             'tripCount': len(p.get('tripsForDate') or []),
             'departures': _departures(p.get('tripsForDate') or []),
-            # A line run on demand: the day's opening hours instead of departures (empty: closed that day).
-            **({'frequent': sorted({(w['from'], w['to'], w['everySeconds']): w for w in p['frequent']}.values(), key=lambda w: w['from'])}
+            # A line run on demand: the day's opening hours instead of departures (empty: closed that day). The cable
+            # car has both: its non-stop hours beside its rides on the full hour.
+            **({'frequent': sorted({(w['from'], w['to'], w['everySeconds'], w.get('onlyIfSkiClosed', False)): w for w in p['frequent']}.values(), key=lambda w: w['from'])}
                if 'frequent' in p else {}),
             'length': round(cumulative(geometry)[-1], 1) if len(geometry) > 1 else 0.0,
             'geometry': geometry,
