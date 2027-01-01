@@ -154,7 +154,8 @@ class RailDataTests(SimpleTestCase):
         for n, line in enumerate(self.lines()):
             points = geometry.densify(line, 10)
             length = geometry.cumulative(points)
-            doubled = 10 * sum(1 for p, s in zip(points, length) if 100 < s < length[-1] - 100 and earlier.near(p, 20) is not None)
+            ends = raillines.JOIN  # where it leaves or joins, it is drawn along its own track from the switch
+            doubled = 10 * sum(1 for p, s in zip(points, length) if ends < s < length[-1] - ends and earlier.near(p, 20) is not None)
             if doubled > 100:
                 twice.append((n, doubled, points[len(points) // 2]))
             earlier.add(line, n)

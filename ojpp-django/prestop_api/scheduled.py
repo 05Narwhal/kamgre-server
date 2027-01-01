@@ -66,7 +66,7 @@ def _rail_entry(raw: str | list, stops: list[dict], wanted: Optional[dict] = Non
 
 def _load_shapes() -> dict[str, dict]:
     """pattern code -> shape, its cumulative lengths, the stop distances and the stops."""
-    out = {}
+    out, complete = {}, railtrack.passed()
     routes = otp().query(SHAPES_Q, timeout=(5, 90))['routes']
     rail = len(routes)
     ids = replacement_ids.get().value
@@ -90,6 +90,7 @@ def _load_shapes() -> dict[str, dict]:
     others = {**onward.shapes(), **{p['code']: onward.along_rails(p['stops']) for line in supplement.rail_lines() for p in line['patterns']}}
     out.update({code: _rail_entry(s['coords'], s['stops']) or s for code, s in others.items()})
     forget_mended()
+    railtrack.pace(shapes, 6 * 3600, complete)
     return out
 
 

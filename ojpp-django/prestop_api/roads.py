@@ -91,6 +91,28 @@ def checks() -> dict[str, float]:
         return _checks['value']
 
 
+# Tunnels where the feed has no points: its line crosses the hill as a straight chord, which map matching keeps.
+TUNNELS = ((13.685, 45.537, 13.713, 45.545),)  # Markovec, Koper - Izola (west, south, east, north)
+CHORD = 400  # m between two points of the line: a chord, not a road drawn point by point
+
+
+def through_tunnel(coords: list, stops: list[dict]) -> list[bool]:
+    """Per segment between stops: whether the line crosses one of TUNNELS on a chord, so the leg is routed."""
+    bad = [False] * max(0, len(stops) - 1)
+    chords = [(a, b) for a, b in zip(coords, coords[1:]) if geometry.distance(a, b) > CHORD
+              and any(w <= (a[0] + b[0]) / 2 <= e and s <= (a[1] + b[1]) / 2 <= n for w, s, e, n in TUNNELS)]
+    if not chords:
+        return bad
+    along = [a for a, _ in geometry.project_stops(coords, stops)]
+    for a, b in chords:
+        middle = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]
+        at = geometry.project_stops(coords, [{'lon': middle[0], 'lat': middle[1]}])[0][0]
+        for i in range(len(bad)):
+            if along[i] <= at <= along[i + 1]:
+                bad[i] = True
+    return bad
+
+
 def bad_segments(coords: list, stops: list[dict], checked: Optional[dict] = None) -> list[bool]:
     """For each stop-to-stop segment, whether the shape is unusable there."""
     if len(stops) < 2:
@@ -541,6 +563,7 @@ def repair_in_bays(coords: list, stops: list[dict], deadline: Optional[float] = 
 
 def _repair_legs(coords: list, stops: list[dict], deadline: Optional[float], matching: bool, on_roads, reroute: Iterable[int]) -> tuple[list, bool]:
     bad = into_stations(coords, stops, bad_segments(coords, stops, {} if on_roads else None))
+    bad = [b or t for b, t in zip(bad, through_tunnel(coords, stops))]
     for i in reroute:
         if 0 <= i < len(bad):
             bad[i] = True

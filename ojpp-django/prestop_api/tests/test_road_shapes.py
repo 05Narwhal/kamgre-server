@@ -150,7 +150,7 @@ class RailTests(SimpleTestCase):
         command, stored = Command(stdout=StringIO()), []
         command.dry = False
         with mock.patch.object(road_shapes, 'otp') as otp, mock.patch.object(raillines, 'feed_shapes'), \
-                mock.patch.object(scheduled.shapes, 'get'), mock.patch.object(Command, '_runs', return_value=0), \
+                mock.patch.object(scheduled.shapes, 'get'), mock.patch.object(Command, '_runs', return_value=(0, [])), mock.patch.object(railtrack, 'mark_passed'), \
                 mock.patch.object(raillines, 'shape_from_others', return_value=None), \
                 mock.patch.object(railtrack, '_stored', return_value=None), \
                 mock.patch.object(railtrack, '_store', lambda key, coords: stored.append(coords)), \
@@ -161,3 +161,12 @@ class RailTests(SimpleTestCase):
         self.assertIn('Pragersko – Ormož', out)  # where the track file has nothing, the stretch is named
         self.assertIn('1 train patterns', out)
         self.assertTrue(any(len(line) >= 2 for line in stored))
+
+
+class TunnelTests(SimpleTestCase):
+    def test_a_chord_through_the_markovec_tunnel_routes_its_leg_only(self):
+        # A8305's feed has no points in the tunnel: its line lay up to 70 m off the road there.
+        stops = [{'lon': 13.7267, 'lat': 45.5454}, {'lon': 13.6690, 'lat': 45.5384}, {'lon': 13.6600, 'lat': 45.5384}]
+        line = [[13.7267, 45.5454], [13.71176, 45.54314], [13.70432, 45.5419], [13.6690, 45.5384], [13.6600, 45.5384]]
+        self.assertEqual(roads.through_tunnel(line, stops), [True, False])
+        self.assertEqual(roads.through_tunnel([[x, y + 0.1] for x, y in line], [{**s, 'lat': s['lat'] + 0.1} for s in stops]), [False, False])

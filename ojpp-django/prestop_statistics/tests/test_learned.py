@@ -74,7 +74,7 @@ class DwellRecorderTests(TestCase):
 
     def test_the_collector_outlives_a_database_restart(self):
         from prestop_statistics.management.commands import collect_delays
-        later = ('get_json', 'platforms', 'stays', 'learned', 'train_stays', 'analytics', 'coverage', 'blocks', 'detected')
+        later = ('get_json', 'platforms', 'stays', 'learned', 'train_stays', 'analytics', 'coverage', 'blocks', 'detected', 'shapepass')
         patches = [mock.patch.object(collect_delays, name) for name in later]
         for patch in patches:
             patch.start()

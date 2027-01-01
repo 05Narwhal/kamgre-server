@@ -32,7 +32,11 @@ WANDER = 120.0    # m: a stretch that never gets further than this from the kept
 THINNED_SPACING = 500.0  # m between a pattern's points: a long international train's shape, thinned (geometry.MAX_POINTS)
 THINNED_WANDER = 1500.0  # m: such a shape cuts corners by this much, so it only adds what no other train runs
 STEP = 25.0       # m between the points compared
+JOIN = 600.0      # m: how far a new stretch is drawn on beside a kept line to where it can join it
+ON = 1.5          # m: a stretch this close to a kept line runs on it
+SLANT = 6.0       # m along for each m across, where a stretch leaves a line it is only beside
 REACH = 400.0  # m: a shape ending this close to its terminus is drawn on to the station (the coordinate of the stop)
+BESIDE = 60.0  # m: a stop this near the shape's end is beside its track: drawing to its point would step sideways off it
 MIN_LENGTH = 1000.0  # m: a shorter stretch with a loose end is a shape's approach to its platform, not a line
 _KX = 111_320 * math.cos(math.radians(46.1))
 
@@ -47,16 +51,42 @@ def _near(index: dict, x: float, y: float, radius: float = TOLERANCE) -> bool:
     span = math.ceil(radius / TOLERANCE)
     for i in range(cx - span, cx + span + 1):
         for j in range(cy - span, cy + span + 1):
-            for px, py, _ in index.get((i, j), ()):
+            for px, py, *_ in index.get((i, j), ()):
                 if (px - x) ** 2 + (py - y) ** 2 <= radius ** 2:
                     return True
     return False
 
 
-def _nearest(index: dict, x: float, y: float) -> list:
+def _nearest(index: dict, x: float, y: float) -> tuple[float, float, float]:
+    """(metres away, x, y) of the closest place on the kept lines near (x, y): on a piece of one, not only at its
+    points, which are STEP apart."""
     cx, cy = _cell(x, y)
-    found = [p for i in (cx - 1, cx, cx + 1) for j in (cy - 1, cy, cy + 1) for p in index.get((i, j), ())]
-    return min(found, key=lambda p: (p[0] - x) ** 2 + (p[1] - y) ** 2)[2]
+    best = (math.inf, x, y)
+    for i in (cx - 1, cx, cx + 1):
+        for j in (cy - 1, cy, cy + 1):
+            for px, py, _, (qx, qy) in index.get((i, j), ()):
+                dx, dy = qx - px, qy - py
+                t = max(0.0, min(1.0, ((x - px) * dx + (y - py) * dy) / ((dx * dx + dy * dy) or 1e-9)))
+                d = math.hypot(x - px - t * dx, y - py - t * dy)
+                if d < best[0]:
+                    best = (d, px + t * dx, py + t * dy)
+    return best
+
+
+def _join(index: dict, local: list, end: int, stop: int, step: int) -> tuple[int, list]:
+    """Where a stretch off the kept lines, ending at `end`, is joined to them: (its own point to draw from, what goes
+    before it). Looked for from `end` towards `stop`, JOIN at most: where the stretch is on a kept line (the switch it
+    left by) it is drawn to there. Where it only comes near one (the other track of a double line, no switch in the
+    data), it leaves that line at a slant, SLANT m along for each m across: a step sideways is no railway."""
+    tried = []
+    for k in range(end, stop, step)[:int(JOIN / STEP)]:
+        d, x, y = _nearest(index, *local[k])
+        tried.append((d, k, [x / _KX, y / geometry.KY]))
+        if d <= ON:
+            return k, []
+    least = min(t[0] for t in tried)
+    d, k, place = next(t for t in tried if t[0] <= least + ON)
+    return max(0, min(len(local) - 1, k - step * math.ceil(SLANT * d / STEP))), [place]
 
 
 def _spacing(shape: list) -> float:
@@ -87,17 +117,21 @@ def merge(shapes: list[list], index: dict | None = None, wander=WANDER, min_leng
             stray = wander(run) if callable(wander) else wander
             away = any(not _near(index, *local[k], stray) for k in range(i, j + 1))
             if away and (joined or geometry.cumulative(run)[-1] >= min_length):
-                # Where it leaves or rejoins a kept line, it starts from that line, so no gap shows at a junction.
-                before = [_nearest(index, *local[i - 1])] if i > 0 else []
-                after = [_nearest(index, *local[j + 1])] if j + 1 < len(points) else []
-                line = [*before, *run, *after]
+                # Where it leaves or rejoins a kept line, it runs on to that line, so no gap shows at a junction.
+                first, last = i, j
+                before = after = []
+                if i > 0:
+                    first, before = _join(index, local, i - 1, kept[-1][1] if kept else -1, -1)
+                if j + 1 < len(points):
+                    last, after = _join(index, local, j + 1, len(points), 1)
+                line = [*before, *points[first:last + 1], *after]
                 out.append(geometry.simplify(line, len(line), railtrack.EXACT))
                 kept.append((i, j))
             i = j + 1
         # Added once the shape is done, or each point would count as covered by the one before it.
         for a, b in kept:
             for k in range(a, b + 1):
-                index.setdefault(_cell(*local[k]), []).append((*local[k], points[k]))
+                index.setdefault(_cell(*local[k]), []).append((*local[k], points[k], local[min(k + 1, b)]))
     return out
 
 
@@ -155,9 +189,9 @@ def stretches(routes: list[dict], shapes: dict, kind: str = 'detailed') -> dict[
         else:
             coords = geometry.slice_between(shape['coords'], shape['cum'], shape['distances'][0], shape['distances'][-1])
             first, last = shape.get('ends') or (None, None)
-            if first and 5 < _gap(coords[0], first) <= REACH:  # a shape that ends short of its terminus: the line reaches the station
+            if first and BESIDE < _gap(coords[0], first) <= REACH:  # a shape that ends short of its terminus: the line reaches the station
                 coords = [first, *coords]
-            if last and 5 < _gap(coords[-1], last) <= REACH:
+            if last and BESIDE < _gap(coords[-1], last) <= REACH:
                 coords = [*coords, last]
         if len(coords) > 1:
             seen.setdefault(operator, []).append(coords)
@@ -194,6 +228,7 @@ def _on_track(entry: dict, raw: list, stops: list[dict], shapes: dict) -> dict:
 def _load_shapes() -> dict[str, dict]:
     """pattern code -> the pattern's way on the track, else the feed's shape (Douglas-Peucker at 3 m), its lengths and
     the stops' distances along it."""
+    complete = railtrack.passed()
     out, made = {}, []  # made: (code, the shape as it came, its stops), put on the track once all of them are read
     for route in otp().query(scheduled.SHAPES_Q, timeout=(5, 90))['routes']:
         for p in route.get('patterns') or []:
@@ -225,9 +260,13 @@ def _load_shapes() -> dict[str, dict]:
     for code, raw, stops in made:
         out[code] = _on_track(out[code], mapping.decode_polyline(raw) if isinstance(raw, str) else raw, stops, out)
     trips.forget_mended()
+    railtrack.pace(feed_shapes, 6 * 3600, complete)
+    if complete:
+        _complete[:] = [out]
     return out
 
 
+_complete: list = []  # feed_shapes' value that was read after the shapes pass had been through
 feed_shapes = Cached(_load_shapes, ttl=6 * 3600, max_stale=48 * 3600, revalidate=6 * 3600)
 _legs: dict = {'shapes': None, 'index': {}}
 SPARSE = 2     # points per stop: at most this many is no real shape, only its stops joined (a real one has hundreds a leg)
@@ -344,6 +383,8 @@ def _load() -> list[dict]:
         if left:
             log.warning('rail lines: %d stretches off the track with no way along it, e.g. %s', len(left), list(left.values())[:3])
         _built.update(key=key, lines=lines)
+    # `shapes` may be the old value, still served while a new one is being read.
+    railtrack.pace(network, 6 * 3600, bool(_complete) and shapes is _complete[0])
     return _built['lines']
 
 

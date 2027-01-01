@@ -120,3 +120,19 @@ class MendTests(SimpleTestCase):
         line = self.GOOD + self.AWAY[1:]
         self.assertIs(geometry.mend(line, [{'name': 'a'}, {'name': 'b'}]), line)
         self.assertEqual(geometry.mend(line[:2], self.STOPS), line[:2])
+
+
+class LengthTests(SimpleTestCase):
+    def test_a_long_run_north_is_measured_at_each_piece_of_it(self):
+        # Zagreb to Stuttgart: east-west on the first point's latitude came out some kilometres short.
+        line = [[16.0 - 6.8 * k / 30, 45.8 + 3 * k / 30] for k in range(31)]
+        pieces = sum(geometry.distance(a, b) for a, b in zip(line, line[1:]))
+        self.assertAlmostEqual(geometry.cumulative(line)[-1], pieces, delta=pieces * 0.001)
+        [(along, off)] = geometry.project_stops(line, [{'lon': line[-1][0], 'lat': line[-1][1]}])
+        self.assertAlmostEqual(along, geometry.cumulative(line)[-1], delta=1)
+        self.assertLess(off, 1)
+
+    def test_a_cut_ending_a_rounding_past_the_end_repeats_no_point(self):
+        line = [[14.5, 46.0], [14.51, 46.0]]
+        cum = geometry.cumulative(line)
+        self.assertEqual(len(geometry.slice_between(line, cum, 0, cum[-1] + 0.04)), 2)

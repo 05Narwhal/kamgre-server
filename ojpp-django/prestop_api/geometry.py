@@ -219,12 +219,13 @@ def smooth_kinks(coords: list) -> list:
 
 
 def cumulative(coords: list) -> list[float]:
+    """Metres along the line at each of its points, each piece measured at its own latitude: on one plane for the whole
+    line, a EuroNight from Zagreb to Stuttgart came out some kilometres short."""
     if not coords:
         return []
-    pts = _local(coords, coords[0][1])
     out = [0.0]
-    for (ax, ay), (bx, by) in zip(pts, pts[1:]):
-        out.append(out[-1] + math.hypot(bx - ax, by - ay))
+    for a, b in zip(coords, coords[1:]):
+        out.append(out[-1] + math.hypot((b[0] - a[0]) * _kx((a[1] + b[1]) / 2), (b[1] - a[1]) * KY))
     return out
 
 
@@ -241,21 +242,20 @@ def project_stops(coords: list, stops: list[dict]) -> list[tuple[float, float]]:
     that passes the same street twice does not jump ahead to the second pass."""
     if len(coords) < 2:
         return [(0.0, math.inf) for _ in stops]
-    lat0 = coords[0][1]
-    pts = _local(coords, lat0)
     cum = cumulative(coords)
-    kx = _kx(lat0)
+    scales = [_kx((a[1] + b[1]) / 2) for a, b in zip(coords, coords[1:])]  # each piece's plane, as `cumulative` has it
     out, start, floor = [], 0, 0.0
     for stop in stops:
-        px, py = stop['lon'] * kx, stop['lat'] * KY
+        lon, py = stop['lon'], stop['lat'] * KY
         best = (math.inf, start, floor)
-        for i in range(start, len(pts) - 1):
-            (ax, ay), (bx, by) = pts[i], pts[i + 1]
-            dx, dy = bx - ax, by - ay
+        for i in range(start, len(scales)):
+            kx = scales[i]
+            ax, ay, px = coords[i][0] * kx, coords[i][1] * KY, lon * kx
+            dx, dy = coords[i + 1][0] * kx - ax, coords[i + 1][1] * KY - ay
             length2 = dx * dx + dy * dy
             t = 0.0 if length2 == 0 else max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / length2))
             d = math.hypot(ax + t * dx - px, ay + t * dy - py)
-            along = cum[i] + t * math.sqrt(length2)
+            along = cum[i] + t * (cum[i + 1] - cum[i])
             if d < best[0] and along >= floor:
                 best = (d, i, along)
             elif best[0] < 60 and cum[i] - best[2] > 400:
@@ -398,7 +398,8 @@ def slice_between(coords: list, cum: list[float], a: float, b: float) -> list:
     """The part of the shape from distance `a` to `b`, with interpolated end points."""
     if b <= a:
         return [point_at(coords, cum, a)]
-    inner = [c for c, d in zip(coords, cum) if a < d < b]
+    # Not past the ends: a stop distance, rounded to 0.1, may lie just beyond the last point, which would come twice.
+    inner = [c for c, d in zip(coords, cum) if max(a, 0.0) < d < min(b, cum[-1])]
     return [point_at(coords, cum, a), *inner, point_at(coords, cum, b)]
 
 

@@ -5,7 +5,7 @@ from django.conf import settings
 from django.core.management import BaseCommand
 from django.db import InterfaceError, OperationalError, close_old_connections, connection
 
-from prestop_api import analytics, coverage, detected, platforms
+from prestop_api import analytics, coverage, detected, platforms, shapepass
 from prestop_api.upstream import UpstreamError, get_json
 from prestop_statistics import blocks, dwell, learned, stays, train_stays, train_waits
 from prestop_statistics.collector import ScheduleCache, collect_once
@@ -83,6 +83,13 @@ class Command(BaseCommand):
                     logger.info('train waits judged: %s', judged)
             except Exception as e:  # never let the proof stop the delay collector
                 logger.warning('train waits failed: %r', e)
+            try:
+                # After a deploy that changed the track: every train's line, in a process of its own (shapepass.py).
+                passing = shapepass.poll()
+                if passing:
+                    logger.info('train shapes pass: %s', passing)
+            except Exception as e:  # never let the shapes stop the delay collector
+                logger.warning('train shapes pass failed: %r', e)
             try:
                 # API usage counts: Redis -> AnalyticsHour every poll, and the finished day's visitors each night.
                 analytics.flush()

@@ -7,6 +7,7 @@
     manage.py road_shapes --dry-run               # count only, no requests
     manage.py road_shapes --match --gap 0         # also map-match every feed shape (local router: no gap)
     manage.py road_shapes --morning               # the daily pass before people travel (prestop-shapes.timer)
+    manage.py road_shapes --rail                  # the trains' part of it alone (shapepass.py, after a deploy)
 
 `--morning` routes the legs of today's and tomorrow's replacement buses first (the feed's and the ones made up from
 notices and SŽ's timetables), then the bus legs of pass 2, then works out the shape of every train pattern in the
@@ -56,9 +57,16 @@ class Command(BaseCommand):
         parser.add_argument('--gap', type=float, default=1.0, help='seconds between Valhalla requests')
         parser.add_argument('--dry-run', action='store_true', help='only count what would be requested')
         parser.add_argument('--match', action='store_true', help='also map-match every feed shape onto the roads')
+        parser.add_argument('--rail', action='store_true', help="only the train shapes of the daily pass")
         parser.add_argument('--morning', action='store_true', help="the daily pass: replacement buses of today and tomorrow, bus legs, train shapes")
 
-    def handle(self, *args, routes='', feeds='', max_requests=0, gap=1.0, dry_run=False, match=False, morning=False, **options):
+    def handle(self, *args, routes='', feeds='', max_requests=0, gap=1.0, dry_run=False, match=False, morning=False, rail=False, **options):
+        if rail:
+            self.dry = dry_run
+            failed = self._rail()
+            if failed:
+                raise CommandError(f'trains of {", ".join(failed)} not worked out')
+            return
         if not settings.PRESTOP_VALHALLA_URL and not dry_run:
             self.stderr.write('PRESTOP_VALHALLA_URL is empty: nothing can be routed.')
             return
@@ -122,12 +130,12 @@ class Command(BaseCommand):
                     listed=self.dry)
         return missing
 
-    def _rail(self):
+    def _rail(self) -> list[str]:
         """Every train's line on the track, as its trip and line screens, the moving trains and the map of lines ask for
         it (the pattern's, and by the platforms its train usually takes): worked out here, so no request waits for it."""
         if self.dry:
             self.stdout.write('rail: dry run, no train shapes worked out')
-            return
+            return []
         with railtrack.computing() as lacking:
             raillines.feed_shapes.get()  # the map's, and what shape_from_others borrows
             patterns = 0
@@ -142,20 +150,23 @@ class Command(BaseCommand):
                         rail_shape(coords, stops, platforms)
                     patterns += 1
             scheduled.shapes.get()  # the runs beyond the feed's end and the trains the feed lacks
-            runs = self._runs()
+            runs, failed = self._runs()
         named = {}
         for stops, gaps in lacking:
             for a, b in gaps:
                 named[tuple(a), tuple(b)] = f'{stops[0].get("name")} – {stops[-1].get("name")}' if stops else ''
         for (a, b), train in sorted(named.items()):
             self.stdout.write(f'rail: no track {a[1]:.4f},{a[0]:.4f} to {b[1]:.4f},{b[0]:.4f} ({train})')
+        if not failed:
+            railtrack.mark_passed()
         self.stdout.write(f'rail: {patterns} train patterns and {runs} trains of today and tomorrow on the track, '
                           f'{len(named)} stretches without it')
+        return failed
 
-    def _runs(self) -> int:
+    def _runs(self) -> tuple[int, list[str]]:
         """Today's and tomorrow's trains as their trip screen draws them: one that crosses a border is one way over the
         legs the feeds file it in (trips.whole_trip), which no pattern holds."""
-        today, done = scheduled.service_day(), 0
+        today, done, failed = scheduled.service_day(), 0, []
         for day in (today, today + timedelta(days=1)):
             try:
                 timetable = (scheduled.timetable if day == today else scheduled.day_timetable(day)).get().value
@@ -164,9 +175,12 @@ class Command(BaseCommand):
                 for entry in trips.load_trips(ids, day).values():
                     trips.whole_trip(trips.build_trip(entry, {}))
                     done += 1
+            except MemoryError:
+                raise
             except Exception as e:  # noqa: BLE001 - the patterns are done; a train not worked out is drawn leg by leg
+                failed.append(day.isoformat())
                 self.stderr.write(f'rail: trains of {day.isoformat()} not worked out: {e!r}')
-        return done
+        return done, failed
 
     def _spend(self) -> bool:
         """Whether another request may be sent (and wait the gap before it)."""

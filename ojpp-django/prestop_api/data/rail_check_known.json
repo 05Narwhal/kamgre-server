@@ -1,0 +1,18 @@
+[
+  {"at": [8.526, 47.368], "within": 2000, "kinds": ["off", "jump", "turn"], "reason": "Zurich, approach to the main station: the track files have no way through, the feed's shape stays (EN 40414)"},
+  {"at": [8.557, 47.303], "within": 1200, "kinds": ["off", "jump", "turn"], "reason": "Zurich, lake line south of the city: the track files have no way through, the feed's shape stays (EN 40414)"},
+  {"at": [16.851, 46.840], "within": 1200, "kinds": ["off", "jump", "turn"], "reason": "Zalaegerszeg: trains turn round here and the switches for that are not in rail_abroad.json, which keeps only routed track (MV 246, 247)"},
+  {"at": [14.1826, 45.6730], "within": 500, "kinds": ["wrong"], "reason": "Pivka: two single lines run side by side into the station and read as one double line; no switch between them"},
+  {"at": [14.0337, 46.4414], "within": 500, "kinds": ["wrong"], "reason": "Austrian side of the Karawanks tunnel: no switch to the other track in the data"},
+  {"at": [15.6592, 46.5639], "within": 500, "kinds": ["wrong"], "reason": "Maribor station yard: tracks there run either way, OpenStreetMap tags do not say which"},
+  {"at": [19.0120, 47.4512], "within": 500, "kinds": ["wrong"], "reason": "Budapest: no switch to the other track in rail_abroad.json"},
+  {"at": [15.4778, 46.9085], "within": 500, "kinds": ["wrong"], "reason": "south of Graz: no switch to the other track in rail_abroad.json"},
+  {"lines": "map", "at": [9.4791, 47.1684], "within": 300, "kinds": ["turn"], "reason": "Buchs SG: trains turn round in the station, so the line of the map does"},
+  {"lines": "map", "at": [14.3125, 47.5504], "within": 300, "kinds": ["turn"], "reason": "Selzthal: trains turn round in the station, so the line of the map does"},
+  {"lines": "map", "at": [11.5590, 48.1412], "within": 600, "kinds": ["off", "turn"], "reason": "Munich main station approach: no way through in the track files, the feed's shape stays"},
+  {"lines": "map", "at": [11.6129, 48.1329], "within": 300, "kinds": ["off"], "reason": "Munich east: as at the main station"},
+  {"lines": "map", "at": [9.1828, 48.7848], "within": 300, "kinds": ["off"], "reason": "Stuttgart main station approach, rebuilt: no way through in the track files"},
+  {"lines": "map", "at": [19.0207, 47.4582], "within": 600, "kinds": ["off"], "reason": "Budapest: the track files have no switch where the map joins two lines"},
+  {"lines": "map", "at": [16.3577, 48.1799], "within": 300, "kinds": ["off"], "reason": "Vienna: the track files have no switch where the map joins two lines"},
+  {"lines": "map", "kinds": ["off"], "max": 8, "reason": "the map of lines joins two lines at a station where the track files have no switch between them: at a slant, a few metres off both"}
+]

@@ -32,7 +32,7 @@ logger = logging.getLogger(__name__)
 
 DATA = Path(__file__).resolve().parent / 'data' / 'slovenia_rail.json'
 ABROAD = DATA.with_name('rail_abroad.json')
-RULES = 5       # in the stored keys of lines: raise it when they are worked out differently
+RULES = 9       # in the stored keys of lines: raise it when they are worked out differently
 SCALE = 1_000_000  # the files' coordinates are whole 1 / SCALE degrees
 STRAIGHT = 300.0  # m: abroad, a segment this long that leaves the track is a straight piece of the feed
 ASIDE = 3000.0    # m: how far either side of a straight piece the shape may be off the track and still be replaced with it
@@ -61,6 +61,7 @@ NO_PLATFORM = 300.0   # calling on a side track with no platform number
 GUIDE_FREE = 12.0     # m: this close to the shape costs nothing more ...
 GUIDE_HALF = 50.0     # ... and every this many metres further off costs the way's length once more
 CORRIDOR = (60.0, 300.0)  # m either side of the shape the track is looked at: first narrow, then for a shape that cut
+DEAR, DEAR_FREE = 1.25, 500.0  # a way costing more than this many times the leg (plus this) is also looked for wider
 STATION = 150.0       # m: at a stop, its tracks this far from the shape
 NEAR_STOP = 500.0     # m before and after a stop the corridor is at least STATION wide
 ABEAM = 15.0          # m: a track point this close to the cross-section of the shape at a gate stands for its track there
@@ -261,8 +262,12 @@ class Track:
 
     def _calls(self, points: list[int], ref: str | None) -> dict[int, float]:
         """What calling at a stop on each of its tracks costs; `ref`: the train's track there, when one of them is it."""
-        if ref and any(self.refs.get(i) == ref for i in points):
-            return {i: 0.0 if self.refs.get(i) == ref else NOT_NAMED for i in points}
+        if ref:
+            # A joint carries no number of its own: a stop right at a switch is on the track its neighbour is on.
+            named = {i for i in points if self.refs.get(i) == ref
+                     or len(self.links[i]) != 2 and any(self.refs.get(j) == ref for j, _, _ in self.links[i])}
+            if named:
+                return {i: 0.0 if i in named else NOT_NAMED for i in points}
         return {i: NO_PLATFORM if i in self.service and i not in self.refs else 0.0 for i in points}
 
     def _corridor(self, part: list, radius: float, stops: tuple[bool, bool]) -> dict[int, float]:
@@ -347,17 +352,36 @@ class Track:
         if len(gates) < 2:
             gates = [(0.0, None), (cum[-1], None)]
 
+        past: dict[int, float] = {}  # a stop whose gate was moved to where the shape turns back -> where it was
+
         def calls(gate: tuple) -> dict[int, float]:
             d, stop = gate
             points = self._gate(guide, cum, d, STATION if stop is not None else CORRIDOR[0])
+            if stop in past:  # its tracks beside the stop's own point too: at the tip there may be only a stub's end
+                points = list(dict.fromkeys(points + self._gate(guide, cum, past[stop], STATION)))
             return self._calls(points, wanted.get(stop)) if stop is not None else dict.fromkeys(points, 0.0)
 
         def turns_back(d: float) -> bool:
             if not 20 < d < cum[-1] - 20:
                 return False
-            (ax, ay), (bx, by), (cx, cy) = (_xy(geometry.point_at(guide, cum, v)) for v in (max(0.0, d - 150), d, min(cum[-1], d + 150)))
-            ux, uy, vx, vy = bx - ax, by - ay, cx - bx, cy - by
-            return ux * vx + uy * vy < -0.5 * math.hypot(ux, uy) * math.hypot(vx, vy)
+            # Over the 150 m either side; and, the stop's point not being where the train turns round (Zalaegerszeg's is
+            # 60 m short of it), over 150 m from 100 m either side.
+            for far, near in ((150, 0), (250, 100)):
+                a, b, c, e = (_xy(geometry.point_at(guide, cum, min(cum[-1], max(0.0, d + v)))) for v in (-far, -near, near, far))
+                ux, uy, vx, vy = b[0] - a[0], b[1] - a[1], e[0] - c[0], e[1] - c[1]
+                if ux * vx + uy * vy < -0.5 * math.hypot(ux, uy) * math.hypot(vx, vy):
+                    return True
+            return False
+
+        # Where it turns back, the stop is at the tip of the shape, not beside it: a gate past the tip (a stop's point
+        # projected onto the way out) would have the way in run past it and reverse where there is no stop.
+        for n, (d, stop) in enumerate(gates):
+            if stop is not None and turns_back(d):
+                ends = [_xy(geometry.point_at(guide, cum, min(cum[-1], max(0.0, d + v)))) for v in (-250, 250)]
+                tip = max((min(cum[-1], max(0.0, d + v)) for v in range(-100, 101, 5)),
+                          key=lambda v: sum(math.dist(_xy(geometry.point_at(guide, cum, v)), e) for e in ends))
+                if (n == 0 or tip > gates[n - 1][0]) and (n + 1 == len(gates) or tip < gates[n + 1][0]):
+                    past[stop], gates[n] = d, (tip, stop)
 
         out: list = []
         gaps: list = []
@@ -400,8 +424,12 @@ class Track:
                             sources[turned], origin[turned] = cost + TURN_BACK, state
                 part = geometry.slice_between(guide, cum, start, end)
                 for radius in CORRIDOR:
-                    found, came = self._leg(sources, set(goals), self._corridor(part, radius, (stop is not None, then is not None)))
-                    if found:
+                    wider, back = self._leg(sources, set(goals), self._corridor(part, radius, (stop is not None, then is not None)))
+                    if wider and (not found or min(wider.values()) < min(found.values())):
+                        found, came = wider, back
+                    # Far dearer than the leg is long: on the other track, perhaps because its own runs further off than
+                    # this here (two tunnels through a mountain), so the wider corridor is looked at too.
+                    if found and min(found.values()) <= DEAR * (end - start) + DEAR_FREE:
                         break
             if not found and end - start > SPLIT * 1.25:
                 pieces = math.ceil((end - start) / SPLIT)
@@ -642,6 +670,8 @@ def _store(key: str, coords: list) -> None:
     try:
         from .models import RoadLeg
         RoadLeg.objects.bulk_create([RoadLeg(key=key, geometry=coords)], ignore_conflicts=True)
+    except MemoryError:  # the shapes pass at its limit: it must fail, not count as done with lines missing
+        raise
     except Exception as e:
         logger.warning('Could not store a rail shape: %r', e)
 
@@ -742,6 +772,32 @@ def matched(coords: list, stops: list | tuple = (), wanted: dict | None = None) 
     found = geometry.simplify(found, len(found), EXACT)
     _store(key, found)
     return found
+
+
+LOOK_AGAIN = 1800.0  # s: how soon a web worker reads the shapes again while the shapes pass has not been through them
+
+
+def _passed_key() -> str:
+    return 'pass:' + hashlib.sha1(_track_version(True).encode()).hexdigest()
+
+
+def passed() -> bool:
+    """The shapes pass has been through every train since the track files or RULES last changed."""
+    try:
+        return _stored(_passed_key()) is not None
+    except OSError as e:
+        logger.warning('Rail track not read: %r', e)
+        return False
+
+
+def mark_passed() -> None:
+    _store(_passed_key(), [[0, 0], [0, 0]])  # a RoadLeg row that only says it is there
+
+
+def pace(cached, ttl: float, complete: bool) -> None:
+    """A cache of train lines is read again every `ttl` s; sooner unless the pass had been through when its lines began to
+    be read (`complete`), or a worker started just after a deploy would draw the feed's lines for hours."""
+    cached.ttl = ttl if complete else LOOK_AGAIN
 
 
 def between(a: list, b: list) -> list | None:

@@ -85,6 +85,15 @@ class MergeTests(SimpleTestCase):
         self.assertTrue(any(abs(lat - 46.0) < METRE for lat in ends))
         self.assertLess(min(map(length, lines)), 3300)  # the branch alone, not the 2 km it shares
 
+    def test_a_branch_joins_where_it_leaves_the_line_without_stepping_sideways(self):
+        main = detailed(46.0)
+        x = lambda m: 14.5 + m * METRE_X  # noqa: E731
+        # It bends off at 2 km, 1 m north for every 10 m east: 35 m off (the merge's tolerance) only 350 m on.
+        branch = [main[0], [x(2000), 46.0], [x(3000), 46.0 + 100 * METRE]]
+        off = raillines.merge([main, geometry.densify(branch, 100)])[1]
+        self.assertAlmostEqual((off[0][1] - 46.0) / METRE, 0, delta=1.6)
+        self.assertLess(max(abs((b[1] - a[1]) / METRE) / max(geometry.distance(a, b), 1) for a, b in zip(off, off[1:])), 0.15)
+
     def test_a_shape_wandering_beside_the_track_is_dropped_however_long(self):
         self.assertEqual(len(raillines.merge([east(46.0, 5), detour(60, along=3000)])), 1)
 
