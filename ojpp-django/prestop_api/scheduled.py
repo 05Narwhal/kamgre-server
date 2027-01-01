@@ -84,7 +84,7 @@ def _load_shapes() -> dict[str, dict]:
                 coords = [[s['lon'], s['lat']] for s in stops]
             if len(coords) < 2:
                 continue
-            coords = geometry.simplify(coords)
+            coords = geometry.bus_line(coords)
             out[p['code']] = {'coords': coords, 'cum': geometry.cumulative(coords), 'distances': geometry.stop_distances(coords, stops), 'stops': stops}
     # The calls beyond the feed's end (onward.py), and whole trains the feed lacks.
     others = {**onward.shapes(), **{p['code']: onward.along_rails(p['stops']) for line in supplement.rail_lines() for p in line['patterns']}}
@@ -108,7 +108,7 @@ def _road_shape(stops: list[dict]) -> Optional[dict]:
     if key in _road_shapes:
         return _road_shapes[key]
     coords, complete = roads.repair([], stops, road_only=True)
-    coords = geometry.simplify(coords) if len(coords) > 1 else [[s['lon'], s['lat']] for s in stops]
+    coords = geometry.bus_line(coords) if len(coords) > 1 else [[s['lon'], s['lat']] for s in stops]
     fixed = {'coords': coords, 'cum': geometry.cumulative(coords), 'distances': geometry.stop_distances(coords, stops), 'stops': stops,
              'complete': complete}
     if complete:
@@ -478,7 +478,7 @@ def city_buses(now: Optional[float] = None, skip_trips: frozenset = frozenset(),
         key = ';'.join([trip['shapeKey'], *(s['gtfsId'] for s in stops)])
         shape = _city_shapes.get(key)
         if shape is None and len(trip['shape']) > 1:
-            coords = geometry.simplify(trip['shape'])
+            coords = geometry.bus_line(trip['shape'])
             shape = {'coords': coords, 'cum': geometry.cumulative(coords), 'distances': geometry.stop_distances(coords, stops)}
             if len(_city_shapes) > 500:
                 _city_shapes.clear()

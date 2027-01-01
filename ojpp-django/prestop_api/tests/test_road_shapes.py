@@ -112,9 +112,11 @@ class MorningTests(SimpleTestCase):
                 mock.patch.object(roads.legs, 'put_many', stored.update), \
                 mock.patch.object(Command, '_patterns', return_value=[]), \
                 mock.patch.object(Command, '_check') as check, \
+                mock.patch.object(Command, '_match') as match, \
                 mock.patch.object(Command, '_rail', create=True) as rail:
             call_command('road_shapes', morning=True, gap=0, stdout=out, stderr=out, **options)
         check.assert_not_called()  # shape_checks.json is read-only on the server
+        match.assert_called_once()  # every feed shape is on the road before anyone asks for it
         rail.assert_called_once()
         return stored, asked, out.getvalue()
 
@@ -141,6 +143,34 @@ class MorningTests(SimpleTestCase):
     def test_a_missing_plan_fails_the_run_after_the_other_day(self):
         with self.assertRaisesMessage(CommandError, '2026-11-25'):
             self.run_morning(lambda day: None if day.day == 25 else self.plan(day))
+
+
+@override_settings(PRESTOP_VALHALLA_URL='https://valhalla.example/route')
+class MatchPassTests(SimpleTestCase):
+    """The shapes pass on the public router: counted, paced, and one shape's trouble is not the others'."""
+
+    def match(self, answers, until=None):
+        patterns = [{'stops': STOPS, 'coords': [[x, y + n / 1000] for x, y in ROAD], 'replacement': False} for n in range(5)]
+        command, stored = Command(stdout=StringIO(), stderr=StringIO()), []
+        command.dry, command.budget, command.gap, command.requests = False, 0, 0, 0
+        with mock.patch.object(Command, '_own_lines', return_value=[]), mock.patch.object(roads.legs, 'stored', return_value=set()), \
+                mock.patch.object(roads.legs, 'put_many', side_effect=lambda found, keep=True: stored.append(keep)), \
+                mock.patch.object(roads, 'match_shape', side_effect=answers), mock.patch('time.sleep'):
+            command._match(patterns, until)
+        return stored, command.stdout._out.getvalue(), command.stderr._out.getvalue()
+
+    def test_a_shape_the_router_fails_on_is_skipped(self):
+        stored, out, err = self.match([ROAD, ValueError('bad answer'), ROAD, ROAD, ROAD])
+        self.assertEqual(stored, [False] * 4)  # to the table only: thousands of long lines are not held in memory
+        self.assertIn('bad answer', err)
+
+    def test_three_failures_in_a_row_or_the_time_limit_end_the_pass(self):
+        stored, _, err = self.match([ValueError('x')] * 5)
+        self.assertEqual(stored, [])
+        self.assertIn('not answering', err)
+        stored, out, _ = self.match([ROAD] * 5, until=0.0)
+        self.assertEqual(stored, [])
+        self.assertIn('the rest next night', out)
 
 
 class RailTests(SimpleTestCase):

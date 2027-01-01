@@ -15,7 +15,7 @@ from typing import Optional
 from zoneinfo import ZoneInfo
 
 from . import abroad, closures, mapping, onward, platforms, railtrack, roads, stopfix, stopgroups, supplement, tracks
-from .geometry import MAX_POINTS, SHAPE_POINTS, cumulative, mend, simplify, slice_between, stop_distances, trim_spurs  # noqa: F401
+from .geometry import MAX_POINTS, SHAPE_POINTS, bus_line, cumulative, mend, simplify, slice_between, stop_distances, trim_spurs  # noqa: F401
 from .upstream import UpstreamError, otp
 
 logger = logging.getLogger(__name__)
@@ -168,7 +168,7 @@ def road_shape(raw: list, stops: list[dict], mode: str, deadline: Optional[float
         raw, complete = railtrack.along(rail_guide(raw, stops)), False
     if len(raw) < 2:
         raw = [[s['lon'], s['lat']] for s in stops]
-    return simplify(raw, SHAPE_POINTS), complete
+    return (bus_line(raw) if mode == 'bus' else simplify(raw, SHAPE_POINTS)), complete
 
 
 def _build_static(t: dict, deadline: Optional[float] = None) -> Optional[dict]:

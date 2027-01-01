@@ -1342,7 +1342,7 @@ def build_journeys(data: dict, req: dict, alerts: list[dict], plan_for=None) -> 
                 calls = [s for s in [l['from'], *(l.get('intermediatePlaces') or []), l['to']] if s.get('lat') is not None]
                 on_track = scheduled.track_slice((l.get('trip') or {}).get('gtfsId'), calls)
                 geometry = on_track or geometry_lib.trim_spurs(geometry)
-            geometry = on_track or mapping.thin(geometry)
+            geometry = on_track or (geometry_lib.bus_line(geometry) if placed else mapping.thin(geometry))
             if len(geometry) < 2:
                 geometry = [[l['from']['lon'], l['from']['lat']], [l['to']['lon'], l['to']['lat']]]
             legs.append({

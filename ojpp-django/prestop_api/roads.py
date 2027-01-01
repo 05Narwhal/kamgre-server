@@ -17,6 +17,7 @@ import csv
 import functools
 import json
 import logging
+import math
 import os
 import queue
 import re
@@ -288,8 +289,15 @@ class _Legs:
                 logger.warning('Road legs unavailable: %r', e)
         return found
 
-    def put_many(self, legs: dict[str, list]):
-        self._memory.update(legs)
+    def stored(self, keys: list[str]) -> set:
+        """Which of `keys` the table has, without reading their lines."""
+        from .models import RoadLeg
+        return set(RoadLeg.objects.filter(key__in=keys).values_list('key', flat=True))
+
+    def put_many(self, legs: dict[str, list], keep: bool = True):
+        """`keep` False: to the table only, for a pass over thousands of long lines."""
+        if keep:
+            self._memory.update(legs)
         try:
             from .models import RoadLeg
             RoadLeg.objects.bulk_create([RoadLeg(key=k, geometry=v) for k, v in legs.items()], ignore_conflicts=True)
@@ -380,60 +388,313 @@ worker = _Worker()
 
 # ---------------------------------------------------------------- map matching
 
-MATCH_PREFIX = 'm:'      # RoadLeg keys of map-matched shapes
+MATCH_PREFIX = 'm2:'     # RoadLeg keys of map-matched shapes
+OLD_MATCH_PREFIX = 'm:'  # those matched before a broken match's parts were joined: drawn until the new one is there
 MATCH_CHUNK = 6000       # m of feed shape per request when the whole shape doesn't match in one
+MATCH_PIECE = 250        # m: a refused piece is halved until about this short; only then does the feed's line stay
+MATCH_STEP = 30          # m: a curve of the feed's line is sent with points at most this far apart, which keeps the match in one part
+MATCH_CHORD = 400        # m: a longer straight piece of the feed's line is not filled in (points along a chord pull the match into
+LONG_STEP = 1500         # side roads); only one longer than this is cut, as the matcher breaks at 2 km
+MATCH_RADIUS = 60        # m: how far from a feed point the matcher looks for its road
+MATCH_RUN = 300          # m: where the feed's line is a drawn one, a match this long off it took another road: off
+                         # by MATCH_NEAR where the feed is drawn on a road going its way that was not taken,
+MATCH_AWAY = 80          # m: else by this (nearer, the feed is only drawn loosely)
+ON_ROAD = 15             # m: a feed point this near a road is drawn on it
+MATCH_HALVINGS = 20      # requests spent halving one refused piece of MATCH_CHUNK; then it stays as the feed has it.
+                         # Each piece has its own: a stretch with no road (abroad) used up the line's, and the rest went unasked
+JOIN_ON = 8              # m: a part starting this near the end of the one before: the matcher ran on past and came back
+JOIN_BACK = 300          # m of that end looked at
+BRIDGE = (3, 100)        # a way routed across a gap between two parts is at most 3 x the gap + 100 m
+JUMP = 300               # m: a gap with no such way is drawn straight up to this (refusing the piece instead kept the
+                         # feed's line for kilometres: 2.5x the faults of road_check); a wider one is no match
+SCRAP = 1000             # m: unless the part beyond a wider one is shorter than this: a scrap (side roads), left out
 MATCH_NEAR = 40          # m: a feed point further than this from the matched line means the match took another road
+CHORD_SAG = 0.1          # of a straight piece longer than MATCH_CHORD: how much further the road may bend away from it
+MATCH_ASTRAY = 150       # m: how far the carriageway a bus drives may lie from a feed's line drawn on the other one
+MATCH_FAR = 100          # far feed points a match is still asked about (locate); with more it is refused outright
+MATCH_REQUESTS = 600     # of one feed shape, every kind; past it what is still refused stays as the feed has it (stored)
 MATCH_SHARE = 0.95       # share of (sampled) feed points that must lie that close
 MATCH_LENGTH = (0.9, 1.15)  # matched length / feed length
 MATCH_SAMPLE = 50        # m between feed points checked
+MATCH_TRACK = (15, 100)  # m: off the feed's line by more than this, for longer than that, a match is asked whether it took a farm track
+TRACK_UNDER = 5          # m: the ways this near a matched point are the ones it lies on
 
 
-def match_key(coords: list) -> str:
+def match_key(coords: list, prefix: str = MATCH_PREFIX) -> str:
     """RoadLeg key of a feed shape's map-matched line: a hash of its points (5 decimals)."""
     import hashlib
     text = ';'.join(f'{x:.5f},{y:.5f}' for x, y in coords)
-    return MATCH_PREFIX + hashlib.sha1(text.encode()).hexdigest()
+    return prefix + hashlib.sha1(text.encode()).hexdigest()
 
 
-def trace(coords: list) -> Optional[list]:
+def _service(action: str) -> str:
+    """The local or public Valhalla's address of another action than `route`."""
+    return f'{settings.PRESTOP_VALHALLA_URL.rsplit("/", 1)[0]}/{action}'
+
+
+def _bridge(a: list, b: list) -> Optional[list]:
+    """The routed way from `a` to `b` ([lon, lat]), across a gap the matcher left."""
+    time.sleep(_gap())
+    found = route_window([{'lat': a[1], 'lon': a[0]}, {'lat': b[1], 'lon': b[0]}])
+    return found[0] if found else None
+
+
+def _add(out: list, part: list):
+    """`part` added to `out` without its first point twice."""
+    out.extend(part[1:] if out and part and out[-1] == part[0] else part)
+
+
+def _runs_past(line: list, point: list) -> Optional[list]:
+    """`line` cut where it passes `point` near its end (within JOIN_ON, in its last JOIN_BACK metres), ending there."""
+    cum = geometry.cumulative(line)
+    best = None  # (metres off, points kept, the point on the line)
+    for i in range(len(line) - 2, -1, -1):
+        if cum[-1] - cum[i + 1] > JOIN_BACK:
+            break
+        (ax, ay), (bx, by), (px, py) = geometry._local([line[i], line[i + 1], point], point[1])
+        dx, dy = bx - ax, by - ay
+        t = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / ((dx * dx + dy * dy) or 1e-9)))
+        off = math.hypot(px - ax - t * dx, py - ay - t * dy)
+        if off <= JOIN_ON and (best is None or off < best[0] - 0.5):
+            on = [line[i][0] + (line[i + 1][0] - line[i][0]) * t, line[i][1] + (line[i + 1][1] - line[i][1]) * t]
+            best = (off, i + 1, [round(on[0], 6), round(on[1], 6)])
+    return None if best is None else [*line[:best[1]], best[2]]
+
+
+def joined(parts: list[list], bridge=_bridge, scrap: int = SCRAP) -> Optional[list]:
+    """The parts of a match as one line. Valhalla splits a match where it can't get from one feed point to the next:
+    mostly the part before runs on a little and the next starts back on it (cut there), else a short gap is left, which
+    is routed (`bridge`). A gap with no way across is a straight step up to JUMP; past that the part is left out when
+    it is a scrap, else None."""
+    out: list = []
+    for part in parts:
+        if not part:
+            continue
+        if out:
+            cut = _runs_past(out, part[0])
+            if cut:
+                out = cut
+            elif (gap := geometry.distance(out[-1], part[0])) > JOIN_ON:
+                way = bridge(out[-1], part[0])
+                if way and len(way) > 1 and geometry.cumulative(way)[-1] <= BRIDGE[0] * gap + BRIDGE[1]:
+                    _add(out, way)
+                elif gap > JUMP:
+                    if geometry.cumulative(part)[-1] < scrap:
+                        continue
+                    if geometry.cumulative(out)[-1] < scrap:
+                        out = list(part)
+                        continue
+                    return None
+        _add(out, part)
+    return out
+
+
+def sent(coords: list) -> list:
+    """The points of a feed's line as they are sent to be matched (see MATCH_STEP, MATCH_CHORD)."""
+    out = list(coords[:1])
+    for a, b in zip(coords, coords[1:]):
+        d = geometry.distance(a, b)
+        _add(out, geometry.densify([a, b], MATCH_STEP if d <= MATCH_CHORD else LONG_STEP))
+    return out
+
+
+def trace(coords: list, bridge=_bridge) -> Optional[list]:
     """Valhalla map matching (`trace_route`, bus costing) of a feed shape onto the road network:
     the matched line, None when Valhalla finds no match; raises on transport errors."""
-    url = settings.PRESTOP_VALHALLA_URL.rsplit('/', 1)[0] + '/trace_route'
-    body = {'shape': [{'lat': y, 'lon': x} for x, y in coords], 'costing': 'bus', 'shape_match': 'map_snap',
-            'directions_type': 'none', 'trace_options': {'search_radius': MATCH_NEAR, 'gps_accuracy': 12}}
-    resp = session().post(url, json=body, timeout=(5, 60))
+    body = {'shape': [{'lat': y, 'lon': x} for x, y in sent(coords)], 'costing': 'bus', 'shape_match': 'map_snap',
+            'directions_type': 'none', 'trace_options': {'search_radius': MATCH_RADIUS, 'gps_accuracy': 12}}
+    resp = session().post(_service('trace_route'), json=body, timeout=(5, 60))
     if resp.status_code == 400:  # nothing to match it to
         logger.info('No map match: %s', resp.text[:200])
         return None
     resp.raise_for_status()
+    answer = resp.json()
+    parts = []
+    # A match that broke comes in parts: the first is `trip`, the rest are `alternates`, in the feed's order.
+    for trip in [answer['trip'], *(a['trip'] for a in answer.get('alternates') or [])]:
+        line: list = []
+        for leg in trip['legs']:
+            _add(line, mapping.decode_polyline(leg['shape'], precision=6))
+        parts.append(line)
+    return joined(parts, bridge)
+
+
+def on_road(points: list) -> list:
+    """Per [lon, lat, heading] point of a feed's line, by the roads within MATCH_NEAR (Valhalla `locate`): 'on' where one
+    that takes a bus that way runs within ON_ROAD (the feed is drawn on it), True where one is further, None where they
+    all run against the bus (the other carriageway), False where there is none. A point with no heading (None) is one of a
+    matched line: 'track' where only a farm track lies under it, else False."""
     out: list = []
-    for leg in resp.json()['trip']['legs']:
-        part = mapping.decode_polyline(leg['shape'], precision=6)
-        out.extend(part[1:] if out and part and out[-1] == part[0] else part)
+    for start in range(0, len(points), MAX_LOCATIONS):
+        if start:
+            time.sleep(_gap())
+        batch = points[start:start + MAX_LOCATIONS]
+        body = {'locations': [{'lat': y, 'lon': x, 'radius': MATCH_NEAR} for x, y, _ in batch], 'costing': 'bus', 'verbose': True}
+        resp = session().post(_service('locate'), json=body, timeout=(5, 60))
+        resp.raise_for_status()
+        for (x, y, heading), answer in zip(batch, resp.json()):
+            if heading is None:
+                under = [(e.get('edge') or {}).get('classification', {}).get('use') for e in answer.get('edges') or []
+                         if e.get('correlated_lat') is not None
+                         and geometry.distance([x, y], [e['correlated_lon'], e['correlated_lat']]) <= TRACK_UNDER]
+                out.append('track' if under and all(use == 'track' for use in under) else False)
+                continue
+            # A one-way road is listed only as a bus may drive it, a two-way one both ways.
+            near = [e for e in answer.get('edges') or [] if e.get('correlated_lat') is not None
+                    and geometry.distance([x, y], [e['correlated_lon'], e['correlated_lat']]) <= MATCH_NEAR]
+            along = [geometry.distance([x, y], [e['correlated_lon'], e['correlated_lat']]) for e in near
+                     if e.get('heading') is None or abs((e['heading'] - heading + 180) % 360 - 180) <= 90]
+            out.append(('on' if min(along) <= ON_ROAD else True) if along else None if near else False)
     return out
 
 
-def match_ok(feed: list, matched: Optional[list]) -> bool:
+def _bearing(a: list, b: list) -> float:
+    """Degrees clockwise from north, from `a` to `b` ([lon, lat])."""
+    return math.degrees(math.atan2((b[0] - a[0]) * math.cos(math.radians(a[1])), b[1] - a[1])) % 360
+
+
+def _runs(samples: list, longest: float) -> list:
+    """The samples (d, point, ..., drawn) of every stretch longer than `longest` m on a drawn part of the feed's line."""
+    out, run = [], []
+    for sample in [*samples, None]:
+        if run and (sample is None or not sample[4] or sample[0] != run[-1][0] + MATCH_SAMPLE):
+            if len(run) * MATCH_SAMPLE > longest:
+                out += run
+            run = []
+        if sample is not None and sample[4]:
+            run.append(sample)
+    return out
+
+
+def _took_a_track(matched: list, beside: list, near_road) -> bool:
+    """Whether the match left the feed's line for a farm track: 20 to 30 m beside the motorway by Šenčur for 1.3 km,
+    which no distance tells from a feed drawn loosely. `beside`: (d, feed point, metres along the match, off, drawn)."""
+    by, longest = MATCH_TRACK
+    asked = _runs([s for s in beside if s[3] > by], longest)
+    if not asked:
+        return False
+    cum = geometry.cumulative(matched)
+    found = near_road([[*geometry.point_at(matched, cum, s[2]), None] for s in asked])
+    return bool(_runs([s for s, under in zip(asked, found) if under == 'track'], longest))
+
+
+def _long_run(far: list, counts) -> bool:
+    """Whether the far samples of a feed's line hold a stretch longer than MATCH_RUN on a drawn part of it. `counts`
+    of a sample: True adds to the stretch, None neither adds nor ends it, False ends it."""
+    run, last = 0, None
+    for sample in far:
+        d, drawn = sample[0], sample[4]
+        if last != d - MATCH_SAMPLE or not drawn:
+            run = 0
+        last = d
+        state = counts(sample) if drawn else False
+        if state:
+            run += MATCH_SAMPLE
+            if run > MATCH_RUN:
+                return True
+        elif state is False:
+            run = 0
+    return False
+
+
+def match_ok(feed: list, matched: Optional[list], near_road=None) -> bool:
     """Whether a matched line stays with the feed shape: about as long, and (nearly) every feed
-    point close to it. A match that wandered off along another road, or only matched a part, fails."""
+    point close to it. A match that wandered off along another road, or only matched a part, fails:
+    so does one off a drawn stretch of the feed's line for MATCH_RUN (a long chord says nothing of the road
+    between its ends). `near_road` (on_road) tells the points apart: one with no road near it is the feed's
+    own stray, one with only roads against the bus is the feed drawn on the other carriageway."""
     if not matched or len(matched) < 2 or len(feed) < 2:
         return False
     feed_length, matched_length = geometry.cumulative(feed)[-1], geometry.cumulative(matched)[-1]
     if not feed_length or not MATCH_LENGTH[0] <= matched_length / feed_length <= MATCH_LENGTH[1]:
         return False
     cum = geometry.cumulative(feed)
-    samples = [geometry.point_at(feed, cum, d) for d in range(0, int(feed_length) + 1, MATCH_SAMPLE)]
-    offsets = [off for _, off in geometry.project_stops(matched, [{'lat': y, 'lon': x} for x, y in samples])]
-    return sum(1 for off in offsets if off <= MATCH_NEAR) >= MATCH_SHARE * len(offsets)
+    at = range(0, int(feed_length) + 1, MATCH_SAMPLE)
+    samples = [geometry.point_at(feed, cum, d) for d in at]
+    placed = geometry.project_stops(matched, [{'lat': y, 'lon': x} for x, y in samples])
+    offsets = [off for _, off in placed]
+    far: list = []  # (metres along, the point, the feed's heading there, metres off the match, on a drawn stretch)
+    beside: list = []  # for _took_a_track
+    i = 0
+    for d, sample, (along, off) in zip(at, samples, placed):
+        while i < len(cum) - 2 and cum[i + 1] < d:
+            i += 1
+        chord = cum[i + 1] - cum[i]
+        drawn = chord <= MATCH_CHORD
+        if off > MATCH_TRACK[0]:
+            beside.append((d, sample, along, off, drawn))
+        if off > MATCH_NEAR + (0 if drawn else CHORD_SAG * chord):
+            far.append((d, sample, _bearing(feed[i], feed[i + 1]), off, drawn))
+    allowed = (1 - MATCH_SHARE) * len(offsets)
+    if len(far) <= allowed and not _long_run(far, lambda sample: True):
+        return not (near_road and _took_a_track(matched, beside, near_road))
+    if not near_road or len(far) > MATCH_FAR:
+        return False
+    found = near_road([[*point, heading] for _, point, heading, _, _ in far])
+    # Only roads against the bus there: the feed drew it on the other carriageway, and the match is where it drives.
+    road_at = {sample[0]: road for sample, road in zip(far, found)}
+
+    def another_road(sample):
+        road, off = road_at[sample[0]], sample[3]
+        if road == 'on':  # the feed's own road is there (Lesce ŽP), and the match is not on it
+            return True
+        if road is None:
+            return None if off <= MATCH_ASTRAY else True
+        return off > MATCH_AWAY  # a feed drawn loosely, unless the match is well away
+    counted = sum(bool(road_at[s[0]]) or (road_at[s[0]] is None and s[3] > MATCH_ASTRAY) for s in far)
+    return not _long_run(far, another_road) and counted <= allowed and not _took_a_track(matched, beside, near_road)
 
 
-def match_shape(coords: list, request=None) -> list:
+def _in_pieces(feed: list, request, near_road, line=False):
+    """(matched or the feed's own line, whether matched, the feed's) along `feed`: halved where the match is refused, so
+    that one bad stretch of the feed leaves only itself unmatched. `line`: `feed`'s match where already asked for."""
+    if line is False:
+        line = request(feed) if len(feed) >= 2 else None
+    if match_ok(feed, line, near_road):
+        yield line, True, feed
+        return
+    cum = geometry.cumulative(feed)
+    if len(feed) < 3 or cum[-1] < 2 * MATCH_PIECE:
+        yield feed, False, feed
+        return
+    # Cut at the feed's own point nearest the middle: halfway along a long straight piece is out in the fields.
+    mid = min(range(1, len(feed) - 1), key=lambda i: abs(cum[i] - cum[-1] / 2))
+    for part in (feed[:mid + 1], feed[mid:]):
+        yield from _in_pieces(part, request, near_road)
+
+
+def match_shape(coords: list, request=None, near_road=None, bridge=None) -> list:
     """A feed shape map-matched onto the roads: in one request when that matches the whole shape,
-    else in pieces of about MATCH_CHUNK metres, keeping the feed's own line for a piece that does
-    not match. Empty when no piece matched (the feed shape is then used as it is)."""
-    request = request or trace
+    else in pieces of about MATCH_CHUNK metres, halved again where refused, keeping the feed's own line for a stretch
+    that does not match. Empty when no piece matched (the feed shape is then used as it is)."""
+    if request is None:
+        request, near_road, bridge = trace, near_road or on_road, bridge or _bridge
+    asked = [0]  # every request of this shape
+    unbounded, locate, over = request, near_road, bridge
+
+    def spent(cost: int) -> bool:
+        asked[0] += cost
+        return asked[0] > MATCH_REQUESTS
+
+    if locate:
+        def near_road(points):  # past the ceiling every far point counts: the piece is refused
+            return [True] * len(points) if spent(-(-len(points) // MAX_LOCATIONS)) else locate(points)
+    if over:
+        def bridge(a, b):
+            return None if spent(1) else over(a, b)
+
+    def limited(most: int):
+        mine = []
+
+        def ask(points):
+            if len(mine) >= most or spent(1):
+                return None
+            mine.append(1)
+            return unbounded(points)
+        return ask
+    request = limited(1)
     whole = request(coords)
-    if match_ok(coords, whole):
+    if match_ok(coords, whole, near_road):
         return whole
     cum = geometry.cumulative(coords)
     cuts = [0]
@@ -441,17 +702,22 @@ def match_shape(coords: list, request=None) -> list:
         if d - cum[cuts[-1]] >= MATCH_CHUNK and i < len(coords) - 1:
             cuts.append(i)
     cuts.append(len(coords) - 1)
-    out: list = []
-    matched_any = False
+    found: list = []
     for a, b in zip(cuts, cuts[1:]):
-        piece = coords[a:b + 1]
-        line = request(piece) if len(piece) >= 2 else None
-        if match_ok(piece, line):
-            matched_any = True
-        else:
-            line = piece
-        out.extend(line[1:] if out and line and out[-1] == line[0] else line)
-    return out if matched_any else []
+        one = len(cuts) == 2  # the whole shape is the one piece, asked for already
+        found += _in_pieces(coords[a:b + 1], limited(MATCH_HALVINGS + (not one)), near_road, line=whole if one else False)
+    out: list = []
+    before = False
+    for line, ok, feed in found:
+        if ok and before:  # two matched pieces may overlap or leave a gap where they meet
+            met = joined([out, line], bridge or (lambda a, b: None), scrap=0)
+            if met:
+                out, line = met, []
+            else:  # no way across: the feed's own line there
+                line, ok = feed, False
+        _add(out, line)
+        before = ok
+    return out if any(ok for _, ok, _ in found) else []
 
 
 class _Matcher:
@@ -484,13 +750,15 @@ class _Matcher:
             except queue.Empty:
                 return
             try:
-                def paced(points):
-                    with _gate:
-                        try:
-                            return trace(points)
-                        finally:
-                            time.sleep(_gap())
-                legs.put_many({key: match_shape(coords, paced)})
+                def paced(action):
+                    def ask(*args):
+                        with _gate:
+                            try:
+                                return action(*args)
+                            finally:
+                                time.sleep(_gap())
+                    return ask
+                legs.put_many({key: match_shape(coords, paced(trace), paced(on_road), paced(_bridge))})
             except Exception as e:
                 logger.warning('Map matching failed: %r', e)
                 with self._lock:
@@ -507,12 +775,19 @@ matcher = _Matcher()
 
 def matched(coords: list, deadline: Optional[float] = None) -> tuple[Optional[list], bool]:
     """(the feed shape map-matched onto the roads or None, whether it is still being matched). None:
-    no match, or not matched yet. The first call for a shape starts matching it in the background
-    and waits for it until `deadline`; a shape still matching then must not be kept as final."""
+    no match, or not matched yet. A shape with a match stored before this way of matching is drawn
+    with that one, and nothing is asked: the shapes pass replaces it (road_shapes), so that a deploy
+    sends no burst to the router. A shape with neither starts matching in the background and is
+    waited for until `deadline`; one still matching then must not be kept as final."""
     if len(coords) < 2 or not settings.PRESTOP_VALHALLA_URL or not getattr(settings, 'PRESTOP_SHAPE_MATCH', True):
         return None, False
     key = match_key(coords)
     found = legs.get_many([key])
+    if found.get(key):
+        return found[key], False
+    old = match_key(coords, OLD_MATCH_PREFIX)
+    if earlier := legs.get_many([old]).get(old):
+        return earlier, False
     if key not in found:
         event = matcher.request(key, coords)
         if event is None:  # failed a short while ago: the feed's own line for now

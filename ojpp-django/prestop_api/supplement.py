@@ -499,6 +499,11 @@ def routes() -> dict[str, dict]:
     return out
 
 
+def corrected() -> dict[str, dict]:
+    """OTP's lines that a correction changes, by id: the correction's own record of each (its runs are `corrected_route`'s)."""
+    return {rid: r for feed in _feeds().values() if feed.get('replaces') for rid, r in feed['routes'].items()}
+
+
 def stops() -> list[dict]:
     """Stops with the routes serving them, in the shape of sources.STOPS_Q's."""
     out = []

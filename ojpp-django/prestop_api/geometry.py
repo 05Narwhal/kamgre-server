@@ -8,6 +8,7 @@ MAX_POINTS = 400
 SHAPE_POINTS = 1500  # trip and line shapes: Douglas-Peucker keeps its 3 m tolerance on long, winding routes
 DENSE_STEP = 30.0    # m between points in shapes sent to the app, which moves vehicles along them
 RAIL_DENSE_STEP = 100.0  # the same for a train: 200 km of railway at 30 m is 7,000 points (160 kB) that add nothing to the line
+BUS_TOLERANCE = 0.5  # m: how far simplifying may move a bus's line off its road
 KY = 110_574
 
 
@@ -51,6 +52,12 @@ def simplify(coords: list, limit: int = MAX_POINTS, tolerance: float = 3.0) -> l
         if len(result) <= limit:
             return result
         tolerance *= 1.6
+
+
+def bus_line(coords: list) -> list:
+    """A bus's line with only the points that keep it within BUS_TOLERANCE: it is drawn on the road, close up too, so
+    the tolerance never grows with its length."""
+    return simplify(coords, len(coords), BUS_TOLERANCE)
 
 
 def _turn(a: tuple, b: tuple, c: tuple) -> float:

@@ -1,0 +1,11 @@
+[
+  {"at": [14.13075, 46.36702], "within": 300, "kinds": ["off"], "reason": "A6370 Ljubljana-Bled: OpenStreetMap has only a cycleway where the timetable's line runs"},
+  {"at": [13.7295, 45.52463], "within": 60, "kinds": ["off"], "reason": "A8360 above Koper: no way mapped within 30 m, the timetable's line stays"},
+  {"at": [13.72073, 45.51427], "within": 60, "kinds": ["off"], "reason": "A8347 above Koper: no way mapped within 30 m, the timetable's line stays"},
+  {"at": [13.72358, 45.51765], "within": 60, "kinds": ["off"], "reason": "A8347 above Koper: no way mapped within 30 m, the timetable's line stays"},
+  {"at": [15.32316, 46.19422], "within": 60, "kinds": ["off"], "reason": "N0246: no way mapped within 30 m, the timetable's line stays"},
+  {"at": [14.46061, 46.23196], "within": 60, "kinds": ["off"], "reason": "A6471 at Brnik: no way mapped within 30 m, the timetable's line stays"},
+  {"at": [14.3558, 46.2400], "within": 150, "kinds": ["off"], "reason": "Kranj town lines through the old town: OpenStreetMap maps the streets as pedestrian, with no word that buses may"},
+  {"at": [14.9870, 46.1155], "within": 700, "kinds": ["wrong"], "reason": "Road 108 by Zagorje: OpenStreetMap tags a long open stretch as a roundabout, which makes it one-way (ways 47087883, 1577961069)"},
+  {"at": [14.9975, 46.1155], "within": 500, "kinds": ["wrong"], "reason": "Road 108 by Zagorje: OpenStreetMap tags a long open stretch as a roundabout, which makes it one-way (ways 47087883, 1577961069)"}
+]

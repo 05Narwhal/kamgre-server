@@ -332,7 +332,8 @@ def _leg(leg_id: str, row: dict, run: dict, i: int, j: int) -> dict:
         arrives = departs
     line = run['geometry']
     shape = geometry.slice_between(line, geometry.cumulative(line), a['distance'], b['distance']) if len(line) > 1 else []
-    shape = mapping.thin(shape) if len(shape) > 1 else [[a['longitude'], a['latitude']], [b['longitude'], b['latitude']]]
+    thin = geometry.bus_line if row['mode'] == 'bus' else mapping.thin
+    shape = thin(shape) if len(shape) > 1 else [[a['longitude'], a['latitude']], [b['longitude'], b['latitude']]]
     return {'id': leg_id, 'mode': row['mode'], 'operatorId': row['operatorId'], 'routeId': row['routeId'], 'tripId': row['tripId'],
             'routeName': row['routeName'], 'headsign': row['destination'] or None,
             **({'city': row['city']} if row.get('city') else {}), **({'vehicle': row['vehicle']} if row.get('vehicle') else {}),

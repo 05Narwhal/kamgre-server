@@ -10,7 +10,8 @@
     manage.py road_shapes --rail                  # the trains' part of it alone (shapepass.py, after a deploy)
 
 `--morning` routes the legs of today's and tomorrow's replacement buses first (the feed's and the ones made up from
-notices and SŽ's timetables), then the bus legs of pass 2, then works out the shape of every train pattern in the
+notices and SŽ's timetables), then the bus legs of pass 2, then the trains, and then the map matching of pass 3 (what a
+night's request budget and time leave is done the next night). The trains' part works out the shape of every train pattern in the
 timetable as one way on the track (trips.rail_shape, railtrack.matched; kept in RoadLeg, no router). It skips pass 1:
 shape_checks.json is read-only on the server and each deploy replaces it.
 
@@ -36,7 +37,7 @@ import requests
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 
-from prestop_api import closures, geometry, mapping, raillines, railtrack, roads, scheduled, stopfix, tracks, trips
+from prestop_api import closures, geometry, mapping, raillines, railtrack, roads, scheduled, stopfix, supplement, tracks, trips
 from prestop_api.trips import _corrected, rail_shape
 from prestop_api.upstream import USER_AGENT, otp
 
@@ -45,6 +46,8 @@ PATTERNS_Q = '''query($ids: [String]) { routes(ids: $ids) { gtfsId shortName mod
   patterns { code stops { gtfsId name lat lon } patternGeometry { points } } } }'''
 RAIL_Q = '{ routes(transportModes: [RAIL]) { gtfsId shortName longName mode patterns { code stops { gtfsId name lat lon } patternGeometry { points } } } }'
 CHUNK = 100
+MORNING = 45 * 60      # s: the morning pass stops matching shapes then (the timer stops it at 60 minutes)
+FAILURES = 3           # shapes in a row the router would not answer for before a pass gives up
 
 
 class Command(BaseCommand):
@@ -71,18 +74,22 @@ class Command(BaseCommand):
             self.stderr.write('PRESTOP_VALHALLA_URL is empty: nothing can be routed.')
             return
         self.budget, self.gap, self.dry, self.requests = max_requests, gap, dry_run, 0
+        started = time.monotonic()
         self.session = requests.Session()
         self.session.headers['User-Agent'] = USER_AGENT
         missing_days = self._replacements() if morning else []  # first: the request budget must not run out before them
         patterns = self._patterns([r for r in routes.split(',') if r], [f for f in feeds.split(',') if f])
         self.stdout.write(f'{len(patterns)} bus patterns')
-        if match:
+        if match and not morning:
             self._match(patterns)
         checked = roads.checks() if morning else self._check(patterns)
         self._route(patterns, checked)
         if morning:
             del patterns, checked  # the trains' pass needs the memory (the timer's MemoryMax)
             self._rail()
+            # Last, as it can go on for nights: a line not matched yet keeps its earlier match, a train has no other way.
+            self._match(self._patterns([r for r in routes.split(',') if r], [f for f in feeds.split(',') if f]),
+                        until=started + MORNING)
         self.stdout.write(f'done: {self.requests} Valhalla requests')
         if missing_days:
             raise CommandError(f'no timetable for {", ".join(missing_days)}: its replacement buses are not routed')
@@ -104,6 +111,23 @@ class Command(BaseCommand):
                         out.append({'route': route['gtfsId'], 'code': p['code'], 'stops': stops,
                                     'coords': [[s['lon'], s['lat']] for s in stops] if replacement else coords, 'replacement': replacement})
         return out
+
+    def _own_lines(self) -> list[dict]:
+        """The bus patterns OTP lacks (supplement.py): the city feeds' own lines and what the corrections add to OTP's,
+        those of the coming week."""
+        today, out = scheduled.service_day(), {}
+        own = [(route_id, route, lambda day, rid=route_id: supplement.otp_route(rid, day)) for route_id, route in supplement.routes().items()]
+        added = [(route_id, route, lambda day, rid=route_id: supplement.corrected_route({'gtfsId': rid, 'patterns': []}, day))
+                 for route_id, route in supplement.corrected().items()]
+        for route_id, route, on in own + added:
+            if mapping.mode_of(route.get('mode')) != 'bus':
+                continue
+            for day in (today + timedelta(days=n) for n in range(8)):
+                for p in (on(day) or {}).get('patterns') or []:
+                    stops = [s for s in p.get('stops') or [] if s.get('lat') is not None]
+                    if p['code'] not in out and len(stops) >= 2:
+                        out[p['code']] = {'stops': stops, 'coords': p.get('shapeCoordinates') or [], 'replacement': False}
+        return list(out.values())
 
     # ------------------------------------------------------------ morning: replacement buses, trains
 
@@ -298,37 +322,61 @@ class Command(BaseCommand):
 
     # ------------------------------------------------------------ pass 3: map-match feed shapes
 
-    def _match(self, patterns: list[dict]):
+    def _match(self, patterns: list[dict], until: float | None = None):
         shapes = {}
-        for p in patterns:
+        for p in [*patterns, *self._own_lines()]:
             if not p['replacement'] and not roads.shapeless(p['coords'], p['stops']):
                 shapes.setdefault(roads.match_key(p['coords']), p['coords'])
-        stored = set(roads.legs.get_many(sorted(shapes)))
+        stored = roads.legs.stored(sorted(shapes))
         todo = [(k, c) for k, c in shapes.items() if k not in stored]
         self.stdout.write(f'match: {len(shapes)} feed shapes, {len(stored)} already matched, {len(todo)} to match')
         if self.dry:
             return
 
-        def request(points):
-            if not self._spend():
-                raise _Budget()
-            return roads.trace(points)
-        done = failed = 0
+        def spending(action):
+            def ask(*args):
+                if until is not None and time.monotonic() > until:  # a long shape: it is tried again next night
+                    raise _Late()
+                if not self._spend():
+                    raise _Budget()
+                return action(*args)
+            return ask
+        bridge = spending(roads._bridge)
+        request, locate = spending(lambda points: roads.trace(points, bridge)), spending(roads.on_road)
+
+        def near_road(points):  # one request per batch, each counted and paced
+            return [x for i in range(0, len(points), roads.MAX_LOCATIONS) for x in locate(points[i:i + roads.MAX_LOCATIONS])]
+        done = failed = in_a_row = 0
         for n, (key, coords) in enumerate(todo):
+            if until is not None and time.monotonic() > until:
+                self.stdout.write("the morning's time is used up; the rest next night")
+                break
             try:
-                line = roads.match_shape(coords, request)
+                line = roads.match_shape(coords, request, near_road, bridge)
             except _Budget:
                 self.stdout.write('request budget used up; re-run to continue')
                 break
-            except requests.RequestException as error:
-                self.stderr.write(f'match failed: {error}; stopping (re-run to continue)')
+            except _Late:
+                self.stdout.write("the morning's time is used up; the rest next night")
                 break
-            roads.legs.put_many({key: line})
+            except (requests.RequestException, ValueError, KeyError) as error:
+                in_a_row += 1
+                self.stderr.write(f'match failed: {error}')
+                if in_a_row >= FAILURES or getattr(getattr(error, 'response', None), 'status_code', None) == 429:
+                    self.stderr.write('the router is not answering; stopping (re-run to continue)')
+                    break
+                continue  # this shape's own trouble: the next one
+            in_a_row = 0
+            roads.legs.put_many({key: line}, keep=False)
             done += 1
             failed += not line
             if n % 100 == 0:
                 self.stdout.write(f'match: {n + 1}/{len(todo)}')
         self.stdout.write(f'match: {done} shapes stored ({failed} without a usable match: drawn as the feed has them)')
+
+
+class _Late(Exception):
+    """The morning's time ran out in the middle of a shape."""
 
 
 class _Budget(Exception):

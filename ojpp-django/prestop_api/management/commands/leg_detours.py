@@ -67,7 +67,7 @@ class Command(BaseCommand):
         legs that only detour or loop in between (switchbacks, a junction's ramp) are counted for a person to check."""
         from prestop_api.models import RoadLeg
         bad, odd = [], 0
-        for row in RoadLeg.objects.exclude(key__startswith='m:').iterator():
+        for row in RoadLeg.objects.exclude(key__startswith='m').iterator():
             if not row.geometry or len(row.geometry) < 2:
                 continue
             a, b = ({'lat': float(p.split(',')[0]), 'lon': float(p.split(',')[1])} for p in row.key.split(';'))
